@@ -21,7 +21,7 @@ export interface BotConfig {
   tokenEnv: string;
   role: string;
   model?: string;
-  models?: { research?: string; engineering?: string };
+  models?: { research?: string; engineering?: string; simulation?: string; representation?: string };
   harness?: HarnessName;
   channels: ChannelBinding[];
 }
@@ -30,7 +30,7 @@ export interface FleetConfig {
   bots: BotConfig[];
   defaults: {
     model: string;
-    models?: { research?: string; engineering?: string };
+    models?: { research?: string; engineering?: string; simulation?: string; representation?: string };
     specbases: string[];
     linearTeam: string | null;
     harness?: HarnessName;
@@ -89,8 +89,10 @@ export function parseFleet(raw: unknown): FleetConfig {
     defaults: {
       model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
       models: {
-        research: r.defaults?.models?.research ?? 'openrouter/google/gemini-helium',
-        engineering: r.defaults?.models?.engineering ?? 'openrouter/x-ai/grok-4.7',
+        research: r.defaults?.models?.research ?? 'openrouter/~google/gemini-helium-latest',
+        engineering: r.defaults?.models?.engineering ?? 'openrouter/~x-ai/grok-latest',
+        simulation: r.defaults?.models?.simulation ?? 'openrouter/~openai/gpt-astra-latest',
+        representation: r.defaults?.models?.representation ?? 'openrouter/~anthropic/claude-sonnet-latest',
       },
       specbases: r.defaults?.specbases ?? [],
       linearTeam: r.defaults?.linearTeam ?? null,

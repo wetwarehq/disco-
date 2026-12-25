@@ -39,6 +39,14 @@ describe('agyModel', () => {
     expect(agyModel('openrouter/prime-intellect/intellect-4')).toBe('prime-intellect/intellect-4');
     expect(agyModel('prime-intellect/intellect-4')).toBe('prime-intellect/intellect-4');
   });
+
+  it('maps the OpenRouter Grok alias to an Antigravity Gemini API model URL', () => {
+    const model = 'openrouter/~x-ai/grok-latest';
+    expect(agyModel(model)).toBe('~x-ai/grok-latest');
+    const command = agyCommand(runtime(), run({ model }), 120_000);
+    const settings = JSON.parse(command.args[command.args.indexOf('--settings') + 1]!);
+    expect(settings.customModelsConfig.customModels.m.modelName).toBe('gemini-api://~x-ai/grok-latest');
+  });
 });
 
 describe('agyCommand', () => {
