@@ -5,12 +5,13 @@ import { runHarness, withFallback } from './agent/harness.js';
 import { isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
-import type { Envelope } from './envelope.js';
+import { delegate, type Envelope } from './envelope.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
 import { Queue, type Job } from './queue/queue.js';
+import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
 
 const rt = loadRuntime();
@@ -43,13 +44,23 @@ const bots = new Map(
   ]),
 );
 
-async function deliver(job: Job, text: string, from: number): Promise<void> {
+async function deliverText(job: Job, text: string, from: number, onSent: (n: number) => void): Promise<void> {
   const e = job.envelope;
-  await bots.get(e.bot)!.deliver(e.threadId ?? e.channelId, job.rowid, text, from, (n) => queue.markSent(job.rowid, n));
+  const bot = bots.get(e.bot)!;
+  const persona = e.persona === undefined ? undefined : bot.bot.personas?.find((p) => p.name === e.persona);
+  if (persona) {
+    await bot.deliverAs(persona, e.channelId, e.threadId, job.rowid, text, from, onSent);
+  } else {
+    await bot.deliver(e.threadId ?? e.channelId, job.rowid, text, from, onSent);
+  }
+}
+
+async function deliver(job: Job, text: string, from: number): Promise<void> {
+  await deliverText(job, text, from, (n) => queue.markSent(job.rowid, n));
   queue.done(job.rowid);
 }
 
-async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
+async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model });
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
@@ -59,7 +70,7 @@ async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
       } catch (error) {
         log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
       }
-      const prompt = await gate.prompt(e, r);
+      const prompt = await gate.prompt(e, r, { delegate: opts.delegate });
       const text = await withFallback(
         (model) =>
           runHarness({ ...rt, sandboxImage: rt.frontendSandboxImage! }, r.harness, {
@@ -131,7 +142,7 @@ async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const prompt = await gate.prompt(e, r);
+  const prompt = await gate.prompt(e, r, { delegate: opts.delegate });
   const text = await withFallback(
     (model) =>
       runHarness(rt, r.harness, {
@@ -176,12 +187,23 @@ async function run(job: Job): Promise<void> {
   const typing = setInterval(() => void bot.typing(e.threadId ?? e.channelId).catch(() => {}), 8000);
   void bot.typing(e.threadId ?? e.channelId).catch(() => {});
   try {
-    const result = await answer(e, r);
-    const text = result.app ? `${result.text}\n\nApp: ${result.app.url}` : result.text;
+    const result = await answer(e, r, { delegate: true });
+    const parsed = e.persona === undefined && r.bot.personas?.length
+      ? parseDelegations(result.text, r.bot.personas)
+      : { visible: result.text, delegations: [] };
+    const visible = parsed.visible;
+    const text = result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
-    if (e.voice) void bot.say(e.channelId, result.text);
+    if (e.voice) void bot.say(e.channelId, visible);
     await deliver(job, text, 0);
+    for (const [index, delegation] of parsed.delegations.entries()) {
+      const pe = delegate(e, delegation.persona, delegation.text, index);
+      if (pe && queue.enqueue(pe)) {
+        log('persona delegated', { bot: e.bot, persona: delegation.persona, id: pe.id });
+        pump();
+      }
+    }
     if (result.app) {
       const channels = new Set([e.channelId, e.threadId].filter((id): id is string => id !== null));
       for (const channelId of channels) {
@@ -210,7 +232,7 @@ async function run(job: Job): Promise<void> {
     const message = err instanceof Error ? err.message : String(err);
     log('job failed', { id: e.id, error: message });
     queue.fail(job.rowid, message);
-    await bot.deliver(e.threadId ?? e.channelId, job.rowid, 'That run failed. Check the daemon log for the reason.', 0, () => {}).catch(() => {});
+    await deliverText(job, 'That run failed. Check the daemon log for the reason.', 0, () => {}).catch(() => {});
   }
 }
 
@@ -235,8 +257,12 @@ if (rt.httpToken) {
 
 const { interrupted, resume } = queue.recover();
 for (const j of interrupted) {
-  const e = j.envelope;
-  void bots.get(e.bot)?.deliver(e.threadId ?? e.channelId, j.rowid, 'I restarted while working on this, so that run was dropped. Send it again to retry.', 0, () => {}).catch(() => {});
+  void deliverText(
+    j,
+    'I restarted while working on this, so that run was dropped. Send it again to retry.',
+    0,
+    () => {},
+  ).catch(() => {});
 }
 for (const j of resume) void deliver(j, j.response ?? '', j.sent).catch((err) => queue.fail(j.rowid, String(err)));
 pump();

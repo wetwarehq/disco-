@@ -21,7 +21,7 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
   | Conversation | `openrouter/~google/gemini-helium-latest` | Default when no higher-priority gate matches |
 
   The case-insensitive task-gate precedence is simulation, representation, planning, engineering, then conversation. Engineering filename detection includes `.html` and `.css`, but matching higher-priority terms takes precedence. Planning uses Gemini Neon first and retries with Grok on failure; this fallback is not applied when a channel or bot model is pinned. `models.research` remains accepted as a legacy key and is loaded as `models.conversation` when `conversation` is not set.
-- **Queue.** One job at a time per bot + channel + thread, with a fleet-wide `concurrency` cap. A run interrupted by a restart is reported and dropped, not re-run. An interrupted reply resumes at the next chunk.
+- **Queue.** One job at a time per bot + persona + channel + thread, with a fleet-wide `concurrency` cap. A run interrupted by a restart is reported and dropped, not re-run. An interrupted reply resumes at the next chunk.
 - **Context.** For each bound specbase the daemon reads `ooc/<repo>.og`, `docs/read-repository.md` (or `SPEC.md`). The router and index rows form a stable prompt prefix; only the nodes that match the message are added. Open Linear issues are added only when the message names one or shares title words. If keywords match nothing and `CLASSIFIER_MODEL` is set, that model picks the nodes.
 - **Prompt safety.** Discord text is only ever the user turn. The selected harness receives the model API key, not Discord, GitHub, or Linear credentials.
 
@@ -59,6 +59,26 @@ pnpm --dir apps/worker run deploy
 The deploy script bundles the local Activity shell before running Wrangler. Its custom domain is `apps.getwetware.xyz`. In the Discord Developer Portal, enable Activities and add the URL Mapping `/` → `apps.getwetware.xyz`. The Activity shell uses the public client ID and does not require a Discord client secret.
 
 The Activity iframe allows autoplay, fullscreen, camera and microphone, display capture, clipboard write, gamepad, XR spatial tracking, screen wake lock, accelerometer and gyroscope; build generated apps mobile-first with safe-area-aware `100dvh` layouts, Pointer Events, 44px tap targets, WebGL2 by default and reduced-motion support.
+
+## Personas
+
+Add a `personas` array to a bot in `fleet.json`. Each persona needs a unique lowercase `name` (1–32 letters, digits, or hyphens) and a `role`; optional unique `displayName` and `avatarUrl` customize its webhook identity, while `task`, `model`, `harness`, and `specbases` override that persona's routing. See `fleet.example.json` for the planner, engineer, and designer examples.
+
+```json
+{
+  "personas": [
+    { "name": "planner", "displayName": "Planner", "role": "Turn goals into concrete plans.", "task": "planning" }
+  ]
+}
+```
+
+The coordinator delegates separable operations by ending its reply with fenced `delegate <name>` blocks containing self-contained instructions:
+
+```delegate engineer
+Write and run a palindrome checker in Python.
+```
+
+Up to four known persona blocks are queued, and the coordinator's visible message is replaced with a short status line for each. The bot needs **Manage Webhooks** in the parent channel to create/reuse a persona webhook. If webhook access is unavailable (or the channel does not support webhooks), the reply is sent by the normal bot with a `**Display Name:**` prefix; the failure is cached for five minutes per channel. Reply to a persona's webhook message to address that persona directly.
 
 ## One-time secret setup
 
@@ -107,4 +127,4 @@ Logs: `journalctl -u disco -f`. State (queue, sessions, working folders) lives i
 
 ## Not built yet
 
-Slash commands over an HTTP Interactions Worker, Discord Worlds or Videos, WebRTC, Composio tools, and bot-to-bot handoff triggers (the envelope and hop limit exist; nothing emits a handoff yet).
+Slash commands over an HTTP Interactions Worker, Discord Worlds or Videos, WebRTC, and Composio tools.

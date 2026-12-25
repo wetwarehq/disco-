@@ -11,6 +11,26 @@
       "name": "disco",
       "tokenEnv": "DISCORD_TOKEN_DISCO",
       "role": "You build and explain Wetware software from its specbases.",
+      "personas": [
+        {
+          "name": "planner",
+          "displayName": "Planner",
+          "task": "planning",
+          "role": "You turn goals into concrete plans, milestones and trade-offs."
+        },
+        {
+          "name": "engineer",
+          "displayName": "Engineer",
+          "task": "engineering",
+          "role": "You write, run and fix code, and show the result."
+        },
+        {
+          "name": "designer",
+          "displayName": "Designer",
+          "task": "representation",
+          "role": "You build mobile-first static pages and visuals into ./public-app/."
+        }
+      ],
       "channels": [
         { "channelId": "000000000000000000", "specbases": ["wetwareorg/helix", "wetwareorg/web"], "always": true }
       ]

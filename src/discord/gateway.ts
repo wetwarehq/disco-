@@ -10,12 +10,13 @@ import {
   Partials,
   type ButtonInteraction,
   type Message,
+  type Webhook,
 } from 'discord.js';
 import type { Envelope } from '../envelope.js';
-import type { BotConfig } from '../fleet/config.js';
+import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
-import { chunk } from './chunk.js';
+import { chunk, DISCORD_LIMIT } from './chunk.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 
@@ -38,6 +39,14 @@ export function launchRow(app: { id: string; url: string }, activities: boolean)
   }
   buttons.push(new ButtonBuilder().setLabel('Open in browser').setStyle(ButtonStyle.Link).setURL(app.url));
   return new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
+}
+
+export function prefixPersonaChunk(text: string, displayName: string): string {
+  return `**${displayName}:** ${text}`;
+}
+
+export function personaForUsername(username: string, personas: PersonaConfig[]): PersonaConfig | undefined {
+  return personas.find((persona) => (persona.displayName ?? persona.name) === username);
 }
 
 export function toEnvelope(bot: string, m: Message): Envelope {
@@ -68,6 +77,9 @@ export class BotClient {
   readonly client: Client;
   /** Guild id -> the voice channel this bot is in. */
   private voice = new Map<string, VoiceSession>();
+  private personaWebhooks = new Map<string, Webhook>();
+  private personaWebhookLoads = new Map<string, Promise<Webhook>>();
+  private personaWebhookFailures = new Map<string, { until: number; error: string }>();
 
   constructor(
     readonly bot: BotConfig,
@@ -90,9 +102,14 @@ export class BotClient {
       // Bots never trigger each other through channel messages; handoffs go through the queue.
       if (m.author.bot || m.system) return;
       const me = this.client.user;
-      const cmd = me && m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) ? voiceCommand(m.cleanContent) : null;
+      const mentioned = me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false;
+      const cmd = mentioned ? voiceCommand(m.cleanContent) : null;
       if (cmd) return void this.voiceCommand(cmd, m).catch(this.onError);
-      this.onMessage(toEnvelope(bot.name, m), me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false);
+      if (!mentioned && m.reference?.messageId) {
+        void this.personaReply(m, m.reference.messageId).catch(() => {});
+        return;
+      }
+      this.onMessage(toEnvelope(bot.name, m), mentioned);
     });
     this.client.on(Events.VoiceStateUpdate, (before) => {
       const s = before.guild ? this.voice.get(before.guild.id) : undefined;
@@ -107,6 +124,20 @@ export class BotClient {
       if (!/^[a-z0-9-]{1,80}$/.test(id)) return;
       void this.launchApp(interaction, id).catch(this.onError);
     });
+  }
+
+  private async personaReply(m: Message, messageId: string): Promise<void> {
+    let persona: PersonaConfig | undefined;
+    try {
+      const ref = await m.channel.messages.fetch(messageId);
+      if (ref.webhookId && ref.applicationId === this.client.application?.id) {
+        persona = personaForUsername(ref.author.username, this.bot.personas ?? []);
+      }
+    } catch {
+      // A failed reference lookup should preserve normal message handling.
+    }
+    const envelope = toEnvelope(this.bot.name, m);
+    this.onMessage(persona ? { ...envelope, persona: persona.name } : envelope, persona !== undefined);
   }
 
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
@@ -219,13 +250,141 @@ export class BotClient {
   }
 
   /** Sends chunks from `from` on. The nonce makes a retried chunk a no-op on Discord's side. */
-  async deliver(channelId: string, rowid: number, text: string, from: number, onSent: (n: number) => void): Promise<void> {
+  async deliver(
+    channelId: string,
+    rowid: number,
+    text: string,
+    from: number,
+    onSent: (n: number) => void,
+    personaDisplayName?: string,
+  ): Promise<void> {
     const ch = await this.client.channels.fetch(channelId);
     if (!ch?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-    const parts = chunk(text);
+    const prefix = personaDisplayName ? `**${personaDisplayName}:** ` : '';
+    const parts = personaDisplayName
+      ? chunk(text, DISCORD_LIMIT - prefix.length).map((part) => prefixPersonaChunk(part, personaDisplayName))
+      : chunk(text);
     for (let i = from; i < parts.length; i++) {
       await ch.send({ content: parts[i]!, nonce: `${rowid}-${i}`, enforceNonce: true, allowedMentions: { parse: [] } });
       onSent(i + 1);
+    }
+  }
+
+  async deliverAs(
+    persona: PersonaConfig,
+    channelId: string,
+    threadId: string | null,
+    rowid: number,
+    text: string,
+    from: number,
+    onSent: (n: number) => void,
+  ): Promise<void> {
+    let parentId = channelId;
+    let targetThreadId = threadId;
+    const displayName = persona.displayName ?? persona.name;
+    const prefix = `**${displayName}:** `;
+    let sent = from;
+    let hasCachedFailure = false;
+    const fallback = async (error: unknown, cacheFailure = true): Promise<void> => {
+      const message = errorMessage(error);
+      if (cacheFailure) {
+        this.personaWebhookFailures.set(parentId, { until: Date.now() + 5 * 60 * 1000, error: message });
+        this.personaWebhooks.delete(parentId);
+        this.personaWebhookLoads.delete(parentId);
+      }
+      log('persona webhook unavailable', {
+        bot: this.bot.name,
+        persona: persona.name,
+        channel: channelId,
+        error: message,
+      });
+      await this.deliver(channelId, rowid, text, sent, onSent, displayName);
+    };
+    let cachedFailure = '';
+    let webhook: Webhook | undefined;
+    try {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel) throw new Error(`channel ${channelId} was not found`);
+      const isThread = channel.isThread();
+      parentId = isThread ? channel.parentId ?? channelId : channel.id;
+      if (isThread && !targetThreadId) targetThreadId = channel.id;
+      const failed = this.personaWebhookFailures.get(parentId);
+      if (failed && failed.until > Date.now()) {
+        cachedFailure = failed.error;
+        hasCachedFailure = true;
+      }
+      if (failed && failed.until <= Date.now()) this.personaWebhookFailures.delete(parentId);
+      webhook = this.personaWebhooks.get(parentId);
+      if (webhook && webhook.channelId !== parentId) {
+        this.personaWebhooks.delete(parentId);
+        this.personaWebhookLoads.delete(parentId);
+        webhook = undefined;
+      }
+      if (!hasCachedFailure && !webhook) {
+        let loading = this.personaWebhookLoads.get(parentId);
+        if (!loading) {
+          loading = (async () => {
+            const parent = isThread ? await this.client.channels.fetch(parentId) : channel;
+            if (!parent) throw new Error(`parent channel ${parentId} was not found`);
+            const webhookParent = parent as unknown as {
+              fetchWebhooks?: () => Promise<{ find: (predicate: (candidate: Webhook) => boolean) => Webhook | undefined }>;
+              createWebhook?: (options: { name: string }) => Promise<Webhook>;
+            };
+            if (typeof webhookParent.fetchWebhooks !== 'function' || typeof webhookParent.createWebhook !== 'function') {
+              throw new Error(`channel ${parentId} does not support webhooks`);
+            }
+            const webhooks = await webhookParent.fetchWebhooks();
+            const applicationId = this.client.application?.id;
+            const botUserId = this.client.user?.id;
+            const existing = webhooks.find(
+              (candidate) =>
+                candidate.channelId === parentId &&
+                ((applicationId !== undefined && candidate.applicationId === applicationId) ||
+                  (botUserId !== undefined && candidate.owner?.id === botUserId)),
+            );
+            return existing ?? (await webhookParent.createWebhook({ name: 'disco personas' }));
+          })();
+          this.personaWebhookLoads.set(parentId, loading);
+        }
+        try {
+          webhook = await loading;
+          this.personaWebhooks.set(parentId, webhook);
+          if (this.personaWebhookLoads.get(parentId) === loading) this.personaWebhookLoads.delete(parentId);
+        } catch (error) {
+          if (this.personaWebhookLoads.get(parentId) === loading) this.personaWebhookLoads.delete(parentId);
+          throw error;
+        }
+      }
+    } catch (error) {
+      await fallback(error);
+      return;
+    }
+    if (hasCachedFailure) {
+      await fallback(cachedFailure, false);
+      return;
+    }
+
+    if (webhook!.channelId !== parentId) {
+      this.personaWebhooks.delete(parentId);
+      this.personaWebhookLoads.delete(parentId);
+      await fallback(new Error(`webhook channel does not match parent channel ${parentId}`));
+      return;
+    }
+    const parts = chunk(text, DISCORD_LIMIT - prefix.length);
+    try {
+      for (let i = from; i < parts.length; i++) {
+        await webhook!.send({
+          content: parts[i]!,
+          username: displayName,
+          avatarURL: persona.avatarUrl,
+          ...(targetThreadId ? { threadId: targetThreadId } : {}),
+          allowedMentions: { parse: [] },
+        });
+        sent = i + 1;
+        onSent(sent);
+      }
+    } catch (error) {
+      await fallback(error);
     }
   }
 
