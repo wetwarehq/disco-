@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
-import { runHarness } from './agent/harness.js';
+import { runHarness, withFallback } from './agent/harness.js';
 import { isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
@@ -60,17 +60,32 @@ async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
         log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
       }
       const prompt = await gate.prompt(e, r);
-      const text = await runHarness({ ...rt, sandboxImage: rt.frontendSandboxImage! }, r.harness, {
-        workdir: r.workdir,
-        workPath,
-        session: r.session,
-        model: r.model,
-        prompt: {
-          ...prompt,
-          system: `${prompt.system}\n\nThis turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.`,
-        },
-        signal: stop.signal,
-      });
+      const text = await withFallback(
+        (model) =>
+          runHarness({ ...rt, sandboxImage: rt.frontendSandboxImage! }, r.harness, {
+            workdir: r.workdir,
+            workPath,
+            session: r.session,
+            model,
+            prompt: {
+              ...prompt,
+              system: `${prompt.system}\n\nThis turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.`,
+            },
+            signal: stop.signal,
+          }),
+        r.model,
+        r.fallback,
+        stop.signal,
+        (error) =>
+          log('model fallback', {
+            bot: r.bot.name,
+            session: r.session,
+            task: r.task,
+            from: r.model,
+            to: r.fallback,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
       let afterHash: string | null = null;
       try {
         afterHash = appHash(appDir);
@@ -117,13 +132,28 @@ async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
     }
   }
   const prompt = await gate.prompt(e, r);
-  const text = await runHarness(rt, r.harness, {
-    workdir: r.workdir,
-    session: r.session,
-    model: r.model,
-    prompt,
-    signal: stop.signal,
-  });
+  const text = await withFallback(
+    (model) =>
+      runHarness(rt, r.harness, {
+        workdir: r.workdir,
+        session: r.session,
+        model,
+        prompt,
+        signal: stop.signal,
+      }),
+    r.model,
+    r.fallback,
+    stop.signal,
+    (error) =>
+      log('model fallback', {
+        bot: r.bot.name,
+        session: r.session,
+        task: r.task,
+        from: r.model,
+        to: r.fallback,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+  );
   if (rt.appsToken) {
     try {
       const afterHash = appHash(appDir);

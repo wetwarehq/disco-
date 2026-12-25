@@ -1,6 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
+import type { Task } from '../router/task.js';
+
+export type TaskModels = Partial<Record<Task, string>>;
+type LegacyTaskModels = TaskModels & { research?: string };
+type FleetInput = Omit<Partial<FleetConfig>, 'bots' | 'defaults'> & {
+  bots?: (Omit<BotConfig, 'models'> & { models?: LegacyTaskModels })[];
+  defaults?: Omit<Partial<FleetConfig['defaults']>, 'models'> & { models?: LegacyTaskModels };
+};
+
+function normalizeModels(models: LegacyTaskModels | undefined): TaskModels | undefined {
+  if (!models) return undefined;
+  const { research, ...normalized } = models;
+  if (normalized.conversation === undefined && research !== undefined) normalized.conversation = research;
+  return normalized;
+}
 
 export interface ChannelBinding {
   /** Discord channel id (threads inherit their parent's binding). */
@@ -21,7 +36,8 @@ export interface BotConfig {
   tokenEnv: string;
   role: string;
   model?: string;
-  models?: { research?: string; engineering?: string; simulation?: string; representation?: string };
+  models?: TaskModels;
+  fallbacks?: TaskModels;
   harness?: HarnessName;
   channels: ChannelBinding[];
 }
@@ -30,7 +46,8 @@ export interface FleetConfig {
   bots: BotConfig[];
   defaults: {
     model: string;
-    models?: { research?: string; engineering?: string; simulation?: string; representation?: string };
+    models?: TaskModels;
+    fallbacks?: TaskModels;
     specbases: string[];
     linearTeam: string | null;
     harness?: HarnessName;
@@ -67,33 +84,44 @@ export interface Runtime {
 }
 
 export function parseFleet(raw: unknown): FleetConfig {
-  const r = raw as Partial<FleetConfig> & { defaults?: Partial<FleetConfig['defaults']> };
-  if (!Array.isArray(r.bots) || r.bots.length === 0) throw new Error('fleet: "bots" must be a non-empty array');
+  const r = raw as FleetInput;
+  const inputBots = r.bots;
+  if (!Array.isArray(inputBots) || inputBots.length === 0) throw new Error('fleet: "bots" must be a non-empty array');
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
       throw new Error(`fleet: invalid harness "${String(value)}"`);
     }
   };
   validateHarness(r.defaults?.harness);
+  const bots: BotConfig[] = inputBots.map((bot) => ({
+    ...bot,
+    role: bot.role ?? '',
+    channels: bot.channels ?? [],
+    models: normalizeModels(bot.models),
+  }));
   const names = new Set<string>();
-  for (const b of r.bots) {
+  for (const b of bots) {
     if (!b.name || !b.tokenEnv) throw new Error('fleet: every bot needs "name" and "tokenEnv"');
     if (names.has(b.name)) throw new Error(`fleet: duplicate bot "${b.name}"`);
     names.add(b.name);
     validateHarness(b.harness);
-    b.channels ??= [];
-    b.role ??= '';
     for (const channel of b.channels) validateHarness(channel.harness);
   }
+  const configuredModels = normalizeModels(r.defaults?.models);
   return {
-    bots: r.bots,
+    bots,
     defaults: {
       model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
       models: {
-        research: r.defaults?.models?.research ?? 'openrouter/~google/gemini-helium-latest',
-        engineering: r.defaults?.models?.engineering ?? 'openrouter/~x-ai/grok-latest',
-        simulation: r.defaults?.models?.simulation ?? 'openrouter/~openai/gpt-astra-latest',
-        representation: r.defaults?.models?.representation ?? 'openrouter/~anthropic/claude-sonnet-latest',
+        conversation: configuredModels?.conversation ?? 'openrouter/~google/gemini-helium-latest',
+        planning: configuredModels?.planning ?? 'openrouter/~google/gemini-neon-latest',
+        engineering: configuredModels?.engineering ?? 'openrouter/~x-ai/grok-latest',
+        simulation: configuredModels?.simulation ?? 'openrouter/~openai/gpt-astra-latest',
+        representation: configuredModels?.representation ?? 'openrouter/~anthropic/claude-sonnet-latest',
+      },
+      fallbacks: {
+        planning: 'openrouter/~x-ai/grok-latest',
+        ...r.defaults?.fallbacks,
       },
       specbases: r.defaults?.specbases ?? [],
       linearTeam: r.defaults?.linearTeam ?? null,

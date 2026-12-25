@@ -8,6 +8,7 @@ export interface Route {
   harness: HarnessName;
   task: Task;
   model: string;
+  fallback?: string;
   specbases: string[];
   /** Folder name for the working tree. */
   workdir: string;
@@ -26,11 +27,16 @@ export function route(e: Envelope, fleet: FleetConfig, mentioned: boolean): Rout
   if (!binding && !mentioned && !isDm && e.hops === 0) return null;
   if (binding && !binding.always && !mentioned && e.hops === 0) return null;
   const task = taskOf(e.text);
+  const pinnedModel = binding?.model ?? bot.model;
+  const model = pinnedModel ?? bot.models?.[task] ?? fleet.defaults.models?.[task] ?? fleet.defaults.model;
+  const configuredFallback =
+    pinnedModel === undefined ? bot.fallbacks?.[task] ?? fleet.defaults.fallbacks?.[task] : undefined;
   return {
     bot,
     harness: binding?.harness ?? bot.harness ?? fleet.defaults.harness ?? 'pi',
     task,
-    model: binding?.model ?? bot.model ?? bot.models?.[task] ?? fleet.defaults.models?.[task] ?? fleet.defaults.model,
+    model,
+    fallback: configuredFallback === model ? undefined : configuredFallback,
     specbases: binding?.specbases ?? fleet.defaults.specbases,
     workdir: safe(`${bot.name}-${binding?.workdir ?? e.parentChannelId}`),
     session: safe(`${bot.name}-${e.threadId ?? e.channelId}`),

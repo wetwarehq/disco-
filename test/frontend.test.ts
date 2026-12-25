@@ -30,7 +30,7 @@ afterEach(() => {
 
 describe('frontend routing and runtime', () => {
   it('identifies only simulation and representation as frontend tasks', () => {
-    expect(isFrontend('research')).toBe(false);
+    expect(isFrontend('conversation')).toBe(false);
     expect(isFrontend('engineering')).toBe(false);
     expect(isFrontend('simulation')).toBe(true);
     expect(isFrontend('representation')).toBe(true);
