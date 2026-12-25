@@ -81,6 +81,8 @@ export class BotClient {
   readonly client: Client;
   /** Guild id -> the voice channel this bot is in. */
   private voice = new Map<string, VoiceSession>();
+  private rollCooldowns = new Map<string, number>();
+  private rollsInFlight = new Set<string>();
   private personaWebhooks = new Map<string, Webhook>();
   private personaWebhookLoads = new Map<string, Promise<Webhook>>();
   private personaWebhookFailures = new Map<string, { until: number; error: string }>();
@@ -127,9 +129,19 @@ export class BotClient {
             attachment.contentType?.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.name),
         );
         const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
-        return void this.rollMessage(say, rollText.trim() || undefined, image?.url).catch((error) =>
-          log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) }),
-        );
+        const text = rollText.trim() || undefined;
+        if (!text && !image) return void this.rollMessage(say, text, image?.url);
+        if (!this.roll) return void this.rollMessage(say, text, image?.url);
+        return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, image?.url))
+          .then((retryAfter) => {
+            if (retryAfter !== null) {
+              return m.reply({
+                content: rollBlockedMessage(retryAfter),
+                allowedMentions: { parse: [] },
+              });
+            }
+          })
+          .catch((error) => log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) }));
       }
       if (!mentioned && m.reference?.messageId) {
         void this.personaReply(m, m.reference.messageId).catch(() => {});
@@ -279,6 +291,26 @@ export class BotClient {
     }
   }
 
+  private async runRollGuard(userId: string, run: () => Promise<void>): Promise<number | null> {
+    const now = Date.now();
+    for (const [id, cooldownUntil] of this.rollCooldowns) {
+      if (cooldownUntil <= now && !this.rollsInFlight.has(id)) this.rollCooldowns.delete(id);
+    }
+    const cooldownUntil = this.rollCooldowns.get(userId) ?? 0;
+    if (this.rollsInFlight.has(userId) || cooldownUntil > now) {
+      return Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
+    }
+
+    this.rollCooldowns.set(userId, now + 30_000);
+    this.rollsInFlight.add(userId);
+    try {
+      await run();
+    } finally {
+      this.rollsInFlight.delete(userId);
+    }
+    return null;
+  }
+
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
     if (interaction.commandName === 'ask') {
       const prompt = interaction.options.getString('prompt', true);
@@ -347,40 +379,52 @@ export class BotClient {
     }
 
     if (interaction.commandName === 'roll-images') {
-      await interaction.deferReply();
       const text = interaction.options.getString('text')?.trim() || undefined;
       const attachment = interaction.options.getAttachment('image');
       const count = interaction.options.getInteger('count') ?? 8;
       if (!text && !attachment) {
+        await interaction.deferReply();
         await interaction.editReply({ content: 'Give me text or an image to roll.', allowedMentions: { parse: [] } });
         return;
       }
-      if (!this.roll) {
+      const roll = this.roll;
+      if (!roll) {
+        await interaction.deferReply();
         await interaction.editReply({
           content: 'roll-images needs OPENROUTER_API_KEY.',
           allowedMentions: { parse: [] },
         });
         return;
       }
-      let prompts: string[];
-      try {
-        prompts = await this.roll({ text, imageUrl: attachment?.url, count });
-      } catch (error) {
-        const message = errorMessage(error);
-        log('roll-images failed', { bot: this.bot.name, command: 'roll-images', error: message });
+      const retryAfter = await this.runRollGuard(interaction.user.id, async () => {
+        await interaction.deferReply();
+        let prompts: string[];
+        try {
+          prompts = await roll({ text, imageUrl: attachment?.url, count });
+        } catch (error) {
+          const message = errorMessage(error);
+          log('roll-images failed', { bot: this.bot.name, command: 'roll-images', error: message });
+          await interaction.editReply({
+            content: `roll-images failed: ${message}`,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
         await interaction.editReply({
-          content: `roll-images failed: ${message}`,
+          content: `Rolled ${prompts.length} Midjourney prompts:`,
           allowedMentions: { parse: [] },
         });
-        return;
-      }
-      await interaction.editReply({
-        content: `Rolled ${prompts.length} Midjourney prompts:`,
-        allowedMentions: { parse: [] },
+        for (const prompt of prompts) {
+          const oneLine = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
+          await interaction.followUp({ content: `\`${oneLine}\``, allowedMentions: { parse: [] } });
+        }
       });
-      for (const prompt of prompts) {
-        const oneLine = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
-        await interaction.followUp({ content: `\`${oneLine}\``, allowedMentions: { parse: [] } });
+      if (retryAfter !== null) {
+        await interaction.reply({
+          content: rollBlockedMessage(retryAfter),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
       }
       return;
     }
@@ -591,4 +635,8 @@ export class BotClient {
     for (const s of this.voice.values()) s.leave();
     return this.client.destroy();
   }
+}
+
+function rollBlockedMessage(retryAfter: number): string {
+  return `Roll already running or on cooldown — try again in ${retryAfter}s.`;
 }
