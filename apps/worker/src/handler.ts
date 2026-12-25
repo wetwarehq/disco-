@@ -151,31 +151,11 @@ async function putApp(request: Request, env: Env, pathname: string): Promise<Res
     return json({ error: 'body too large' }, 413);
   }
   const contentType = request.headers.get('content-type')?.trim() || 'application/octet-stream';
-  let size = 0;
-  let tooLarge = false;
-  const body = request.body
-    ? request.body.pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            size += chunk.byteLength;
-            if (size > MAX_APP_BYTES) {
-              tooLarge = true;
-              controller.error(new BodyTooLarge());
-              return;
-            }
-            controller.enqueue(chunk);
-          },
-        }),
-      )
-    : null;
-  try {
-    await env.BUCKET.put(`apps/${id}/${segments.join('/')}`, body, {
-      httpMetadata: { contentType },
-    });
-  } catch (error) {
-    if (tooLarge || error instanceof BodyTooLarge) return json({ error: 'body too large' }, 413);
-    throw error;
-  }
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > MAX_APP_BYTES) return json({ error: 'body too large' }, 413);
+  await env.BUCKET.put(`apps/${id}/${segments.join('/')}`, buf, {
+    httpMetadata: { contentType },
+  });
   return json({ ok: true });
 }
 
@@ -290,8 +270,14 @@ export async function handle(request: Request, env: Env): Promise<Response> {
       return methodNotAllowed('GET, PUT');
     }
     return json({ error: 'not found' }, 404);
-  } catch {
-    console.error(JSON.stringify({ message: 'worker request failed', path: pathname }));
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: 'worker request failed',
+        path: pathname,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
     return json({ error: 'internal error' }, 500);
   }
 }

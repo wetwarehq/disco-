@@ -147,17 +147,34 @@ describe('disco-apps worker', () => {
     expect((env.BUCKET as MemoryBucket).contentType('apps/demo/index.html')).toBe('text/html; charset=utf-8');
   });
 
-  it('rejects app uploads above 25 MB', async () => {
+  it('stores uploaded app bytes unchanged', async () => {
     const env = makeEnv();
-    const body = new Uint8Array(25 * 1024 * 1024 + 1);
-    const response = await handle(
-      req('/api/apps/demo/large.bin', {
+    const bytes = new Uint8Array([0, 1, 127, 128, 255]);
+    const uploaded = await handle(
+      req('/api/apps/demo/file.bin', {
         method: 'PUT',
         headers: authHeaders('application/octet-stream'),
-        body,
+        body: bytes,
       }),
       env,
     );
+    expect(uploaded.status).toBe(200);
+
+    const served = await handle(req('/a/demo/file.bin'), env);
+    expect([...new Uint8Array(await served.arrayBuffer())]).toEqual([...bytes]);
+  });
+
+  it('rejects an over-limit arrayBuffer when content-length is absent', async () => {
+    const env = makeEnv();
+    const body = new Uint8Array(25 * 1024 * 1024 + 1);
+    const request = req('/api/apps/demo/large.bin', {
+      method: 'PUT',
+      headers: authHeaders('application/octet-stream'),
+      body,
+    });
+    expect(request.headers.get('content-length')).toBeNull();
+
+    const response = await handle(request, env);
     expect(response.status).toBe(413);
     expect(await (env.BUCKET as MemoryBucket).text('apps/demo/large.bin')).toBeNull();
   });
