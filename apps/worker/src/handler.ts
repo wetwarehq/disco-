@@ -1,0 +1,297 @@
+export interface R2ObjectLike {
+  body: ReadableStream<Uint8Array> | null;
+}
+
+export type R2Value = ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | string | null;
+
+export interface R2Like {
+  get(key: string): Promise<R2ObjectLike | null>;
+  put(
+    key: string,
+    value: R2Value,
+    options?: { httpMetadata?: { contentType?: string } },
+  ): Promise<unknown>;
+}
+
+export interface Fetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface Env {
+  BUCKET: R2Like;
+  PUBLISH_TOKEN: string;
+  DISCORD_CLIENT_ID: string;
+  ASSETS?: Fetcher;
+}
+
+const MAX_APP_BYTES = 25 * 1024 * 1024;
+const MAX_CHANNEL_BODY_BYTES = 16 * 1024;
+const APP_ID = /^[a-z0-9-]{1,80}$/;
+const CHANNEL_ID = /^\d{1,25}$/;
+const JSON_HEADERS = {
+  'content-type': 'application/json; charset=utf-8',
+  'x-content-type-options': 'nosniff',
+};
+
+const CONTENT_TYPES: Record<string, string> = {
+  html: 'text/html; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  wasm: 'application/wasm',
+  glb: 'model/gltf-binary',
+  gltf: 'model/gltf+json',
+  mp3: 'audio/mpeg',
+  mp4: 'video/mp4',
+  woff2: 'font/woff2',
+  txt: 'text/plain; charset=utf-8',
+};
+
+class BodyTooLarge extends Error {}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}
+
+function methodNotAllowed(allow: string): Response {
+  return new Response(JSON.stringify({ error: 'method not allowed' }), {
+    status: 405,
+    headers: { ...JSON_HEADERS, allow },
+  });
+}
+
+function validId(value: string): boolean {
+  return APP_ID.test(value);
+}
+
+function decodePathSegments(raw: string[], allowTrailingSlash: boolean): string[] | null {
+  const parts = [...raw];
+  if (allowTrailingSlash && parts.at(-1) === '') parts.pop();
+  if (parts.some((part) => part === '')) return null;
+  let decoded: string[];
+  try {
+    decoded = parts.map((part) => decodeURIComponent(part));
+  } catch {
+    return null;
+  }
+  if (decoded.some((part) => part === '.' || part === '..' || part.includes('/') || part.includes('\\'))) {
+    return null;
+  }
+  if (decoded.join('/').length > 300) return null;
+  return decoded;
+}
+
+async function authorized(request: Request, token: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const provided = request.headers.get('authorization') ?? '';
+  const expected = `Bearer ${token}`;
+  const [providedHash, expectedHash] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(provided)),
+    crypto.subtle.digest('SHA-256', encoder.encode(expected)),
+  ]);
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual?: (a: BufferSource, b: BufferSource) => boolean;
+  };
+  if (subtle.timingSafeEqual) return subtle.timingSafeEqual.call(crypto.subtle, providedHash, expectedHash);
+  const left = new Uint8Array(providedHash);
+  const right = new Uint8Array(expectedHash);
+  let mismatch = 0;
+  for (let i = 0; i < left.length; i++) mismatch |= left[i]! ^ right[i]!;
+  return mismatch === 0;
+}
+
+async function readBounded(request: Request, limit: number): Promise<Uint8Array> {
+  const declaredLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > limit) throw new BodyTooLarge();
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      throw new BodyTooLarge();
+    }
+    chunks.push(value);
+  }
+  const result = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
+}
+
+async function putApp(request: Request, env: Env, pathname: string): Promise<Response> {
+  if (!(await authorized(request, env.PUBLISH_TOKEN))) return json({ error: 'unauthorized' }, 401);
+  const raw = pathname.slice('/api/apps/'.length).split('/');
+  if (raw.length < 2) return json({ error: 'invalid app path' }, 400);
+  let id: string;
+  try {
+    id = decodeURIComponent(raw[0]!);
+  } catch {
+    return json({ error: 'invalid app id' }, 400);
+  }
+  if (!validId(id)) return json({ error: 'invalid app id' }, 400);
+  const segments = decodePathSegments(raw.slice(1), false);
+  if (!segments || segments.length === 0) return json({ error: 'invalid app path' }, 400);
+  const contentLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_APP_BYTES) {
+    return json({ error: 'body too large' }, 413);
+  }
+  const contentType = request.headers.get('content-type')?.trim() || 'application/octet-stream';
+  let size = 0;
+  let tooLarge = false;
+  const body = request.body
+    ? request.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            size += chunk.byteLength;
+            if (size > MAX_APP_BYTES) {
+              tooLarge = true;
+              controller.error(new BodyTooLarge());
+              return;
+            }
+            controller.enqueue(chunk);
+          },
+        }),
+      )
+    : null;
+  try {
+    await env.BUCKET.put(`apps/${id}/${segments.join('/')}`, body, {
+      httpMetadata: { contentType },
+    });
+  } catch (error) {
+    if (tooLarge || error instanceof BodyTooLarge) return json({ error: 'body too large' }, 413);
+    throw error;
+  }
+  return json({ ok: true });
+}
+
+async function putChannel(request: Request, env: Env, channelId: string): Promise<Response> {
+  if (!(await authorized(request, env.PUBLISH_TOKEN))) return json({ error: 'unauthorized' }, 401);
+  if (!CHANNEL_ID.test(channelId)) return json({ error: 'invalid channel id' }, 400);
+  if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
+    return json({ error: 'expected JSON' }, 400);
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(new TextDecoder().decode(await readBounded(request, MAX_CHANNEL_BODY_BYTES)));
+  } catch (error) {
+    if (error instanceof BodyTooLarge) return json({ error: 'body too large' }, 413);
+    return json({ error: 'invalid JSON' }, 400);
+  }
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !('app' in data) ||
+    typeof data.app !== 'string' ||
+    !validId(data.app)
+  ) {
+    return json({ error: 'invalid app id' }, 400);
+  }
+  await env.BUCKET.put(`channels/${channelId}`, JSON.stringify({ app: data.app }), {
+    httpMetadata: { contentType: 'application/json' },
+  });
+  return json({ ok: true });
+}
+
+async function getChannel(env: Env, channelId: string): Promise<Response> {
+  if (!CHANNEL_ID.test(channelId)) return json({ error: 'invalid channel id' }, 400);
+  const object = await env.BUCKET.get(`channels/${channelId}`);
+  if (!object?.body) return json({ error: 'not found' }, 404);
+  let data: unknown;
+  try {
+    data = await new Response(object.body).json();
+  } catch {
+    return json({ error: 'not found' }, 404);
+  }
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !('app' in data) ||
+    typeof data.app !== 'string' ||
+    !validId(data.app)
+  ) {
+    return json({ error: 'not found' }, 404);
+  }
+  return json({ app: data.app });
+}
+
+async function serveShell(request: Request, env: Env): Promise<Response> {
+  if (!env.ASSETS) return json({ error: 'shell unavailable' }, 500);
+  const asset = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
+  if (!asset.ok) return asset;
+  const html = (await asset.text()).replace('__DISCORD_CLIENT_ID__', JSON.stringify(env.DISCORD_CLIENT_ID));
+  const headers = new Headers(asset.headers);
+  headers.set('content-type', 'text/html; charset=utf-8');
+  headers.set('cache-control', 'no-cache');
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  return new Response(html, { status: asset.status, headers });
+}
+
+async function serveApp(env: Env, pathname: string): Promise<Response> {
+  const raw = pathname.slice('/a/'.length).split('/');
+  if (!raw[0]) return json({ error: 'invalid app id' }, 400);
+  let id: string;
+  try {
+    id = decodeURIComponent(raw[0]);
+  } catch {
+    return json({ error: 'invalid app id' }, 400);
+  }
+  if (!validId(id)) return json({ error: 'invalid app id' }, 400);
+  const segments = decodePathSegments(raw.slice(1), true);
+  if (!segments) return json({ error: 'invalid app path' }, 400);
+  const isDirectory = raw.length === 1 || raw.at(-1) === '';
+  const filePath = segments.length === 0 ? 'index.html' : `${segments.join('/')}${isDirectory ? '/index.html' : ''}`;
+  const object = await env.BUCKET.get(`apps/${id}/${filePath}`);
+  if (!object?.body) return json({ error: 'not found' }, 404);
+  const extension = filePath.split('.').at(-1)?.toLowerCase() ?? '';
+  const headers = new Headers({
+    'content-type': CONTENT_TYPES[extension] ?? 'application/octet-stream',
+    'x-content-type-options': 'nosniff',
+    'cache-control': extension === 'html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+  });
+  return new Response(object.body, { headers });
+}
+
+export async function handle(request: Request, env: Env): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  try {
+    if (pathname === '/') {
+      if (request.method !== 'GET') return methodNotAllowed('GET');
+      return await serveShell(request, env);
+    }
+    if (pathname.startsWith('/a/')) {
+      if (request.method !== 'GET') return methodNotAllowed('GET');
+      return await serveApp(env, pathname);
+    }
+    if (pathname.startsWith('/api/apps/')) {
+      if (request.method !== 'PUT') return methodNotAllowed('PUT');
+      return await putApp(request, env, pathname);
+    }
+    if (pathname.startsWith('/api/channels/')) {
+      const channelId = pathname.slice('/api/channels/'.length);
+      if (channelId.includes('/') || channelId === '') return json({ error: 'not found' }, 404);
+      if (request.method === 'GET') return await getChannel(env, channelId);
+      if (request.method === 'PUT') return await putChannel(request, env, channelId);
+      return methodNotAllowed('GET, PUT');
+    }
+    return json({ error: 'not found' }, 404);
+  } catch {
+    console.error(JSON.stringify({ message: 'worker request failed', path: pathname }));
+    return json({ error: 'internal error' }, 500);
+  }
+}

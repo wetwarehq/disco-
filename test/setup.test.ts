@@ -27,7 +27,7 @@ async function listen(setup?: SetupDeps): Promise<string> {
       defaults: { model: 'test', specbases: [], linearTeam: null },
       concurrency: 1,
     },
-    answer: async () => 'stub',
+    answer: async () => ({ text: 'stub' }),
     ...(setup ? { setup } : {}),
   });
   await new Promise<void>((resolve, reject) => {

@@ -1,4 +1,14 @@
-import { Client, Events, GatewayIntentBits, Partials, type Message } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  Client,
+  Events,
+  GatewayIntentBits,
+  Partials,
+  type ButtonInteraction,
+  type Message,
+} from 'discord.js';
 import type { Envelope } from '../envelope.js';
 import type { BotConfig } from '../fleet/config.js';
 import type { SpeechConfig } from '../voice/speech.js';
@@ -39,6 +49,7 @@ export class BotClient {
     private onMessage: (e: Envelope, mentioned: boolean) => void,
     private speech: SpeechConfig | null = null,
     private onError: (err: unknown) => void = () => {},
+    private appsUrl = 'https://apps.getwetware.xyz',
   ) {
     this.client = new Client({
       intents: [
@@ -65,6 +76,23 @@ export class BotClient {
         this.voice.delete(before.guild.id);
       }
     });
+    this.client.on(Events.InteractionCreate, (interaction) => {
+      if (!interaction.isButton() || !interaction.customId.startsWith('launch:')) return;
+      const id = interaction.customId.slice('launch:'.length);
+      if (!/^[a-z0-9-]{1,80}$/.test(id)) return;
+      void this.launchApp(interaction, id).catch(this.onError);
+    });
+  }
+
+  private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
+    try {
+      await interaction.launchActivity();
+    } catch {
+      await interaction.reply({
+        content: `Unable to launch the Activity. Open it in your browser: ${this.appsUrl.replace(/\/+$/, '')}/a/${id}/`,
+        ephemeral: true,
+      });
+    }
   }
 
   private async voiceCommand(cmd: 'join' | 'leave', m: Message): Promise<void> {
@@ -129,6 +157,16 @@ export class BotClient {
   async typing(channelId: string): Promise<void> {
     const ch = await this.client.channels.fetch(channelId);
     if (ch?.isSendable()) await ch.sendTyping();
+  }
+
+  async sendLaunch(channelId: string, app: { id: string; url: string }): Promise<void> {
+    const ch = await this.client.channels.fetch(channelId);
+    if (!ch?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`launch:${app.id}`).setLabel('Launch in Discord').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setLabel('Open in browser').setStyle(ButtonStyle.Link).setURL(app.url),
+    );
+    await ch.send({ content: 'Open the published app:', components: [row], allowedMentions: { parse: [] } });
   }
 
   /** Sends chunks from `from` on. The nonce makes a retried chunk a no-op on Discord's side. */

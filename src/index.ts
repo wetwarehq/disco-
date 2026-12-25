@@ -2,11 +2,12 @@ import { mkdirSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { runHarness } from './agent/harness.js';
+import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import type { Envelope } from './envelope.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
-import { createHttpServer } from './http/server.js';
+import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
 import { Queue, type Job } from './queue/queue.js';
 import { route, type Route } from './router/rules.js';
@@ -37,7 +38,7 @@ const bots = new Map(
     new BotClient(b, (e, mentioned) => {
       if (!route(e, fleet, mentioned)) return;
       if (queue.enqueue(e)) pump();
-    }, speech, (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) })),
+    }, speech, (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) }), rt.appsUrl),
   ]),
 );
 
@@ -47,9 +48,36 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
   queue.done(job.rowid);
 }
 
-async function answer(e: Envelope, r: Route): Promise<string> {
+async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
+  const appDir = join(rt.dataDir, 'work', r.workdir, 'public-app');
+  let beforeHash: string | null = null;
+  if (rt.appsToken) {
+    try {
+      beforeHash = appHash(appDir);
+    } catch (error) {
+      log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
   const prompt = await gate.prompt(e, r);
-  return runHarness(rt, r.harness, { workdir: r.workdir, session: r.session, model: r.model, prompt, signal: stop.signal });
+  const text = await runHarness(rt, r.harness, {
+    workdir: r.workdir,
+    session: r.session,
+    model: r.model,
+    prompt,
+    signal: stop.signal,
+  });
+  if (rt.appsToken) {
+    try {
+      const afterHash = appHash(appDir);
+      if (afterHash !== null && afterHash !== beforeHash) {
+        const published = await publishApp(rt, r.workdir, appDir, afterHash);
+        return { text, app: { id: published.id, url: published.url } };
+      }
+    } catch (error) {
+      log('app publish failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { text };
 }
 
 async function run(job: Job): Promise<void> {
@@ -60,11 +88,35 @@ async function run(job: Job): Promise<void> {
   const typing = setInterval(() => void bot.typing(e.threadId ?? e.channelId).catch(() => {}), 8000);
   void bot.typing(e.threadId ?? e.channelId).catch(() => {});
   try {
-    const text = await answer(e, r);
+    const result = await answer(e, r);
+    const text = result.app ? `${result.text}\n\nApp: ${result.app.url}` : result.text;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
-    if (e.voice) void bot.say(e.channelId, text);
+    if (e.voice) void bot.say(e.channelId, result.text);
     await deliver(job, text, 0);
+    if (result.app) {
+      const channels = new Set([e.channelId, e.threadId].filter((id): id is string => id !== null));
+      for (const channelId of channels) {
+        try {
+          await setChannelApp(rt, channelId, result.app.id);
+        } catch (error) {
+          log('channel app update failed', {
+            channel: channelId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (!e.voice) {
+        try {
+          await bot.sendLaunch(e.channelId, result.app);
+        } catch (error) {
+          log('app launch buttons failed', {
+            channel: e.channelId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
   } catch (err) {
     clearInterval(typing);
     const message = err instanceof Error ? err.message : String(err);

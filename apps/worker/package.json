@@ -1,0 +1,18 @@
+{
+  "name": "disco-apps-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/shell.ts --bundle --format=esm --target=es2022 --minify --outfile=assets/shell.js",
+    "types": "wrangler types --env-interface CloudflareBindings",
+    "typecheck": "pnpm run types && tsc --noEmit -p tsconfig.json",
+    "deploy": "pnpm run build && wrangler deploy",
+    "deploy:dry-run": "pnpm run build && wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "@discord/embedded-app-sdk": "2.5.0",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "wrangler": "4.177.0"
+  }
+}

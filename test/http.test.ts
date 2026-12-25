@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Envelope } from '../src/envelope.js';
 import { loadRuntime, parseFleet } from '../src/fleet/config.js';
-import { createHttpServer } from '../src/http/server.js';
+import { createHttpServer, type AnswerResult } from '../src/http/server.js';
 import type { Route } from '../src/router/rules.js';
 
 const fleet = parseFleet({
@@ -13,7 +13,9 @@ const fleet = parseFleet({
 const token = 'test-http-token';
 const servers: Server[] = [];
 
-async function listen(answer: (e: Envelope, r: Route) => Promise<string> = async () => 'stub reply') {
+async function listen(
+  answer: (e: Envelope, r: Route) => Promise<AnswerResult> = async () => ({ text: 'stub reply' }),
+) {
   const server = createHttpServer({ token, fleet, answer });
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => reject(error);
@@ -57,10 +59,20 @@ describe('HTTP server', () => {
     expect(defaults.httpToken).toBeUndefined();
     expect(defaults.httpPort).toBe(8787);
     expect(defaults.httpHost).toBe('127.0.0.1');
-    const configured = loadRuntime({ HTTP_TOKEN: 'test-token', HTTP_PORT: '9000', HTTP_HOST: '0.0.0.0' });
+    expect(defaults.appsUrl).toBe('https://apps.getwetware.xyz');
+    expect(defaults.appsToken).toBeUndefined();
+    const configured = loadRuntime({
+      HTTP_TOKEN: 'test-token',
+      HTTP_PORT: '9000',
+      HTTP_HOST: '0.0.0.0',
+      APPS_URL: 'https://apps.example/',
+      APPS_PUBLISH_TOKEN: 'apps-test-token',
+    });
     expect(configured.httpToken).toBe('test-token');
     expect(configured.httpPort).toBe(9000);
     expect(configured.httpHost).toBe('0.0.0.0');
+    expect(configured.appsUrl).toBe('https://apps.example');
+    expect(configured.appsToken).toBe('apps-test-token');
   });
 
   it('serves unauthenticated health checks', async () => {
@@ -72,7 +84,7 @@ describe('HTTP server', () => {
   });
 
   it('rejects missing and incorrect bearer tokens', async () => {
-    const answer = vi.fn(async () => 'should not run');
+    const answer = vi.fn(async () => ({ text: 'should not run' }));
     const { url } = await listen(answer);
     for (const response of [await ask(url, { text: 'hello' }, false), await fetch(`${url}/ask`, {
       method: 'POST',
@@ -102,11 +114,12 @@ describe('HTTP server', () => {
   });
 
   it('routes the default session and returns the answer', async () => {
-    const answer = vi.fn(async (_e: Envelope, _r: Route) => 'stub reply');
+    const app = { id: 'demo-app', url: 'https://apps.example/a/demo-app/' };
+    const answer = vi.fn(async (_e: Envelope, _r: Route) => ({ text: 'stub reply', app }));
     const { url } = await listen(answer);
     const response = await ask(url, { text: 'what is WET-198?' });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ reply: 'stub reply' });
+    expect(await response.json()).toEqual({ reply: 'stub reply', app });
     expect(answer).toHaveBeenCalledOnce();
     const [envelope] = answer.mock.calls[0]!;
     expect(envelope).toMatchObject({
@@ -127,7 +140,7 @@ describe('HTTP server', () => {
         markStarted();
         await pending;
       }
-      return 'done';
+      return { text: 'done' };
     });
     const { url } = await listen(answer);
     const first = ask(url, { text: 'first' });
@@ -147,7 +160,7 @@ describe('HTTP server', () => {
     let attempts = 0;
     const answer = vi.fn(async () => {
       if (attempts++ === 0) throw new Error('private failure detail');
-      return 'recovered';
+      return { text: 'recovered' };
     });
     const { url } = await listen(answer);
     const response = await ask(url, { text: 'hello' });
