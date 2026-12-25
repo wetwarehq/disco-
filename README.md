@@ -1,4 +1,4 @@
-# disco-
+# disco 🪩
 The official Wetware Discord fleet.
 
 One daemon holds a Discord Gateway connection per bot, queues every message it should answer, attaches only the relevant specbase and Linear context, and runs the selected agent harness on it.
