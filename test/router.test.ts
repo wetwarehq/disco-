@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chunk } from '../src/discord/chunk.js';
 import type { Envelope } from '../src/envelope.js';
-import { loadFleet, parseFleet } from '../src/fleet/config.js';
+import { loadFleet, parseFleet, type TaskModels } from '../src/fleet/config.js';
 import { route } from '../src/router/rules.js';
 
 const fleet = parseFleet({
@@ -19,9 +19,11 @@ const env = (over: Partial<Envelope> = {}): Envelope => ({
 });
 const modelFleet = (over: {
   defaultModel?: string;
-  defaultModels?: { research?: string; engineering?: string; simulation?: string; representation?: string };
+  defaultModels?: TaskModels;
+  defaultFallbacks?: TaskModels;
   botModel?: string;
-  botModels?: { research?: string; engineering?: string; simulation?: string; representation?: string };
+  botModels?: TaskModels;
+  botFallbacks?: TaskModels;
   channelModel?: string;
 } = {}) =>
   parseFleet({
@@ -32,12 +34,14 @@ const modelFleet = (over: {
         role: 'builder',
         ...(over.botModel ? { model: over.botModel } : {}),
         ...(over.botModels ? { models: over.botModels } : {}),
+        ...(over.botFallbacks ? { fallbacks: over.botFallbacks } : {}),
         channels: [{ channelId: 'c1', always: true, ...(over.channelModel ? { model: over.channelModel } : {}) }],
       },
     ],
     defaults: {
       model: over.defaultModel ?? 'legacy-model',
       ...(over.defaultModels ? { models: over.defaultModels } : {}),
+      ...(over.defaultFallbacks ? { fallbacks: over.defaultFallbacks } : {}),
       specbases: ['o/d'],
     },
   });
@@ -59,10 +63,16 @@ describe('route', () => {
     expect(() => parseFleet({ bots: [] })).toThrow();
   });
 
-  it('selects models from task defaults and records the task', () => {
-    const research = route(env({ text: 'what is WET-198?' }), fleet, true)!;
-    expect(research.task).toBe('research');
-    expect(research.model).toBe('openrouter/~google/gemini-helium-latest');
+  it('selects models from task defaults and records the task and planning fallback', () => {
+    const conversation = route(env({ text: 'what is WET-198?' }), fleet, true)!;
+    expect(conversation.task).toBe('conversation');
+    expect(conversation.model).toBe('openrouter/~google/gemini-helium-latest');
+    expect(conversation.fallback).toBeUndefined();
+
+    const planning = route(env({ text: 'plan the rollout for WET-198' }), fleet, true)!;
+    expect(planning.task).toBe('planning');
+    expect(planning.model).toBe('openrouter/~google/gemini-neon-latest');
+    expect(planning.fallback).toBe('openrouter/~x-ai/grok-latest');
 
     const engineering = route(env({ text: 'implement a function' }), fleet, true)!;
     expect(engineering.task).toBe('engineering');
@@ -83,37 +93,62 @@ describe('route', () => {
       modelFleet({
         channelModel: 'channel-pin',
         botModel: 'bot-pin',
-        botModels: { engineering: 'bot-engineering' },
-        defaultModels: { engineering: 'default-engineering' },
+        botModels: { representation: 'bot-representation' },
+        botFallbacks: { representation: 'bot-representation-fallback' },
+        defaultModels: { representation: 'default-representation' },
+        defaultFallbacks: { representation: 'default-representation-fallback' },
       }),
       true,
     )!;
     expect(r.model).toBe('channel-pin');
+    expect(r.fallback).toBeUndefined();
   });
 
   it('uses a bot model pin before task models', () => {
     const r = route(
       env({ text: 'build a page' }),
-      modelFleet({ botModel: 'bot-pin', defaultModels: { engineering: 'default-engineering' } }),
+      modelFleet({
+        botModel: 'bot-pin',
+        botFallbacks: { representation: 'bot-representation-fallback' },
+        defaultFallbacks: { representation: 'default-representation-fallback' },
+      }),
       true,
     )!;
     expect(r.model).toBe('bot-pin');
+    expect(r.fallback).toBeUndefined();
   });
 
   it('merges bot task models over defaults per key', () => {
     const configured = modelFleet({
-      botModels: { research: 'bot-research' },
-      defaultModels: { research: 'default-research', engineering: 'default-engineering' },
+      botModels: { conversation: 'bot-conversation' },
+      defaultModels: { conversation: 'default-conversation', engineering: 'default-engineering' },
     });
-    expect(route(env({ text: 'what is WET-198?' }), configured, true)?.model).toBe('bot-research');
+    expect(route(env({ text: 'what is WET-198?' }), configured, true)?.model).toBe('bot-conversation');
     expect(route(env({ text: 'implement a feature' }), configured, true)?.model).toBe('default-engineering');
+  });
+
+  it('uses bot planning fallbacks before the fleet fallback', () => {
+    const configured = modelFleet({
+      botFallbacks: { planning: 'bot-planning-fallback' },
+      defaultFallbacks: { planning: 'fleet-planning-fallback' },
+    });
+    const r = route(env({ text: 'write a roadmap' }), configured, true)!;
+    expect(r.model).toBe('openrouter/~google/gemini-neon-latest');
+    expect(r.fallback).toBe('bot-planning-fallback');
+  });
+
+  it('does not set a fallback equal to the selected model', () => {
+    const configured = modelFleet({
+      defaultFallbacks: { planning: 'openrouter/~google/gemini-neon-latest' },
+    });
+    expect(route(env({ text: 'write a roadmap' }), configured, true)?.fallback).toBeUndefined();
   });
 
   it('uses a bot simulation model without overriding other task defaults', () => {
     const configured = modelFleet({
       botModels: { simulation: 'bot-simulation' },
       defaultModels: {
-        research: 'default-research',
+        conversation: 'default-conversation',
         engineering: 'default-engineering',
         simulation: 'default-simulation',
         representation: 'default-representation',
@@ -126,7 +161,7 @@ describe('route', () => {
   it('falls back to defaults.model when the task model is missing', () => {
     const configured = modelFleet({
       defaultModel: 'legacy-model',
-      defaultModels: { research: 'research-model' },
+      defaultModels: { conversation: 'conversation-model' },
     });
     delete configured.defaults.models?.engineering;
     expect(route(env({ text: 'fix a bug in main.ts' }), configured, true)?.model).toBe('legacy-model');
@@ -139,19 +174,49 @@ describe('route', () => {
 
     writeFileSync(path, JSON.stringify(base));
     expect(loadFleet(path).defaults.models).toEqual({
-      research: 'openrouter/~google/gemini-helium-latest',
+      conversation: 'openrouter/~google/gemini-helium-latest',
+      planning: 'openrouter/~google/gemini-neon-latest',
       engineering: 'openrouter/~x-ai/grok-latest',
       simulation: 'openrouter/~openai/gpt-astra-latest',
       representation: 'openrouter/~anthropic/claude-sonnet-latest',
     });
+    expect(loadFleet(path).defaults.fallbacks).toEqual({
+      planning: 'openrouter/~x-ai/grok-latest',
+    });
 
-    writeFileSync(path, JSON.stringify({ ...base, defaults: { models: { research: 'custom-research', simulation: 'custom-simulation' } } }));
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...base,
+        defaults: {
+          models: { research: 'custom-research', simulation: 'custom-simulation' },
+          fallbacks: { planning: 'custom-planning-fallback', engineering: 'custom-engineering-fallback' },
+        },
+      }),
+    );
     expect(loadFleet(path).defaults.models).toEqual({
-      research: 'custom-research',
+      conversation: 'custom-research',
+      planning: 'openrouter/~google/gemini-neon-latest',
       engineering: 'openrouter/~x-ai/grok-latest',
       simulation: 'custom-simulation',
       representation: 'openrouter/~anthropic/claude-sonnet-latest',
     });
+    expect(loadFleet(path).defaults.fallbacks).toEqual({
+      planning: 'custom-planning-fallback',
+      engineering: 'custom-engineering-fallback',
+    });
+
+    writeFileSync(
+      path,
+      JSON.stringify({
+        bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [], models: { research: 'legacy-bot-model' } }],
+        defaults: { models: { research: 'legacy-default-model' } },
+      }),
+    );
+    const legacy = loadFleet(path);
+    expect(legacy.bots[0]?.models).toEqual({ conversation: 'legacy-bot-model' });
+    expect(legacy.defaults.models?.conversation).toBe('legacy-default-model');
+    expect(legacy.bots[0]?.models).not.toHaveProperty('research');
   });
 });
 
