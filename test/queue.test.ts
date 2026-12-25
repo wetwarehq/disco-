@@ -59,23 +59,26 @@ describe('delegate', () => {
       voice: true,
       attachments: [{ name: 'spec.txt', url: 'https://example.test/spec.txt' }],
     });
-    const delegated = delegate(source, 'planner', 'Make a plan.')!;
+    const delegated = delegate(source, 'planner', 'Make a plan.', 0)!;
+    const repeated = delegate(source, 'planner', 'Make another plan.', 1)!;
 
     expect(delegated).toMatchObject({
-      id: '1>planner#1',
+      id: '1>planner#1.0',
       persona: 'planner',
       text: 'Make a plan.',
       attachments: [],
       voice: false,
       hops: 1,
     });
+    expect(repeated.id).toBe('1>planner#1.1');
+    expect(repeated.id).not.toBe(delegated.id);
     expect(laneOf(source)).toBe('a:-:c1:-');
     expect(laneOf(delegated)).toBe('a:planner:c1:-');
   });
 
   it('stops persona-to-persona delegation and enforces the hop limit', () => {
-    expect(delegate(env('1', { persona: 'planner' }), 'engineer', 'Fix this.')).toBeNull();
-    expect(delegate(env('2', { hops: MAX_HOPS - 1 }), 'planner', 'Plan this.')?.hops).toBe(MAX_HOPS);
-    expect(delegate(env('3', { hops: MAX_HOPS }), 'planner', 'Plan this.')).toBeNull();
+    expect(delegate(env('1', { persona: 'planner' }), 'engineer', 'Fix this.', 0)).toBeNull();
+    expect(delegate(env('2', { hops: MAX_HOPS - 1 }), 'planner', 'Plan this.', 0)?.hops).toBe(MAX_HOPS);
+    expect(delegate(env('3', { hops: MAX_HOPS }), 'planner', 'Plan this.', 0)).toBeNull();
   });
 });

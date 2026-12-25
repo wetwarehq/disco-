@@ -197,8 +197,8 @@ async function run(job: Job): Promise<void> {
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, visible);
     await deliver(job, text, 0);
-    for (const delegation of parsed.delegations) {
-      const pe = delegate(e, delegation.persona, delegation.text);
+    for (const [index, delegation] of parsed.delegations.entries()) {
+      const pe = delegate(e, delegation.persona, delegation.text, index);
       if (pe && queue.enqueue(pe)) {
         log('persona delegated', { bot: e.bot, persona: delegation.persona, id: pe.id });
         pump();

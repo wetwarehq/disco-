@@ -38,11 +38,11 @@ export function handoff(e: Envelope, toBot: string, text: string): Envelope | nu
 }
 
 /** A delegated job is a separate lane for one specialist persona. */
-export function delegate(e: Envelope, persona: string, text: string): Envelope | null {
+export function delegate(e: Envelope, persona: string, text: string, seq: number): Envelope | null {
   if (e.persona !== undefined || e.hops + 1 > MAX_HOPS) return null;
   return {
     ...e,
-    id: `${e.id}>${persona}#${e.hops + 1}`,
+    id: `${e.id}>${persona}#${e.hops + 1}.${seq}`,
     persona,
     text,
     attachments: [],
