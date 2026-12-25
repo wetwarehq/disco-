@@ -7,6 +7,7 @@ import type { Envelope } from './envelope.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
 import { createHttpServer } from './http/server.js';
+import { SETUP_KEYS } from './http/setup.js';
 import { Queue, type Job } from './queue/queue.js';
 import { route, type Route } from './router/rules.js';
 
@@ -83,7 +84,12 @@ function pump(): void {
 await Promise.all([...bots.values()].map((b) => b.login()));
 log('fleet online', { bots: [...bots.keys()] });
 if (rt.httpToken) {
-  httpServer = createHttpServer({ token: rt.httpToken, fleet, answer });
+  httpServer = createHttpServer({
+    token: rt.httpToken,
+    fleet,
+    answer,
+    setup: { codeFile: rt.setupCodeFile, secretsFile: rt.secretsFile, allowed: SETUP_KEYS },
+  });
   httpServer.listen(rt.httpPort, rt.httpHost, () => log('http online', { host: rt.httpHost, port: rt.httpPort }));
 }
 

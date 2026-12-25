@@ -7,6 +7,7 @@ Wants=network-online.target
 User=disco
 WorkingDirectory=/opt/disco
 EnvironmentFile=/etc/disco/env
+EnvironmentFile=-/var/lib/disco/secrets.env
 Environment=DATA_DIR=/var/lib/disco FLEET_CONFIG=/etc/disco/fleet.json PI_SANDBOX_IMAGE=disco-pi
 ExecStart=/usr/bin/node dist/index.js
 Restart=always

@@ -30,6 +30,16 @@ curl -s https://disco.getwetware.xyz/ask -H "Authorization: Bearer $HTTP_TOKEN" 
 
 `deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
 
+## One-time secret setup
+
+When `HTTP_TOKEN` is configured, `GET /setup` serves a TLS-protected form for `VERCEL_TOKEN` and `DISCORD_CLIENT_SECRET_DISCO`. From `/opt/disco` on the server, issue a 30-minute setup code as the `disco` service user:
+
+```bash
+sudo -u disco -H env HOME=/opt/disco DATA_DIR=/var/lib/disco pnpm exec tsx scripts/setup-code.ts
+```
+
+The command prints the code and setup URL. Submit the code and secrets at that URL; the code is single-use, and five incorrect attempts invalidate it. The code file stores only its hash, expiry, and failed-attempt count. Submitted values are trimmed and saved with mode `0600` to `${DATA_DIR}/secrets.env`; the deployed systemd unit loads this optional file on restart, so restart `disco` after saving. `SETUP_CODE_FILE` and `SECRETS_FILE` can override the default paths.
+
 ## Voice
 
 Join a voice channel, then send `@bot join` in any channel the bot can read. The bot joins your channel, transcribes each utterance (it ends after 0.9 s of silence), runs it through the same queue and context as a text message, reads the reply aloud, and posts it in the voice channel's chat. `@bot leave` disconnects it; it also leaves when the last person does.
