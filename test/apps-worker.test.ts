@@ -82,6 +82,15 @@ describe('disco-apps worker', () => {
     expect(await response.text()).toContain(`window.DISCORD_CLIENT_ID = "${clientId}"`);
   });
 
+  it('serves HEAD for the Activity shell with GET headers and no body', async () => {
+    const env = makeEnv();
+    const response = await handle(req('/', { method: 'HEAD' }), env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+    expect(await response.text()).toBe('');
+  });
+
   it('serves R2 app assets with extension content types and cache headers', async () => {
     const env = makeEnv();
     const contentTypes: Record<string, string> = {
@@ -118,6 +127,25 @@ describe('disco-apps worker', () => {
     const home = await handle(req('/a/demo/'), env);
     expect(await home.text()).toBe('<main>home</main>');
     expect(home.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it('serves HEAD for an app file with GET headers and no body', async () => {
+    const env = makeEnv();
+    await env.BUCKET.put('apps/demo/index.html', '<main>home</main>');
+
+    const response = await handle(req('/a/demo/', { method: 'HEAD' }), env);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+    expect(await response.text()).toBe('');
+  });
+
+  it('returns a bodyless 404 for HEAD on an unknown app', async () => {
+    const response = await handle(req('/a/unknown/'), makeEnv());
+    const head = await handle(req('/a/unknown/', { method: 'HEAD' }), makeEnv());
+    expect(head.status).toBe(response.status);
+    expect(await head.text()).toBe('');
   });
 
   it('returns 404 for a missing app file or an unknown route', async () => {
@@ -208,5 +236,19 @@ describe('disco-apps worker', () => {
     const loaded = await handle(req('/api/channels/1234567890'), env);
     expect(loaded.status).toBe(200);
     expect(await loaded.json()).toEqual({ app: 'demo-app' });
+
+    const head = await handle(req('/api/channels/1234567890', { method: 'HEAD' }), env);
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-type')).toBe(loaded.headers.get('content-type'));
+    expect(await head.text()).toBe('');
+  });
+
+  it('advertises HEAD alongside GET on supported routes', async () => {
+    const env = makeEnv();
+    expect((await handle(req('/', { method: 'POST' }), env)).headers.get('allow')).toBe('GET, HEAD');
+    expect((await handle(req('/a/demo/', { method: 'POST' }), env)).headers.get('allow')).toBe('GET, HEAD');
+    expect((await handle(req('/api/channels/123', { method: 'POST' }), env)).headers.get('allow')).toBe(
+      'GET, HEAD, PUT',
+    );
   });
 });

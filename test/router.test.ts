@@ -166,6 +166,10 @@ describe('prompt', () => {
     const prefix = a.system.slice(0, a.system.indexOf('# Selected'));
     expect(b.system.startsWith(prefix)).toBe(true);
     expect(FLEET_CONTRACT).toContain('public-app/');
+    expect(FLEET_CONTRACT).toContain(
+      "Web apps open mostly in mobile browsers and Discord's mobile Activity view, so build them mobile-first:",
+    );
+    expect(FLEET_CONTRACT).toContain('Cap the pixel ratio at 2 and pause rendering while `document.hidden`.');
   });
 });
 

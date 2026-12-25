@@ -55,6 +55,8 @@ pnpm --dir apps/worker run deploy
 
 The deploy script bundles the local Activity shell before running Wrangler. Its custom domain is `apps.getwetware.xyz`. In the Discord Developer Portal, enable Activities and add the URL Mapping `/` → `apps.getwetware.xyz`. The Activity shell uses the public client ID and does not require a Discord client secret.
 
+The Activity iframe allows autoplay, fullscreen, camera and microphone, display capture, clipboard write, gamepad, XR spatial tracking, screen wake lock, accelerometer and gyroscope; build generated apps mobile-first with safe-area-aware `100dvh` layouts, Pointer Events, 44px tap targets, WebGL2 by default and reduced-motion support.
+
 ## One-time secret setup
 
 When `HTTP_TOKEN` is configured, `GET /setup` serves a TLS-protected form for `VERCEL_TOKEN` and `DISCORD_CLIENT_SECRET_DISCO`. From `/opt/disco` on the server, issue a 30-minute setup code as the `disco` service user:
