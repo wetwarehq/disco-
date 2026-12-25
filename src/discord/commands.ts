@@ -36,8 +36,13 @@ export async function registerCommands(commands: {
   }
 }
 
+/** Drops Discord mention tokens and the punctuation that often follows them (`@disco, join`). */
+export function stripMentions(raw: string): string {
+  return raw.replace(/<@[!&]?\d+>[\s,:;.!-]*/g, ' ').trim();
+}
+
 export function rollCommand(rawContent: string): string | null {
-  const content = rawContent.replace(/<@[!&]?\d+>/g, '').trim();
+  const content = stripMentions(rawContent);
   const match = /^roll-images\b\s*([\s\S]*)$/i.exec(content);
   return match?.[1] ?? null;
 }

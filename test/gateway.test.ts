@@ -32,6 +32,8 @@ describe('voiceCommand', () => {
   it('strips Discord mention tokens from raw message content', () => {
     expect(voiceCommand('<@!123> join voice')).toBe('join');
     expect(voiceCommand('<@123> hello')).toBeNull();
+    expect(voiceCommand('<@123>, join')).toBe('join');
+    expect(voiceCommand('<@123>: leave voice')).toBe('leave');
   });
 });
 

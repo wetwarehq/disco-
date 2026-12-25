@@ -58,6 +58,7 @@ describe('rollCommand', () => {
 
   it('returns null for other commands', () => {
     expect(rollCommand('<@123> join')).toBeNull();
+    expect(rollCommand('<@123>, roll-images cat')).toBe('cat');
   });
 });
 

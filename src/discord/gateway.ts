@@ -21,7 +21,7 @@ import type { RollInput } from '../tools/roll.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
-import { registerCommands, rollCommand, slashEnvelope } from './commands.js';
+import { registerCommands, rollCommand, slashEnvelope, stripMentions } from './commands.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 
@@ -73,7 +73,7 @@ export function toEnvelope(bot: string, m: Message): Envelope {
 
 /** `@bot join` / `@bot leave` (optionally followed by "voice"), once mentions are stripped. */
 export function voiceCommand(rawContent: string): 'join' | 'leave' | null {
-  const m = /^(join|leave)(\s+voice)?[.!]?$/i.exec(rawContent.replace(/<@[!&]?\d+>/g, '').trim());
+  const m = /^(join|leave)(\s+voice)?[.!]?$/i.exec(stripMentions(rawContent));
   return m ? (m[1]!.toLowerCase() as 'join' | 'leave') : null;
 }
 
@@ -132,18 +132,14 @@ export class BotClient {
         const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
         const text = rollText.trim() || undefined;
         const imageUrl = image?.url;
-        if (!text && !imageUrl) return void this.rollMessage(say, text, imageUrl);
-        if (!this.roll) return void this.rollMessage(say, text, imageUrl);
+        const onRollError = (error: unknown) =>
+          log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) });
+        if ((!text && !imageUrl) || !this.roll) return void this.rollMessage(say, text, imageUrl).catch(onRollError);
         return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl))
-          .then((retryAfter) => {
-            if (retryAfter !== null) {
-              return m.reply({
-                content: rollBlockedMessage(retryAfter),
-                allowedMentions: { parse: [] },
-              });
-            }
+          .then(async (retryAfter) => {
+            if (retryAfter !== null) await say(rollBlockedMessage(retryAfter));
           })
-          .catch((error) => log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) }));
+          .catch(onRollError);
       }
       if (!mentioned && m.reference?.messageId) {
         void this.personaReply(m, m.reference.messageId).catch(() => {});
