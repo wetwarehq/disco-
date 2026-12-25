@@ -20,7 +20,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 
 - Alone with one person it answers everything. With more people in the call it answers only speech that contains its name.
 - Each voice channel has its own Pi session. Bind the voice channel ID in `fleet.json` to give it specbases.
-- Speech runs through OpenRouter: `STT_MODEL` (default `cohere/transcribe-2-nano`), `TTS_MODEL` (default `resembleai/chatterbox-turbo`), `TTS_VOICE` (default `default`).
+- Speech runs through OpenRouter: `STT_MODEL` (default `cohere/transcribe-2-nano`), `TTS_MODEL` (default `sesame/csm-1b`), `TTS_VOICE` (default `conversational_a`, a female voice).
 - The bot needs the Connect and Speak permissions. It does not interrupt itself when someone talks over it.
 
 ## Run locally
