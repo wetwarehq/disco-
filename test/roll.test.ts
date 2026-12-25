@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import type { Fetch } from '../src/context/github.js';
+import { FALLBACK_STYLES, rollImages } from '../src/tools/roll.js';
+
+const response = (content: string, status = 200): Response =>
+  new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status });
+
+function stubFetch(responses: (Response | Error)[]) {
+  const calls: { input: RequestInfo | URL; init?: RequestInit }[] = [];
+  const fetchFn: Fetch = async (input, init) => {
+    calls.push({ input, init });
+    const next = responses.shift();
+    if (next instanceof Error) throw next;
+    if (!next) throw new Error('unexpected fetch call');
+    return next;
+  };
+  return { calls, fetchFn };
+}
+
+const opts = (fetchFn: Fetch) => ({ apiKey: 'test-key', model: '~google/gemini-helium-latest', fetchFn });
+
+describe('rollImages', () => {
+  it('sends description text and image parts with low temperature', async () => {
+    const { calls, fetchFn } = stubFetch([response('"a girl with a koi umbrella in rain"'), response('["rainy anime"]')]);
+    const prompts = await rollImages(
+      { text: 'a girl with a koi umbrella in rain', imageUrl: 'https://example.test/koi.png', count: 1 },
+      opts(fetchFn),
+    );
+    const body = JSON.parse(String(calls[0]!.init?.body));
+    expect(body.model).toBe('~google/gemini-helium-latest');
+    expect(body.temperature).toBe(0.2);
+    expect(body.max_tokens).toBe(200);
+    expect(body.messages[1].content).toEqual([
+      { type: 'text', text: 'a girl with a koi umbrella in rain' },
+      { type: 'image_url', image_url: { url: 'https://example.test/koi.png' } },
+    ]);
+    expect(prompts[0]).toBe('a girl with a koi umbrella in rain, rainy anime --niji --ar 2:3');
+  });
+
+  it('caps long descriptions at a word boundary', async () => {
+    const longDescription = 'word '.repeat(50);
+    const { fetchFn } = stubFetch([response(longDescription), response('["soft anime"]')]);
+    const [prompt] = await rollImages({ text: 'subject', count: 1 }, opts(fetchFn));
+    const description = prompt!.slice(0, prompt!.indexOf(', '));
+    expect(description.length).toBeLessThanOrEqual(140);
+    expect(description.endsWith('word')).toBe(true);
+  });
+
+  it('searches with the web plugin and keeps returned style order', async () => {
+    const { calls, fetchFn } = stubFetch([
+      response('a koi umbrella'),
+      response('Here are styles: ["Style A", "Style B", "Style A", 4, "Style C"]'),
+    ]);
+    const prompts = await rollImages({ text: 'subject', count: 3 }, opts(fetchFn));
+    const body = JSON.parse(String(calls[1]!.init?.body));
+    expect(body.plugins).toEqual([{ id: 'web', max_results: 5 }]);
+    expect(body.temperature).toBe(0.7);
+    expect(prompts).toEqual([
+      'a koi umbrella, Style A --niji --ar 2:3',
+      'a koi umbrella, Style B --niji --ar 2:3',
+      'a koi umbrella, Style C --niji --ar 2:3',
+    ]);
+  });
+
+  it('caps the requested count at eight', async () => {
+    const manyStyles = JSON.stringify(Array.from({ length: 10 }, (_, index) => `style ${index + 1}`));
+    const { fetchFn } = stubFetch([response('subject'), response(manyStyles)]);
+    const prompts = await rollImages({ text: 'subject', count: 20 }, opts(fetchFn));
+    expect(prompts).toHaveLength(8);
+    expect(prompts[7]).toBe('subject, style 8 --niji --ar 2:3');
+  });
+
+  it('uses fallback styles if style search fails', async () => {
+    const { fetchFn } = stubFetch([response('subject'), new Error('style search unavailable')]);
+    const prompts = await rollImages({ text: 'subject', count: 2 }, opts(fetchFn));
+    expect(prompts).toEqual(
+      FALLBACK_STYLES.slice(0, 2).map((style) => `subject, ${style} --niji --ar 2:3`),
+    );
+  });
+
+  it('throws if neither text nor image is provided', async () => {
+    const { calls, fetchFn } = stubFetch([]);
+    await expect(rollImages({ count: 1 }, opts(fetchFn))).rejects.toThrow('text or image required');
+    expect(calls).toHaveLength(0);
+  });
+});
