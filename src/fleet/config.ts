@@ -77,7 +77,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     sandboxImage: env.PI_SANDBOX_IMAGE,
     piBin: env.PI_BIN ?? 'pi',
     sttModel: env.STT_MODEL ?? 'cohere/transcribe-2-nano',
-    ttsModel: env.TTS_MODEL ?? 'sesame/csm-1b',
-    ttsVoice: env.TTS_VOICE ?? 'conversational_a',
+    ttsModel: env.TTS_MODEL ?? 'elevenlabs/eleven-v3',
+    ttsVoice: env.TTS_VOICE ?? 'Alice',
   };
 }
