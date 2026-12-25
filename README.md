@@ -29,6 +29,7 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
 - Set `harness` to `pi` or `agy` in `defaults`, a bot, or a channel binding; precedence is channel, then bot, then defaults, then `pi`.
 - `agy` runs Google's Antigravity CLI against OpenRouter's Gemini-compatible API. `AGY_BIN` defaults to `agy`; `AGY_BASE_URL` defaults to `https://openrouter.ai/api`. Telemetry is disabled in each agy session's settings.
 - With `PI_SANDBOX_IMAGE` set, either harness runs in the Docker sandbox image.
+- Simulation and representation turns use `FRONTEND_SANDBOX_IMAGE`, which defaults to `PI_SANDBOX_IMAGE`. If neither is set, frontend generation fails closed without running a harness. Each frontend turn gets a fresh environment under `DATA_DIR/tmp`; only `public-app/` is saved as a snapshot in `DATA_DIR/frontends/<workdir>` and seeded into the next frontend turn. All other files are discarded.
 
 ## HTTP API
 

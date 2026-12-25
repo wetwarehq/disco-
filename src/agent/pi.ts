@@ -12,7 +12,7 @@ export type { AgentRun, Command, PiRun } from './run.js';
  * and session folder.
  */
 export function piCommand(rt: Runtime, run: AgentRun): Command {
-  const work = resolve(rt.dataDir, 'work', run.workdir);
+  const work = run.workPath ?? resolve(rt.dataDir, 'work', run.workdir);
   const session = resolve(rt.dataDir, 'sessions', run.session);
   mkdirSync(work, { recursive: true });
   mkdirSync(session, { recursive: true });
