@@ -28,7 +28,9 @@ export const MAX_HOPS = 3;
 
 /** One job at a time per lane. */
 export function laneOf(e: Pick<Envelope, 'bot' | 'persona' | 'channelId' | 'threadId'>): string {
-  return `${e.bot}:${e.persona ?? '-'}:${e.channelId}:${e.threadId ?? '-'}`;
+  return e.persona === undefined
+    ? `${e.bot}:${e.channelId}:${e.threadId ?? '-'}`
+    : `${e.bot}:${e.persona}:${e.channelId}:${e.threadId ?? '-'}`;
 }
 
 /** A handoff is a new envelope for another bot, never a channel message. */

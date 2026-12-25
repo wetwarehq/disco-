@@ -72,7 +72,7 @@ describe('delegate', () => {
     });
     expect(repeated.id).toBe('1>planner#1.1');
     expect(repeated.id).not.toBe(delegated.id);
-    expect(laneOf(source)).toBe('a:-:c1:-');
+    expect(laneOf(source)).toBe('a:c1:-');
     expect(laneOf(delegated)).toBe('a:planner:c1:-');
   });
 
