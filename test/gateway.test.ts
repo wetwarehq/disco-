@@ -1,0 +1,74 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MessageFlags, type ButtonInteraction } from 'discord.js';
+import { BotClient, launchRow } from '../src/discord/gateway.js';
+
+const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
+
+describe('launchRow', () => {
+  it('includes the Discord launch button when Activities are enabled', () => {
+    const buttons = launchRow(app, true).toJSON().components;
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toMatchObject({ custom_id: 'launch:my-app', label: 'Launch in Discord' });
+    expect(buttons[1]).toMatchObject({
+      label: 'Open in browser',
+      style: 5,
+      url: app.url,
+    });
+  });
+
+  it('includes only the browser link when Activities are disabled', () => {
+    const buttons = launchRow(app, false).toJSON().components;
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toMatchObject({
+      label: 'Open in browser',
+      style: 5,
+      url: app.url,
+    });
+  });
+});
+
+describe('launchApp', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const launchApp = (interaction: ButtonInteraction, id: string) =>
+    (client as unknown as { launchApp: (interaction: ButtonInteraction, id: string) => Promise<void> }).launchApp(
+      interaction,
+      id,
+    );
+
+  function makeInteraction(reply: ReturnType<typeof vi.fn>) {
+    return {
+      launchActivity: vi.fn().mockRejectedValue(Object.assign(new Error('Activities are not enabled'), { code: 50035 })),
+      deferred: false,
+      replied: false,
+      reply,
+      followUp: vi.fn(),
+    } as unknown as ButtonInteraction;
+  }
+
+  it('replies ephemerally with the browser URL after a launch failure', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {}, null, vi.fn(), 'https://apps.example/');
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const interaction = makeInteraction(reply);
+
+    await expect(launchApp(interaction, app.id)).resolves.toBeUndefined();
+    expect(reply).toHaveBeenCalledWith({
+      content: 'Unable to launch the Activity. Open it in your browser: https://apps.example/a/my-app/',
+      flags: MessageFlags.Ephemeral,
+    });
+  });
+
+  it('swallows a rejected fallback reply', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {}, null, vi.fn());
+    const reply = vi.fn().mockRejectedValue(new Error('Unknown interaction'));
+
+    await expect(launchApp(makeInteraction(reply), app.id)).resolves.toBeUndefined();
+  });
+});
