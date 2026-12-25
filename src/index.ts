@@ -49,6 +49,7 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
 }
 
 async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
+  log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model });
   const appDir = join(rt.dataDir, 'work', r.workdir, 'public-app');
   let beforeHash: string | null = null;
   if (rt.appsToken) {
