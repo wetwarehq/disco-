@@ -6,17 +6,21 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  GuildMember,
   MessageFlags,
   Partials,
   type ButtonInteraction,
+  type ChatInputCommandInteraction,
   type Message,
   type Webhook,
 } from 'discord.js';
 import type { Envelope } from '../envelope.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
+import type { RollInput } from '../tools/roll.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
+import { registerCommands, rollCommand, slashEnvelope } from './commands.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 
@@ -87,6 +91,7 @@ export class BotClient {
     private speech: SpeechConfig | null = null,
     private onError: (err: unknown) => void = () => {},
     private appsUrl = 'https://apps.getwetware.xyz',
+    private roll: ((input: RollInput) => Promise<string[]>) | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -98,13 +103,34 @@ export class BotClient {
       ],
       partials: [Partials.Channel],
     });
+    this.client.once(Events.ClientReady, (ready) => {
+      void registerCommands(ready.application.commands).catch((error) =>
+        log('slash command registration failed', { bot: this.bot.name, error: errorMessage(error) }),
+      );
+    });
     this.client.on(Events.MessageCreate, (m) => {
       // Bots never trigger each other through channel messages; handoffs go through the queue.
       if (m.author.bot || m.system) return;
       const me = this.client.user;
       const mentioned = me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false;
       const cmd = mentioned ? voiceCommand(m.cleanContent) : null;
-      if (cmd) return void this.voiceCommand(cmd, m).catch(this.onError);
+      if (cmd) {
+        if (!m.channel.isSendable()) return;
+        const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
+        return void this.voiceCommand(cmd, m.guildId, m.member, say).catch(this.onError);
+      }
+      const rollText = mentioned ? rollCommand(m.cleanContent) : null;
+      if (rollText !== null) {
+        if (!m.channel.isSendable()) return;
+        const image = [...m.attachments.values()].find(
+          (attachment) =>
+            attachment.contentType?.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.name),
+        );
+        const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
+        return void this.rollMessage(say, rollText.trim() || undefined, image?.url).catch((error) =>
+          log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) }),
+        );
+      }
       if (!mentioned && m.reference?.messageId) {
         void this.personaReply(m, m.reference.messageId).catch(() => {});
         return;
@@ -119,10 +145,16 @@ export class BotClient {
       }
     });
     this.client.on(Events.InteractionCreate, (interaction) => {
-      if (!interaction.isButton() || !interaction.customId.startsWith('launch:')) return;
-      const id = interaction.customId.slice('launch:'.length);
-      if (!/^[a-z0-9-]{1,80}$/.test(id)) return;
-      void this.launchApp(interaction, id).catch(this.onError);
+      if (interaction.isButton()) {
+        if (!interaction.customId.startsWith('launch:')) return;
+        const id = interaction.customId.slice('launch:'.length);
+        if (!/^[a-z0-9-]{1,80}$/.test(id)) return;
+        void this.launchApp(interaction, id).catch((error) => this.interactionError(interaction, error));
+        return;
+      }
+      if (interaction.isChatInputCommand()) {
+        void this.handleChatInput(interaction).catch((error) => this.interactionError(interaction, error));
+      }
     });
   }
 
@@ -168,18 +200,22 @@ export class BotClient {
     }
   }
 
-  private async voiceCommand(cmd: 'join' | 'leave', m: Message): Promise<void> {
-    if (!m.guildId || !m.channel.isSendable()) return;
-    const say = (content: string) => m.channel.isSendable() && m.channel.send({ content, allowedMentions: { parse: [] } });
+  private async voiceCommand(
+    cmd: 'join' | 'leave',
+    guildId: string | null,
+    member: GuildMember | null,
+    say: (content: string) => Promise<unknown>,
+  ): Promise<void> {
+    if (!guildId) return;
     if (cmd === 'leave') {
-      this.voice.get(m.guildId)?.leave();
-      this.voice.delete(m.guildId);
+      this.voice.get(guildId)?.leave();
+      this.voice.delete(guildId);
       return void (await say('Left the voice channel.'));
     }
     if (!this.speech) return void (await say('Voice mode is off: the daemon has no OPENROUTER_API_KEY.'));
-    const channel = m.member?.voice.channel;
+    const channel = member?.voice.channel;
     if (!channel) return void (await say('Join a voice channel first, then ask me to join.'));
-    this.voice.get(m.guildId)?.leave();
+    this.voice.get(guildId)?.leave();
     const session = new VoiceSession(
       channel,
       this.bot.name,
@@ -204,16 +240,179 @@ export class BotClient {
         ),
       this.onError,
     );
-    this.voice.set(m.guildId, session);
+    this.voice.set(guildId, session);
     try {
       await session.ready();
     } catch (err) {
       session.leave();
-      this.voice.delete(m.guildId);
+      this.voice.delete(guildId);
       await say('I could not connect to that voice channel. Check that I have Connect and Speak there.');
       throw err;
     }
     await say(`Listening in **${channel.name}**. Say my name if others are in the call. Tell me \`leave\` when done.`);
+  }
+
+  private async rollMessage(
+    say: (content: string) => Promise<unknown>,
+    text?: string,
+    imageUrl?: string,
+    count = 8,
+  ): Promise<void> {
+    if (!text && !imageUrl) return void (await say('Give me text or an image to roll.'));
+    if (!this.roll) {
+      const message = 'OPENROUTER_API_KEY is unavailable.';
+      log('roll-images failed', { bot: this.bot.name, error: message });
+      return void (await say(`roll-images failed: ${message}`));
+    }
+    let prompts: string[];
+    try {
+      prompts = await this.roll({ text, imageUrl, count });
+    } catch (error) {
+      const message = errorMessage(error);
+      log('roll-images failed', { bot: this.bot.name, error: message });
+      return void (await say(`roll-images failed: ${message}`));
+    }
+    await say(`Rolled ${prompts.length} Midjourney prompts:`);
+    for (const prompt of prompts) {
+      const oneLine = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
+      await say(`\`${oneLine}\``);
+    }
+  }
+
+  private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (interaction.commandName === 'ask') {
+      const prompt = interaction.options.getString('prompt', true);
+      const attachment = interaction.options.getAttachment('image');
+      await interaction.reply({
+        content: `> ${prompt}`.slice(0, 1900),
+        allowedMentions: { parse: [] },
+      });
+      const thread = interaction.channel?.isThread() ? interaction.channel : null;
+      this.onMessage(
+        slashEnvelope(this.bot.name, {
+          id: interaction.id,
+          guildId: interaction.guildId,
+          channelId: interaction.channelId,
+          parentId: thread?.parentId ?? null,
+          isThread: thread !== null,
+          userId: interaction.user.id,
+          userName: interaction.user.username,
+          prompt,
+          ...(attachment
+            ? {
+                attachment: {
+                  name: attachment.name,
+                  url: attachment.url,
+                  contentType: attachment.contentType ?? undefined,
+                },
+              }
+            : {}),
+        }),
+        true,
+      );
+      return;
+    }
+
+    if (interaction.commandName === 'join' || interaction.commandName === 'leave') {
+      if (!interaction.guildId) {
+        await interaction.reply({
+          content: 'Voice works in servers only.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.deferReply();
+      const member =
+        interaction.member instanceof GuildMember
+          ? interaction.member
+          : await interaction.guild?.members.fetch(interaction.user.id).catch(() => null);
+      let answered = false;
+      const say = async (content: string) => {
+        const reply = await interaction.editReply({ content, allowedMentions: { parse: [] } });
+        answered = true;
+        return reply;
+      };
+      try {
+        await this.voiceCommand(interaction.commandName, interaction.guildId, member ?? null, say);
+      } catch (error) {
+        log('interaction error', {
+          bot: this.bot.name,
+          command: interaction.commandName,
+          error: errorMessage(error),
+        });
+        if (!answered) await say('The voice command could not be completed.');
+      }
+      return;
+    }
+
+    if (interaction.commandName === 'roll-images') {
+      await interaction.deferReply();
+      const text = interaction.options.getString('text')?.trim() || undefined;
+      const attachment = interaction.options.getAttachment('image');
+      const count = interaction.options.getInteger('count') ?? 8;
+      if (!text && !attachment) {
+        await interaction.editReply({ content: 'Give me text or an image to roll.', allowedMentions: { parse: [] } });
+        return;
+      }
+      if (!this.roll) {
+        await interaction.editReply({
+          content: 'roll-images needs OPENROUTER_API_KEY.',
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      let prompts: string[];
+      try {
+        prompts = await this.roll({ text, imageUrl: attachment?.url, count });
+      } catch (error) {
+        const message = errorMessage(error);
+        log('roll-images failed', { bot: this.bot.name, command: 'roll-images', error: message });
+        await interaction.editReply({
+          content: `roll-images failed: ${message}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.editReply({
+        content: `Rolled ${prompts.length} Midjourney prompts:`,
+        allowedMentions: { parse: [] },
+      });
+      for (const prompt of prompts) {
+        const oneLine = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
+        await interaction.followUp({ content: `\`${oneLine}\``, allowedMentions: { parse: [] } });
+      }
+      return;
+    }
+
+    await interaction.reply({
+      content: 'Unknown command.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  }
+
+  private async interactionError(
+    interaction: ButtonInteraction | ChatInputCommandInteraction,
+    error: unknown,
+  ): Promise<void> {
+    const command = interaction.isChatInputCommand() ? interaction.commandName : 'launch';
+    log('interaction error', { bot: this.bot.name, command, error: errorMessage(error) });
+    try {
+      const reply = {
+        content: 'The command could not be completed. Check the daemon log for the reason.',
+        flags: MessageFlags.Ephemeral as const,
+        allowedMentions: { parse: [] },
+      };
+      if (interaction.deferred || interaction.replied) await interaction.followUp(reply);
+      else await interaction.reply(reply);
+    } catch (replyError) {
+      log('interaction error reply failed', {
+        bot: this.bot.name,
+        command,
+        error: errorMessage(replyError),
+      });
+    }
   }
 
   /** Reads a reply aloud if this bot is still in that voice channel. */
