@@ -1,0 +1,98 @@
+import { ApplicationCommandOptionType, type ApplicationCommandDataResolvable } from 'discord.js';
+import { describe, expect, it, vi } from 'vitest';
+import { COMMANDS, registerCommands, rollCommand, slashEnvelope } from '../src/discord/commands.js';
+
+describe('COMMANDS', () => {
+  it('defines ask, join, leave, and roll-images with the expected option types', () => {
+    expect(COMMANDS.map((command) => command.name)).toEqual(['ask', 'join', 'leave', 'roll-images']);
+    const ask = COMMANDS[0]!;
+    expect(ask.options).toMatchObject([
+      { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
+      { name: 'image', type: ApplicationCommandOptionType.Attachment },
+    ]);
+    expect(COMMANDS[1]!.options).toEqual([]);
+    expect(COMMANDS[2]!.options).toEqual([]);
+    expect(COMMANDS[3]!.description).toBe('Permute Midjourney prompts from text or an image');
+    expect(COMMANDS[3]!.options).toMatchObject([
+      { name: 'text', type: ApplicationCommandOptionType.String },
+      { name: 'image', type: ApplicationCommandOptionType.Attachment },
+      { name: 'count', type: ApplicationCommandOptionType.Integer, min_value: 1, max_value: 8 },
+    ]);
+  });
+});
+
+describe('registerCommands', () => {
+  it('creates every command separately and never bulk-overwrites commands', async () => {
+    const registrar = {
+      create: vi.fn(async (_def: ApplicationCommandDataResolvable) => ({})),
+      set: vi.fn(),
+    };
+    await registerCommands(registrar);
+    expect(registrar.create).toHaveBeenCalledTimes(4);
+    expect(registrar.set).not.toHaveBeenCalled();
+  });
+
+  it('continues creating commands after an individual failure', async () => {
+    const create = vi.fn<(_def: ApplicationCommandDataResolvable) => Promise<unknown>>()
+      .mockRejectedValueOnce(new Error('temporary failure'))
+      .mockResolvedValue({});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await registerCommands({ create });
+    expect(create).toHaveBeenCalledTimes(4);
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('rollCommand', () => {
+  it('returns text after the mentioned alias', () => {
+    expect(rollCommand('@disco roll-images a koi umbrella')).toBe('a koi umbrella');
+  });
+
+  it('accepts an alias without text', () => {
+    expect(rollCommand('@disco roll-images')).toBe('');
+  });
+
+  it('matches case-insensitively', () => {
+    expect(rollCommand('@disco ROLL-IMAGES night sky')).toBe('night sky');
+  });
+
+  it('returns null for other commands', () => {
+    expect(rollCommand('@disco join')).toBeNull();
+  });
+});
+
+describe('slashEnvelope', () => {
+  const input = {
+    id: 'i-1',
+    guildId: 'g-1',
+    channelId: 't-1',
+    parentId: 'c-1',
+    isThread: true,
+    userId: 'u-1',
+    userName: 'planner',
+    prompt: 'Describe this image.',
+    attachment: { name: 'image.png', url: 'https://example.test/image.png', contentType: 'image/png' },
+  };
+
+  it('maps thread and attachment data into an envelope', () => {
+    expect(slashEnvelope('disco', input)).toMatchObject({
+      id: 'disco:slash:i-1',
+      bot: 'disco',
+      guildId: 'g-1',
+      channelId: 't-1',
+      parentChannelId: 'c-1',
+      threadId: 't-1',
+      userId: 'u-1',
+      userName: 'planner',
+      text: 'Describe this image.',
+      attachments: [{ name: 'image.png', url: 'https://example.test/image.png', contentType: 'image/png' }],
+      hops: 0,
+    });
+  });
+
+  it('uses the channel as parent and clears threadId outside threads', () => {
+    const envelope = slashEnvelope('disco', { ...input, isThread: false, parentId: null });
+    expect(envelope.parentChannelId).toBe('t-1');
+    expect(envelope.threadId).toBeNull();
+  });
+});
