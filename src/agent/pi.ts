@@ -54,6 +54,9 @@ export function piCommand(rt: Runtime, run: PiRun): Command {
       'run', '--rm', '-i',
       '--memory', '2g', '--cpus', '1.5', '--pids-limit', '512',
       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+      // Run as the daemon's user so files in the mounted folders stay owned by it.
+      '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
+      '-e', 'HOME=/tmp',
       '-e', 'OPENROUTER_API_KEY',
       '-v', `${work}:/workspace`,
       '-v', `${session}:/session`,
