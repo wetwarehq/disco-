@@ -1,6 +1,8 @@
 import { Client, Events, GatewayIntentBits, Partials, type Message } from 'discord.js';
 import type { Envelope } from '../envelope.js';
 import type { BotConfig } from '../fleet/config.js';
+import type { SpeechConfig } from '../voice/speech.js';
+import { VoiceSession } from '../voice/session.js';
 import { chunk } from './chunk.js';
 
 export function toEnvelope(bot: string, m: Message): Envelope {
@@ -20,13 +22,23 @@ export function toEnvelope(bot: string, m: Message): Envelope {
   };
 }
 
+/** `@bot join` / `@bot leave` (optionally followed by "voice"), once mentions are stripped. */
+export function voiceCommand(cleanContent: string): 'join' | 'leave' | null {
+  const m = /^(join|leave)(\s+voice)?[.!]?$/i.exec(cleanContent.replace(/@\S+/g, '').trim());
+  return m ? (m[1]!.toLowerCase() as 'join' | 'leave') : null;
+}
+
 /** One Gateway connection per bot identity. */
 export class BotClient {
   readonly client: Client;
+  /** Guild id -> the voice channel this bot is in. */
+  private voice = new Map<string, VoiceSession>();
 
   constructor(
     readonly bot: BotConfig,
     private onMessage: (e: Envelope, mentioned: boolean) => void,
+    private speech: SpeechConfig | null = null,
+    private onError: (err: unknown) => void = () => {},
   ) {
     this.client = new Client({
       intents: [
@@ -34,6 +46,7 @@ export class BotClient {
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.DirectMessages,
+        GatewayIntentBits.GuildVoiceStates,
       ],
       partials: [Partials.Channel],
     });
@@ -41,8 +54,70 @@ export class BotClient {
       // Bots never trigger each other through channel messages; handoffs go through the queue.
       if (m.author.bot || m.system) return;
       const me = this.client.user;
+      const cmd = me && m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) ? voiceCommand(m.cleanContent) : null;
+      if (cmd) return void this.voiceCommand(cmd, m).catch(this.onError);
       this.onMessage(toEnvelope(bot.name, m), me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false);
     });
+    this.client.on(Events.VoiceStateUpdate, (before) => {
+      const s = before.guild ? this.voice.get(before.guild.id) : undefined;
+      if (s && before.channelId === s.channel.id && s.channel.members.every((mem) => mem.user.bot)) {
+        s.leave();
+        this.voice.delete(before.guild.id);
+      }
+    });
+  }
+
+  private async voiceCommand(cmd: 'join' | 'leave', m: Message): Promise<void> {
+    if (!m.guildId || !m.channel.isSendable()) return;
+    const say = (content: string) => m.channel.isSendable() && m.channel.send({ content, allowedMentions: { parse: [] } });
+    if (cmd === 'leave') {
+      this.voice.get(m.guildId)?.leave();
+      this.voice.delete(m.guildId);
+      return void (await say('Left the voice channel.'));
+    }
+    if (!this.speech) return void (await say('Voice mode is off: the daemon has no OPENROUTER_API_KEY.'));
+    const channel = m.member?.voice.channel;
+    if (!channel) return void (await say('Join a voice channel first, then ask me to join.'));
+    this.voice.get(m.guildId)?.leave();
+    const session = new VoiceSession(
+      channel,
+      this.bot.name,
+      this.speech,
+      (userId, userName, text) =>
+        this.onMessage(
+          {
+            id: `${this.bot.name}:voice:${channel.id}:${Date.now()}`,
+            bot: this.bot.name,
+            guildId: channel.guild.id,
+            channelId: channel.id,
+            parentChannelId: channel.id,
+            threadId: null,
+            userId,
+            userName,
+            text,
+            attachments: [],
+            voice: true,
+            hops: 0,
+          },
+          true,
+        ),
+      this.onError,
+    );
+    this.voice.set(m.guildId, session);
+    try {
+      await session.ready();
+    } catch (err) {
+      session.leave();
+      this.voice.delete(m.guildId);
+      await say('I could not connect to that voice channel. Check that I have Connect and Speak there.');
+      throw err;
+    }
+    await say(`Listening in **${channel.name}**. Say my name if others are in the call. Tell me \`leave\` when done.`);
+  }
+
+  /** Reads a reply aloud if this bot is still in that voice channel. */
+  async say(channelId: string, text: string): Promise<void> {
+    for (const s of this.voice.values()) if (s.channel.id === channelId) await s.say(text);
   }
 
   async login(): Promise<void> {
@@ -68,6 +143,7 @@ export class BotClient {
   }
 
   destroy(): Promise<void> {
+    for (const s of this.voice.values()) s.leave();
     return this.client.destroy();
   }
 }

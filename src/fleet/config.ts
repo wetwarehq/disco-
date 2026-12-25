@@ -36,6 +36,9 @@ export interface Runtime {
   /** Docker image that runs Pi; when unset Pi runs on the host. */
   sandboxImage?: string;
   piBin: string;
+  sttModel: string;
+  ttsModel: string;
+  ttsVoice: string;
 }
 
 export function parseFleet(raw: unknown): FleetConfig {
@@ -73,5 +76,8 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     classifierModel: env.CLASSIFIER_MODEL,
     sandboxImage: env.PI_SANDBOX_IMAGE,
     piBin: env.PI_BIN ?? 'pi',
+    sttModel: env.STT_MODEL ?? 'cohere/transcribe-2-nano',
+    ttsModel: env.TTS_MODEL ?? 'resembleai/chatterbox-turbo',
+    ttsVoice: env.TTS_VOICE ?? 'default',
   };
 }

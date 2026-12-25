@@ -14,6 +14,15 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
 - **Context.** For each bound specbase the daemon reads `ooc/<repo>.og`, `docs/read-repository.md` (or `SPEC.md`). The router and index rows form a stable prompt prefix; only the nodes that match the message are added. Open Linear issues are added only when the message names one or shares title words. If keywords match nothing and `CLASSIFIER_MODEL` is set, that model picks the nodes.
 - **Prompt safety.** Discord text is only ever the user turn. Pi's process receives the model key and nothing else.
 
+## Voice
+
+Join a voice channel, then send `@bot join` in any channel the bot can read. The bot joins your channel, transcribes each utterance (it ends after 0.9 s of silence), runs it through the same queue and context as a text message, reads the reply aloud, and posts it in the voice channel's chat. `@bot leave` disconnects it; it also leaves when the last person does.
+
+- Alone with one person it answers everything. With more people in the call it answers only speech that contains its name.
+- Each voice channel has its own Pi session. Bind the voice channel ID in `fleet.json` to give it specbases.
+- Speech runs through OpenRouter: `STT_MODEL` (default `cohere/transcribe-2-nano`), `TTS_MODEL` (default `resembleai/chatterbox-turbo`), `TTS_VOICE` (default `default`).
+- The bot needs the Connect and Speak permissions. It does not interrupt itself when someone talks over it.
+
 ## Run locally
 
 Needs Node >= 22.19 and pnpm.

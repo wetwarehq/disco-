@@ -6,6 +6,9 @@ export const FLEET_CONTRACT = `You are a member of the Wetware Discord fleet.
 - Work only inside the current working folder. Never print secrets or environment variables.
 - Reply in Discord markdown. Keep replies short unless asked for detail.`;
 
+export const VOICE_NOTE = `# Voice
+This turn was spoken in a voice channel and your reply is read aloud. Answer in one to three short sentences with no markdown, lists or code; put anything longer in a file and say where it is.`;
+
 export interface PromptParts {
   role: string;
   routeIndexes: string[];
@@ -33,5 +36,6 @@ export function buildPrompt(e: Envelope, p: PromptParts): Prompt {
     .join('\n\n');
   const files = e.attachments.map((a) => `- ${a.name}: ${a.url}`).join('\n');
   const user = [`[${e.userName}] ${e.text}`, files && `Attachments:\n${files}`].filter(Boolean).join('\n\n');
-  return { system: selected ? `${stable}\n\n${selected}` : stable, user };
+  const system = [stable, selected, e.voice ? VOICE_NOTE : ''].filter(Boolean).join('\n\n');
+  return { system, user };
 }

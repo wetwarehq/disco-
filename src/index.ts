@@ -15,13 +15,16 @@ const gate = new ContextGate(rt, fleet);
 const stop = new AbortController();
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 
+const speech = rt.openrouterApiKey
+  ? { apiKey: rt.openrouterApiKey, sttModel: rt.sttModel, ttsModel: rt.ttsModel, ttsVoice: rt.ttsVoice }
+  : null;
 const bots = new Map(
   fleet.bots.map((b) => [
     b.name,
     new BotClient(b, (e, mentioned) => {
       if (!route(e, fleet, mentioned)) return;
       if (queue.enqueue(e)) pump();
-    }),
+    }, speech, (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) })),
   ]),
 );
 
@@ -43,6 +46,7 @@ async function run(job: Job): Promise<void> {
     const text = await runPi(rt, { workdir: r.workdir, session: r.session, model: r.model, prompt, signal: stop.signal });
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
+    if (e.voice) void bot.say(e.channelId, text);
     await deliver(job, text, 0);
   } catch (err) {
     clearInterval(typing);

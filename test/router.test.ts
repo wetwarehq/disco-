@@ -51,15 +51,16 @@ describe('prompt', () => {
 
 describe('piCommand', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'disco-'));
+  const speech = { sttModel: 's', ttsModel: 't', ttsVoice: 'v' };
   const run = { workdir: 'w', session: 's', model: 'm', prompt: { system: 'sys', user: '--model evil' } };
   it('passes only the model key to the child and the user text after --', () => {
     process.env.DISCORD_TOKEN_X = 'secret';
-    const c = piCommand({ dataDir, piBin: 'pi', openrouterApiKey: 'k' }, run);
+    const c = piCommand({ dataDir, piBin: 'pi', openrouterApiKey: 'k', ...speech }, run);
     expect(Object.keys(c.env).sort()).toEqual(['HOME', 'OPENROUTER_API_KEY', 'PATH']);
     expect(c.args.slice(-2)).toEqual(['--', '--model evil']);
   });
   it('wraps Pi in docker when a sandbox image is set', () => {
-    const c = piCommand({ dataDir, piBin: 'pi', sandboxImage: 'disco-pi' }, run);
+    const c = piCommand({ dataDir, piBin: 'pi', sandboxImage: 'disco-pi', ...speech }, run);
     expect(c.cmd).toBe('docker');
     expect(c.args).toContain('disco-pi');
     expect(c.args.filter((a) => a.includes(':/'))).toHaveLength(2);
