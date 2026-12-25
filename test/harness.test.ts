@@ -11,6 +11,8 @@ import { route } from '../src/router/rules.js';
 const dataDir = mkdtempSync(join(tmpdir(), 'disco-agy-'));
 const runtime = (over: Partial<Runtime> = {}): Runtime => ({
   dataDir,
+  setupCodeFile: join(dataDir, 'setup-code'),
+  secretsFile: join(dataDir, 'secrets.env'),
   piBin: 'pi',
   agyBin: '/home/ubuntu/.local/bin/agy',
   agyBaseUrl: 'https://openrouter.ai/api',

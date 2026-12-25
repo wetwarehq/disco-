@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Envelope } from '../envelope.js';
 import type { FleetConfig } from '../fleet/config.js';
 import { route, type Route } from '../router/rules.js';
+import { handleSetupRequest, type SetupDeps } from './setup.js';
 
 const MAX_BODY = 64 * 1024;
 
@@ -10,6 +11,7 @@ export interface HttpDeps {
   token: string;
   fleet: FleetConfig;
   answer: (e: Envelope, r: Route) => Promise<string>;
+  setup?: SetupDeps;
 }
 
 export class HttpError extends Error {
@@ -101,6 +103,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: HttpDeps,
   const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
   if (pathname === '/health' && req.method === 'GET') {
     sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (pathname === '/setup') {
+    if (!deps.setup) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    await handleSetupRequest(req, res, deps.setup);
     return;
   }
   if (pathname !== '/ask') {
