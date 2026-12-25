@@ -80,6 +80,7 @@ async function describe(input: RollInput, opts: RollOpts): Promise<string> {
     result = result.trim();
     const quoted = /^(['"])([\s\S]*)\1$/.exec(result);
     if (quoted) result = quoted[2]!.trim();
+    result = result.replace(/[\s.]+$/, "");
     if (result.length > 140) {
       const bounded = result.slice(0, 140);
       const space = bounded.lastIndexOf(' ');
