@@ -1,0 +1,20 @@
+#cloud-config
+# Hetzner Cloud user data for a fresh Ubuntu 24.04 server. No inbound ports
+# besides SSH are needed: the fleet only makes outbound connections.
+package_update: true
+packages: [ca-certificates, curl, git, docker.io, build-essential, python3, ufw]
+users:
+  - default
+  - name: disco
+    system: true
+    shell: /usr/sbin/nologin
+    groups: [docker]
+runcmd:
+  - ufw default deny incoming
+  - ufw allow OpenSSH
+  - ufw --force enable
+  - curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+  - apt-get install -y nodejs
+  - npm install -g pnpm@10
+  - install -d -o disco -g disco /var/lib/disco /opt/disco
+  - install -d -m 750 -o root -g disco /etc/disco

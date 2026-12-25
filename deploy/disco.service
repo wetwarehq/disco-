@@ -1,0 +1,21 @@
+[Unit]
+Description=Wetware Discord fleet
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=disco
+WorkingDirectory=/opt/disco
+EnvironmentFile=/etc/disco/env
+Environment=DATA_DIR=/var/lib/disco FLEET_CONFIG=/etc/disco/fleet.json PI_SANDBOX_IMAGE=disco-pi
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/disco
+
+[Install]
+WantedBy=multi-user.target
