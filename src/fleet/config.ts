@@ -39,6 +39,9 @@ export interface Runtime {
   sttModel: string;
   ttsModel: string;
   ttsVoice: string;
+  ttsUrl?: string;
+  ttsKey?: string;
+  ttsUrlVoice: string;
 }
 
 export function parseFleet(raw: unknown): FleetConfig {
@@ -79,5 +82,8 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     sttModel: env.STT_MODEL ?? 'cohere/transcribe-2-nano',
     ttsModel: env.TTS_MODEL ?? 'elevenlabs/eleven-v3',
     ttsVoice: env.TTS_VOICE ?? 'Jessica',
+    ttsUrl: env.TTS_URL?.replace(/\/+$/, ''),
+    ttsKey: env.TTS_KEY,
+    ttsUrlVoice: env.TTS_URL_VOICE ?? 'conversational_a',
   };
 }

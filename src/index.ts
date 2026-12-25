@@ -16,7 +16,15 @@ const stop = new AbortController();
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 
 const speech = rt.openrouterApiKey
-  ? { apiKey: rt.openrouterApiKey, sttModel: rt.sttModel, ttsModel: rt.ttsModel, ttsVoice: rt.ttsVoice }
+  ? {
+      apiKey: rt.openrouterApiKey,
+      sttModel: rt.sttModel,
+      ttsModel: rt.ttsModel,
+      ttsVoice: rt.ttsVoice,
+      ttsUrl: rt.ttsUrl,
+      ttsKey: rt.ttsKey,
+      ttsUrlVoice: rt.ttsUrlVoice,
+    }
   : null;
 const bots = new Map(
   fleet.bots.map((b) => [

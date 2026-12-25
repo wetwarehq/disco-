@@ -13,7 +13,7 @@ import {
 import type { VoiceBasedChannel } from 'discord.js';
 import prism from 'prism-media';
 import { addressed, downmixTo16kMono, level, speakable, upsample24kMonoTo48kStereo } from './audio.js';
-import { synthesize, transcribe, type SpeechConfig } from './speech.js';
+import { synthesize, transcribe, warm, type SpeechConfig } from './speech.js';
 
 const MIN_BYTES_16K = 16000 * 2 * 0.5;
 const MAX_BYTES_48K = 48000 * 4 * 60;
@@ -33,6 +33,7 @@ export class VoiceSession {
     private onUtterance: (userId: string, userName: string, text: string) => void,
     private onError: (err: unknown) => void,
   ) {
+    void warm(cfg);
     this.conn = joinVoiceChannel({
       channelId: channel.id,
       guildId: channel.guild.id,

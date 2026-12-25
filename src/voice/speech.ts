@@ -6,6 +6,9 @@ export interface SpeechConfig {
   sttModel: string;
   ttsModel: string;
   ttsVoice: string;
+  ttsUrl?: string;
+  ttsKey?: string;
+  ttsUrlVoice?: string;
   fetchFn?: Fetch;
 }
 
@@ -29,8 +32,35 @@ export async function transcribe(c: SpeechConfig, pcm16kMono: Buffer): Promise<s
   return ((await res.json()) as { text?: string }).text?.trim() ?? '';
 }
 
+export async function warm(c: SpeechConfig): Promise<void> {
+  if (!c.ttsUrl) return;
+  try {
+    await (c.fetchFn ?? fetch)(`${c.ttsUrl}/health`, {
+      headers: { authorization: `Bearer ${c.ttsKey ?? ''}` },
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch {}
+}
+
 /** Returns 24 kHz mono signed 16-bit PCM. */
 export async function synthesize(c: SpeechConfig, text: string): Promise<Buffer> {
+  if (c.ttsUrl) {
+    try {
+      const res = await (c.fetchFn ?? fetch)(`${c.ttsUrl}/audio/speech`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${c.ttsKey ?? ''}` },
+        body: JSON.stringify({
+          model: c.ttsModel,
+          input: text,
+          voice: c.ttsUrlVoice ?? 'conversational_a',
+          response_format: 'pcm',
+        }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!res.ok) throw new Error(`TTS endpoint returned ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    } catch {}
+  }
   const res = await call(c, '/audio/speech', { model: c.ttsModel, input: text, voice: c.ttsVoice, response_format: 'pcm' });
   return Buffer.from(await res.arrayBuffer());
 }

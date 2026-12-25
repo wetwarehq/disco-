@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildPrompt } from '../src/agent/prompt.js';
 import { voiceCommand } from '../src/discord/gateway.js';
 import { addressed, downmixTo16kMono, level, pcmToWav, speakable, upsample24kMonoTo48kStereo } from '../src/voice/audio.js';
-import { synthesize, transcribe } from '../src/voice/speech.js';
+import { synthesize, transcribe, warm } from '../src/voice/speech.js';
 
 const pcm = (samples: number[]) => {
   const b = Buffer.alloc(samples.length * 2);
@@ -89,6 +89,69 @@ describe('speech', () => {
     expect(out.length).toBe(4);
     expect(body).toEqual({ model: 'tts', input: 'hi', voice: 'default', response_format: 'pcm' });
     await expect(synthesize(cfg(async () => new Response('nope', { status: 400 })), 'hi')).rejects.toThrow('400');
+  });
+  it('uses the configured Modal endpoint with its bearer token and voice', async () => {
+    let request: { url: string; init: any } | undefined;
+    const out = await synthesize(
+      { ...cfg(async (url: string, init: any) => {
+        request = { url, init };
+        return new Response(new Uint8Array([5, 6]));
+      }), ttsUrl: 'https://tts.example', ttsKey: 'secret-key', ttsUrlVoice: 'conversational_a' },
+      'hello there',
+    );
+    expect(out).toEqual(Buffer.from([5, 6]));
+    expect(request?.url).toBe('https://tts.example/audio/speech');
+    expect(request?.init.headers.authorization).toBe('Bearer secret-key');
+    expect(JSON.parse(request!.init.body)).toEqual({
+      model: 'tts',
+      input: 'hello there',
+      voice: 'conversational_a',
+      response_format: 'pcm',
+    });
+  });
+  it('falls back to OpenRouter when the Modal endpoint fails', async () => {
+    const requests: { url: string; body?: any }[] = [];
+    const out = await synthesize(
+      { ...cfg(async (url: string, init: any) => {
+        requests.push({ url, body: init.body ? JSON.parse(init.body) : undefined });
+        return url.startsWith('https://tts.example')
+          ? new Response('unavailable', { status: 500 })
+          : new Response(new Uint8Array([7, 8]));
+      }), ttsUrl: 'https://tts.example', ttsKey: 'secret-key' },
+      'hello there',
+    );
+    expect(out).toEqual(Buffer.from([7, 8]));
+    expect(requests.map((request) => request.url)).toEqual([
+      'https://tts.example/audio/speech',
+      'https://openrouter.ai/api/v1/audio/speech',
+    ]);
+    expect(requests[1]?.body).toEqual({ model: 'tts', input: 'hello there', voice: 'default', response_format: 'pcm' });
+  });
+  it('warms the Modal endpoint with bearer auth and swallows errors', async () => {
+    let request: { url: string; init: any } | undefined;
+    await expect(
+      warm({
+        ...cfg(async (url: string, init: any) => {
+          request = { url, init };
+          throw new Error('offline');
+        }),
+        ttsUrl: 'https://tts.example',
+        ttsKey: 'secret-key',
+      }),
+    ).resolves.toBeUndefined();
+    expect(request?.url).toBe('https://tts.example/health');
+    expect(request?.init.headers.authorization).toBe('Bearer secret-key');
+  });
+  it('does not contact Modal when its URL is unset', async () => {
+    const requests: string[] = [];
+    await synthesize(
+      cfg(async (url: string) => {
+        requests.push(url);
+        return new Response(new Uint8Array([9]));
+      }),
+      'hello',
+    );
+    expect(requests).toEqual(['https://openrouter.ai/api/v1/audio/speech']);
   });
 });
 
