@@ -65,6 +65,21 @@ describe('rollImages', () => {
     ]);
   });
 
+  it('pads short style results with unused fallback styles', async () => {
+    const { fetchFn } = stubFetch([
+      response('a koi umbrella'),
+      response('["studio trigger bold cel shading", "Style B"]'),
+    ]);
+    const prompts = await rollImages({ text: 'subject', count: 4 }, opts(fetchFn));
+
+    expect(prompts).toEqual([
+      'a koi umbrella, studio trigger bold cel shading --niji --ar 2:3',
+      'a koi umbrella, Style B --niji --ar 2:3',
+      `a koi umbrella, ${FALLBACK_STYLES[0]} --niji --ar 2:3`,
+      `a koi umbrella, ${FALLBACK_STYLES[2]} --niji --ar 2:3`,
+    ]);
+  });
+
   it('caps the requested count at eight', async () => {
     const manyStyles = JSON.stringify(Array.from({ length: 10 }, (_, index) => `style ${index + 1}`));
     const { fetchFn } = stubFetch([response('subject'), response(manyStyles)]);

@@ -115,7 +115,17 @@ async function stylesFor(description: string, count: number, opts: RollOpts): Pr
     const parsed = JSON.parse(array[0]) as unknown;
     if (!Array.isArray(parsed)) throw new Error('styles response is not an array');
     const distinct = [...new Set(parsed.filter((value): value is string => typeof value === 'string').map((value) => value.trim()).filter(Boolean))];
-    return distinct.slice(0, count).length ? distinct.slice(0, count) : [...FALLBACK_STYLES];
+    const styles = distinct.slice(0, count);
+    const included = new Set(styles.map((style) => style.toLowerCase()));
+    for (const fallback of FALLBACK_STYLES) {
+      if (styles.length >= count) break;
+      const normalized = fallback.toLowerCase();
+      if (!included.has(normalized)) {
+        styles.push(fallback);
+        included.add(normalized);
+      }
+    }
+    return styles;
   } catch {
     return [...FALLBACK_STYLES];
   }
