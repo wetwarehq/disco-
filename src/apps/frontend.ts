@@ -1,11 +1,17 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
+import { MAX_APP_BYTES, MAX_APP_FILES } from './publish.js';
 import type { Runtime } from '../fleet/config.js';
 import type { Task } from '../router/task.js';
 
 export interface FrontendEnv {
   workPath: string;
   appDir: string;
+}
+
+interface SnapshotFile {
+  absolute: string;
+  relative: string;
 }
 
 function copyDirectory(source: string, destination: string, skipDotfiles: boolean): void {
@@ -22,6 +28,33 @@ function copyDirectory(source: string, destination: string, skipDotfiles: boolea
       copyFileSync(from, to);
     }
   }
+}
+
+function snapshotFiles(dir: string): SnapshotFile[] {
+  const root = resolve(dir);
+  if (!existsSync(root) || !lstatSync(root).isDirectory()) return [];
+  const files: SnapshotFile[] = [];
+  const pending = [root];
+  let totalBytes = 0;
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+      const absolute = join(current, entry.name);
+      const info = lstatSync(absolute);
+      if (info.isSymbolicLink()) continue;
+      if (info.isDirectory()) {
+        pending.push(absolute);
+      } else if (info.isFile()) {
+        files.push({ absolute, relative: relative(root, absolute) });
+        totalBytes += info.size;
+        if (files.length > MAX_APP_FILES || totalBytes > MAX_APP_BYTES) {
+          throw new Error('app too large to snapshot');
+        }
+      }
+    }
+  }
+  return files;
 }
 
 export function isFrontend(task: Task): boolean {
@@ -56,9 +89,14 @@ export async function withFrontendSandbox<T>(
 }
 
 export function saveSnapshot(rt: Runtime, workdir: string, appDir: string): void {
+  const files = snapshotFiles(appDir);
   const frontendsDir = join(rt.dataDir, 'frontends');
   const snapshot = join(frontendsDir, workdir);
   rmSync(snapshot, { recursive: true, force: true });
   mkdirSync(frontendsDir, { recursive: true });
-  copyDirectory(appDir, snapshot, true);
+  for (const file of files) {
+    const destination = join(snapshot, file.relative);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(file.absolute, destination);
+  }
 }

@@ -3,8 +3,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node
 import { join, relative, resolve, sep } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
 
-const MAX_FILES = 300;
-const MAX_BYTES = 25 * 1024 * 1024;
+export const MAX_APP_FILES = 300;
+export const MAX_APP_BYTES = 25 * 1024 * 1024;
 
 interface AppFile {
   absolute: string;
@@ -89,11 +89,11 @@ export async function publishApp(
 ): Promise<{ id: string; url: string; files: number }> {
   if (!rt.appsToken) throw new Error('apps: publishing is disabled');
   const files = filesUnder(dir);
-  if (files.length > MAX_FILES) throw new Error('apps: too large');
+  if (files.length > MAX_APP_FILES) throw new Error('apps: too large');
   let totalBytes = 0;
   for (const file of files) {
     totalBytes += statSync(file.absolute).size;
-    if (totalBytes > MAX_BYTES) throw new Error('apps: too large');
+    if (totalBytes > MAX_APP_BYTES) throw new Error('apps: too large');
   }
   const name = workdirName.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60);
   const id = `${name}-${hash.slice(0, 10)}`;

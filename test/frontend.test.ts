@@ -128,4 +128,21 @@ describe('saveSnapshot', () => {
     expect(existsSync(join(snapshot, 'assets', '.hidden'))).toBe(false);
     expect(() => lstatSync(join(snapshot, 'linked.txt'))).toThrow();
   });
+
+  it('preserves the previous snapshot when the file limit is exceeded', () => {
+    const rt = runtime();
+    const appDir = join(rt.dataDir, 'generated');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(appDir, 'index.html'), '<h1>new</h1>');
+    for (let i = 0; i < 300; i++) writeFileSync(join(appDir, `file-${i}.txt`), 'x');
+
+    const snapshot = join(rt.dataDir, 'frontends', 'channel');
+    mkdirSync(snapshot, { recursive: true });
+    writeFileSync(join(snapshot, 'index.html'), '<h1>old</h1>');
+    writeFileSync(join(snapshot, 'stale.txt'), 'preserved');
+
+    expect(() => saveSnapshot(rt, 'channel', appDir)).toThrow('app too large to snapshot');
+    expect(readFileSync(join(snapshot, 'index.html'), 'utf8')).toBe('<h1>old</h1>');
+    expect(readFileSync(join(snapshot, 'stale.txt'), 'utf8')).toBe('preserved');
+  });
 });

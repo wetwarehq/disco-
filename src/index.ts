@@ -78,7 +78,15 @@ async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
         log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
       }
       if (afterHash !== null && afterHash !== beforeHash) {
-        saveSnapshot(rt, r.workdir, appDir);
+        try {
+          saveSnapshot(rt, r.workdir, appDir);
+        } catch (error) {
+          log('app snapshot failed', {
+            workdir: r.workdir,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return { text };
+        }
         if (rt.appsToken) {
           try {
             const published = await publishApp(rt, r.workdir, appDir, afterHash);
