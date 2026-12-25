@@ -10,6 +10,16 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
 ## How it routes
 
 - **Rules first.** `fleet.json` binds a channel to a bot, its specbases and a working folder. A thread gets its own agent session. Outside `always` channels a bot answers only when mentioned or in DMs.
+- **Models.** `defaults.models` supplies a model for each task, with missing keys filled independently. Bot `models` override fleet defaults per key. Model precedence is channel `model`, bot `model`, bot `models[task]`, `defaults.models[task]`, then `defaults.model` as the final fallback.
+
+  | Task | Default model | Deterministic gate |
+  | --- | --- | --- |
+  | Research | `openrouter/~google/gemini-helium-latest` | Default when no higher-priority gate matches |
+  | Engineering | `openrouter/~x-ai/grok-latest` | Fenced or inline code, code filenames (`ts`, `tsx`, `js`, `mjs`, `py`, `rs`, `go`, `sh`, `html`, `css`, `json`, `toml`, `yaml`, `yml`, `sql`), `public-app`, or whole words `code`, `coding`, `build`, `implement`, `refactor`, `debug`, `bug`, `fix`, `function`, `class`, `script`, `compile`, `test(s)`, `deploy`, `typescript`, `javascript`, `python`, `rust`, `api`, `endpoint`, `repo`, `commit`, `PR`, `stack trace`, `error`, `regex`, `app` |
+  | Simulation | `openrouter/~openai/gpt-astra-latest` | Whole words `world(s)`, `3d`, `three.js`, `threejs`, `webgl`, `webgpu`, `game(s)`, `simulation`, `simulate`, `physics`, `shader(s)`, `canvas`, `interactive`, `multiplayer` |
+  | Representation | `openrouter/~anthropic/claude-sonnet-latest` | Whole words `page(s)`, `html`, `css`, `landing`, `website`, `site`, `poster`, `slides`, `diagram`, `illustration`, `video(s)`, `animation`, `anime`, `photoreal`, `frontend`, `static` |
+
+  The case-insensitive task-gate precedence is simulation, representation, engineering, then research. Engineering filename detection includes `.html` and `.css`, but matching higher-priority representation terms takes precedence.
 - **Queue.** One job at a time per bot + channel + thread, with a fleet-wide `concurrency` cap. A run interrupted by a restart is reported and dropped, not re-run. An interrupted reply resumes at the next chunk.
 - **Context.** For each bound specbase the daemon reads `ooc/<repo>.og`, `docs/read-repository.md` (or `SPEC.md`). The router and index rows form a stable prompt prefix; only the nodes that match the message are added. Open Linear issues are added only when the message names one or shares title words. If keywords match nothing and `CLASSIFIER_MODEL` is set, that model picks the nodes.
 - **Prompt safety.** Discord text is only ever the user turn. The selected harness receives the model API key, not Discord, GitHub, or Linear credentials.

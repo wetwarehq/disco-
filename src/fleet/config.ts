@@ -5,6 +5,7 @@ import { HARNESSES, type HarnessName } from '../agent/harness.js';
 export interface ChannelBinding {
   /** Discord channel id (threads inherit their parent's binding). */
   channelId: string;
+  model?: string;
   harness?: HarnessName;
   /** Specbases (`owner/repo`) the bot may read for this channel. */
   specbases?: string[];
@@ -20,13 +21,20 @@ export interface BotConfig {
   tokenEnv: string;
   role: string;
   model?: string;
+  models?: { research?: string; engineering?: string; simulation?: string; representation?: string };
   harness?: HarnessName;
   channels: ChannelBinding[];
 }
 
 export interface FleetConfig {
   bots: BotConfig[];
-  defaults: { model: string; specbases: string[]; linearTeam: string | null; harness?: HarnessName };
+  defaults: {
+    model: string;
+    models?: { research?: string; engineering?: string; simulation?: string; representation?: string };
+    specbases: string[];
+    linearTeam: string | null;
+    harness?: HarnessName;
+  };
   /** Max agent runs across the whole fleet. */
   concurrency: number;
 }
@@ -80,6 +88,12 @@ export function parseFleet(raw: unknown): FleetConfig {
     bots: r.bots,
     defaults: {
       model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
+      models: {
+        research: r.defaults?.models?.research ?? 'openrouter/~google/gemini-helium-latest',
+        engineering: r.defaults?.models?.engineering ?? 'openrouter/~x-ai/grok-latest',
+        simulation: r.defaults?.models?.simulation ?? 'openrouter/~openai/gpt-astra-latest',
+        representation: r.defaults?.models?.representation ?? 'openrouter/~anthropic/claude-sonnet-latest',
+      },
       specbases: r.defaults?.specbases ?? [],
       linearTeam: r.defaults?.linearTeam ?? null,
       harness: r.defaults?.harness,

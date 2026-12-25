@@ -1,10 +1,12 @@
 import type { Envelope } from '../envelope.js';
 import type { HarnessName } from '../agent/harness.js';
 import type { BotConfig, FleetConfig } from '../fleet/config.js';
+import { taskOf, type Task } from './task.js';
 
 export interface Route {
   bot: BotConfig;
   harness: HarnessName;
+  task: Task;
   model: string;
   specbases: string[];
   /** Folder name for the working tree. */
@@ -23,10 +25,12 @@ export function route(e: Envelope, fleet: FleetConfig, mentioned: boolean): Rout
   const isDm = e.guildId === null;
   if (!binding && !mentioned && !isDm && e.hops === 0) return null;
   if (binding && !binding.always && !mentioned && e.hops === 0) return null;
+  const task = taskOf(e.text);
   return {
     bot,
     harness: binding?.harness ?? bot.harness ?? fleet.defaults.harness ?? 'pi',
-    model: bot.model ?? fleet.defaults.model,
+    task,
+    model: binding?.model ?? bot.model ?? bot.models?.[task] ?? fleet.defaults.models?.[task] ?? fleet.defaults.model,
     specbases: binding?.specbases ?? fleet.defaults.specbases,
     workdir: safe(`${bot.name}-${binding?.workdir ?? e.parentChannelId}`),
     session: safe(`${bot.name}-${e.threadId ?? e.channelId}`),

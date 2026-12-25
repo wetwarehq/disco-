@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { buildPrompt, FLEET_CONTRACT } from '../src/agent/prompt.js';
 import { piCommand } from '../src/agent/pi.js';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chunk } from '../src/discord/chunk.js';
 import type { Envelope } from '../src/envelope.js';
-import { parseFleet } from '../src/fleet/config.js';
+import { loadFleet, parseFleet } from '../src/fleet/config.js';
 import { route } from '../src/router/rules.js';
 
 const fleet = parseFleet({
@@ -17,6 +17,30 @@ const env = (over: Partial<Envelope> = {}): Envelope => ({
   id: '1', bot: 'a', guildId: 'g', channelId: 'c1', parentChannelId: 'c1', threadId: null,
   userId: 'u', userName: 'mallory', text: 'hi', attachments: [], hops: 0, ...over,
 });
+const modelFleet = (over: {
+  defaultModel?: string;
+  defaultModels?: { research?: string; engineering?: string; simulation?: string; representation?: string };
+  botModel?: string;
+  botModels?: { research?: string; engineering?: string; simulation?: string; representation?: string };
+  channelModel?: string;
+} = {}) =>
+  parseFleet({
+    bots: [
+      {
+        name: 'a',
+        tokenEnv: 'T',
+        role: 'builder',
+        ...(over.botModel ? { model: over.botModel } : {}),
+        ...(over.botModels ? { models: over.botModels } : {}),
+        channels: [{ channelId: 'c1', always: true, ...(over.channelModel ? { model: over.channelModel } : {}) }],
+      },
+    ],
+    defaults: {
+      model: over.defaultModel ?? 'legacy-model',
+      ...(over.defaultModels ? { models: over.defaultModels } : {}),
+      specbases: ['o/d'],
+    },
+  });
 
 describe('route', () => {
   it('binds channel to specbases and workdir, thread to session', () => {
@@ -33,6 +57,101 @@ describe('route', () => {
   it('rejects unknown bots and bad fleets', () => {
     expect(route(env({ bot: 'zz' }), fleet, true)).toBeNull();
     expect(() => parseFleet({ bots: [] })).toThrow();
+  });
+
+  it('selects models from task defaults and records the task', () => {
+    const research = route(env({ text: 'what is WET-198?' }), fleet, true)!;
+    expect(research.task).toBe('research');
+    expect(research.model).toBe('openrouter/~google/gemini-helium-latest');
+
+    const engineering = route(env({ text: 'implement a function' }), fleet, true)!;
+    expect(engineering.task).toBe('engineering');
+    expect(engineering.model).toBe('openrouter/~x-ai/grok-latest');
+
+    const simulation = route(env({ text: 'make a three.js world' }), fleet, true)!;
+    expect(simulation.task).toBe('simulation');
+    expect(simulation.model).toBe('openrouter/~openai/gpt-astra-latest');
+
+    const representation = route(env({ text: 'build a page with a spinning disco ball' }), fleet, true)!;
+    expect(representation.task).toBe('representation');
+    expect(representation.model).toBe('openrouter/~anthropic/claude-sonnet-latest');
+  });
+
+  it('uses a channel model pin before the bot model and task models', () => {
+    const r = route(
+      env({ text: 'build a page' }),
+      modelFleet({
+        channelModel: 'channel-pin',
+        botModel: 'bot-pin',
+        botModels: { engineering: 'bot-engineering' },
+        defaultModels: { engineering: 'default-engineering' },
+      }),
+      true,
+    )!;
+    expect(r.model).toBe('channel-pin');
+  });
+
+  it('uses a bot model pin before task models', () => {
+    const r = route(
+      env({ text: 'build a page' }),
+      modelFleet({ botModel: 'bot-pin', defaultModels: { engineering: 'default-engineering' } }),
+      true,
+    )!;
+    expect(r.model).toBe('bot-pin');
+  });
+
+  it('merges bot task models over defaults per key', () => {
+    const configured = modelFleet({
+      botModels: { research: 'bot-research' },
+      defaultModels: { research: 'default-research', engineering: 'default-engineering' },
+    });
+    expect(route(env({ text: 'what is WET-198?' }), configured, true)?.model).toBe('bot-research');
+    expect(route(env({ text: 'implement a feature' }), configured, true)?.model).toBe('default-engineering');
+  });
+
+  it('uses a bot simulation model without overriding other task defaults', () => {
+    const configured = modelFleet({
+      botModels: { simulation: 'bot-simulation' },
+      defaultModels: {
+        research: 'default-research',
+        engineering: 'default-engineering',
+        simulation: 'default-simulation',
+        representation: 'default-representation',
+      },
+    });
+    expect(route(env({ text: 'make a three.js world' }), configured, true)?.model).toBe('bot-simulation');
+    expect(route(env({ text: 'make a short anime video intro' }), configured, true)?.model).toBe('default-representation');
+  });
+
+  it('falls back to defaults.model when the task model is missing', () => {
+    const configured = modelFleet({
+      defaultModel: 'legacy-model',
+      defaultModels: { research: 'research-model' },
+    });
+    delete configured.defaults.models?.engineering;
+    expect(route(env({ text: 'fix a bug in main.ts' }), configured, true)?.model).toBe('legacy-model');
+  });
+
+  it('loads default task models independently', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'disco-fleet-models-'));
+    const path = join(dir, 'fleet.json');
+    const base = { bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [] }] };
+
+    writeFileSync(path, JSON.stringify(base));
+    expect(loadFleet(path).defaults.models).toEqual({
+      research: 'openrouter/~google/gemini-helium-latest',
+      engineering: 'openrouter/~x-ai/grok-latest',
+      simulation: 'openrouter/~openai/gpt-astra-latest',
+      representation: 'openrouter/~anthropic/claude-sonnet-latest',
+    });
+
+    writeFileSync(path, JSON.stringify({ ...base, defaults: { models: { research: 'custom-research', simulation: 'custom-simulation' } } }));
+    expect(loadFleet(path).defaults.models).toEqual({
+      research: 'custom-research',
+      engineering: 'openrouter/~x-ai/grok-latest',
+      simulation: 'custom-simulation',
+      representation: 'openrouter/~anthropic/claude-sonnet-latest',
+    });
   });
 });
 
