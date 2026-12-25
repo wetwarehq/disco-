@@ -331,9 +331,14 @@ describe('prompt', () => {
     });
     const gate = new ContextGate({} as Runtime, configured);
     const coordinatorEnvelope = env();
-    const coordinator = await gate.prompt(coordinatorEnvelope, route(coordinatorEnvelope, configured, true)!);
+    const coordinator = await gate.prompt(coordinatorEnvelope, route(coordinatorEnvelope, configured, true)!, {
+      delegate: true,
+    });
     expect(coordinator.system).toContain('# Role\ncoordinator role\n\n# Fleet personas');
     expect(coordinator.system).toContain('- **planner** (Planner): planner role');
+
+    const httpPrompt = await gate.prompt(coordinatorEnvelope, route(coordinatorEnvelope, configured, true)!);
+    expect(httpPrompt.system).not.toContain('# Fleet personas');
 
     const personaEnvelope = env({ persona: 'planner' });
     const personaPrompt = await gate.prompt(personaEnvelope, route(personaEnvelope, configured, true)!);
@@ -342,7 +347,7 @@ describe('prompt', () => {
     expect(personaPrompt.system).not.toContain('# Fleet personas');
 
     const voiceEnvelope = env({ voice: true });
-    const voicePrompt = await gate.prompt(voiceEnvelope, route(voiceEnvelope, configured, true)!);
+    const voicePrompt = await gate.prompt(voiceEnvelope, route(voiceEnvelope, configured, true)!, { delegate: true });
     expect(voicePrompt.system).not.toContain('# Fleet personas');
 
     const withoutPersonas = parseFleet({
@@ -352,6 +357,7 @@ describe('prompt', () => {
     const plain = await new ContextGate({} as Runtime, withoutPersonas).prompt(
       coordinatorEnvelope,
       route(coordinatorEnvelope, withoutPersonas, true)!,
+      { delegate: true },
     );
     expect(plain.system).not.toContain('# Fleet personas');
   });

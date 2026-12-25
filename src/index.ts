@@ -60,7 +60,7 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
   queue.done(job.rowid);
 }
 
-async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
+async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model });
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
@@ -70,7 +70,7 @@ async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
       } catch (error) {
         log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
       }
-      const prompt = await gate.prompt(e, r);
+      const prompt = await gate.prompt(e, r, { delegate: opts.delegate });
       const text = await withFallback(
         (model) =>
           runHarness({ ...rt, sandboxImage: rt.frontendSandboxImage! }, r.harness, {
@@ -142,7 +142,7 @@ async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const prompt = await gate.prompt(e, r);
+  const prompt = await gate.prompt(e, r, { delegate: opts.delegate });
   const text = await withFallback(
     (model) =>
       runHarness(rt, r.harness, {
@@ -187,7 +187,7 @@ async function run(job: Job): Promise<void> {
   const typing = setInterval(() => void bot.typing(e.threadId ?? e.channelId).catch(() => {}), 8000);
   void bot.typing(e.threadId ?? e.channelId).catch(() => {});
   try {
-    const result = await answer(e, r);
+    const result = await answer(e, r, { delegate: true });
     const parsed = e.persona === undefined && r.bot.personas?.length
       ? parseDelegations(result.text, r.bot.personas)
       : { visible: result.text, delegations: [] };

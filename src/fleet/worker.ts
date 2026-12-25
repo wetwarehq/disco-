@@ -24,7 +24,7 @@ export class ContextGate {
   private fetchFn: typeof fetch;
 
   /** A context source that is down degrades the prompt; it never fails the job. */
-  async prompt(e: Envelope, r: Route): Promise<Prompt> {
+  async prompt(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<Prompt> {
     const bases = (await Promise.all(r.specbases.map((repo) => loadSpecbase(this.gh, repo).catch(() => null)))).filter((b) => b !== null);
     const nodes: string[] = [];
     for (const b of bases) {
@@ -37,7 +37,7 @@ export class ContextGate {
     const issues = this.linear ? await this.linear.issues().then((all) => formatIssues(selectIssues(all, e.text))).catch(() => '') : '';
     return buildPrompt(e, {
       role: r.persona?.role ?? r.bot.role,
-      personas: r.persona ? undefined : r.bot.personas,
+      personas: r.persona || !opts.delegate ? undefined : r.bot.personas,
       routeIndexes: bases.map(routeIndex),
       nodes,
       issues,
