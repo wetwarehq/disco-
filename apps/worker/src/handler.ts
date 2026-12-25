@@ -67,6 +67,15 @@ function methodNotAllowed(allow: string): Response {
   });
 }
 
+function withoutBody(response: Response): Response {
+  if (response.body) void response.body.cancel().catch(() => undefined);
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 function validId(value: string): boolean {
   return APP_ID.test(value);
 }
@@ -250,26 +259,37 @@ async function serveApp(env: Env, pathname: string): Promise<Response> {
 export async function handle(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
   try {
+    let response: Response;
     if (pathname === '/') {
-      if (request.method !== 'GET') return methodNotAllowed('GET');
-      return await serveShell(request, env);
-    }
-    if (pathname.startsWith('/a/')) {
-      if (request.method !== 'GET') return methodNotAllowed('GET');
-      return await serveApp(env, pathname);
-    }
-    if (pathname.startsWith('/api/apps/')) {
-      if (request.method !== 'PUT') return methodNotAllowed('PUT');
-      return await putApp(request, env, pathname);
-    }
-    if (pathname.startsWith('/api/channels/')) {
+      response =
+        request.method === 'GET' || request.method === 'HEAD'
+          ? await serveShell(request, env)
+          : methodNotAllowed('GET, HEAD');
+    } else if (pathname.startsWith('/a/')) {
+      response =
+        request.method === 'GET' || request.method === 'HEAD'
+          ? await serveApp(env, pathname)
+          : methodNotAllowed('GET, HEAD');
+    } else if (pathname.startsWith('/api/apps/')) {
+      response =
+        request.method === 'PUT'
+          ? await putApp(request, env, pathname)
+          : methodNotAllowed('PUT');
+    } else if (pathname.startsWith('/api/channels/')) {
       const channelId = pathname.slice('/api/channels/'.length);
-      if (channelId.includes('/') || channelId === '') return json({ error: 'not found' }, 404);
-      if (request.method === 'GET') return await getChannel(env, channelId);
-      if (request.method === 'PUT') return await putChannel(request, env, channelId);
-      return methodNotAllowed('GET, PUT');
+      if (channelId.includes('/') || channelId === '') {
+        response = json({ error: 'not found' }, 404);
+      } else if (request.method === 'GET' || request.method === 'HEAD') {
+        response = await getChannel(env, channelId);
+      } else if (request.method === 'PUT') {
+        response = await putChannel(request, env, channelId);
+      } else {
+        response = methodNotAllowed('GET, HEAD, PUT');
+      }
+    } else {
+      response = json({ error: 'not found' }, 404);
     }
-    return json({ error: 'not found' }, 404);
+    return request.method === 'HEAD' ? withoutBody(response) : response;
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -278,6 +298,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
         error: error instanceof Error ? error.message : String(error),
       }),
     );
-    return json({ error: 'internal error' }, 500);
+    const response = json({ error: 'internal error' }, 500);
+    return request.method === 'HEAD' ? withoutBody(response) : response;
   }
 }
