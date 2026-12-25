@@ -131,9 +131,10 @@ export class BotClient {
         );
         const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
         const text = rollText.trim() || undefined;
-        if (!text && !image) return void this.rollMessage(say, text, image?.url);
-        if (!this.roll) return void this.rollMessage(say, text, image?.url);
-        return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, image?.url))
+        const imageUrl = image?.url;
+        if (!text && !imageUrl) return void this.rollMessage(say, text, imageUrl);
+        if (!this.roll) return void this.rollMessage(say, text, imageUrl);
+        return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl))
           .then((retryAfter) => {
             if (retryAfter !== null) {
               return m.reply({
