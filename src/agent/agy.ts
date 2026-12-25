@@ -8,7 +8,7 @@ export function agyModel(model: string): string {
 }
 
 export function agyCommand(rt: Runtime, run: AgentRun, timeoutMs: number): Command {
-  const work = resolve(rt.dataDir, 'work', run.workdir);
+  const work = run.workPath ?? resolve(rt.dataDir, 'work', run.workdir);
   const session = resolve(rt.dataDir, 'sessions', run.session);
   const home = join(session, 'agy-home');
   const gemini = join(home, '.gemini');

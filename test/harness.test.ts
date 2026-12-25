@@ -128,6 +128,14 @@ describe('agyCommand', () => {
     expect(command.args).toContain(`${join(dataDir, 'work', 'work')}:/workspace`);
     expect(command.args).toContain(`${join(dataDir, 'sessions', 'session', 'agy-home')}:/agyhome`);
   });
+
+  it('uses the provided work path for the sandbox cwd and workspace mount', () => {
+    const workPath = join(dataDir, 'tmp', 'frontend-work');
+    const command = agyCommand(runtime({ sandboxImage: 'disco-pi' }), run({ workPath }), 120_000);
+    expect(command.cwd).toBe(workPath);
+    expect(command.args).toContain(`${workPath}:/workspace`);
+    expect(command.args).not.toContain(`${join(dataDir, 'work', 'work')}:/workspace`);
+  });
 });
 
 describe('parseAgy', () => {

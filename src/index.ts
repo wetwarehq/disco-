@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { runHarness } from './agent/harness.js';
+import { isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import type { Envelope } from './envelope.js';
@@ -50,6 +51,62 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
 
 async function answer(e: Envelope, r: Route): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model });
+  if (isFrontend(r.task)) {
+    const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
+      let beforeHash: string | null = null;
+      try {
+        beforeHash = appHash(appDir);
+      } catch (error) {
+        log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
+      }
+      const prompt = await gate.prompt(e, r);
+      const text = await runHarness({ ...rt, sandboxImage: rt.frontendSandboxImage! }, r.harness, {
+        workdir: r.workdir,
+        workPath,
+        session: r.session,
+        model: r.model,
+        prompt: {
+          ...prompt,
+          system: `${prompt.system}\n\nThis turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.`,
+        },
+        signal: stop.signal,
+      });
+      let afterHash: string | null = null;
+      try {
+        afterHash = appHash(appDir);
+      } catch (error) {
+        log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
+      }
+      if (afterHash !== null && afterHash !== beforeHash) {
+        try {
+          saveSnapshot(rt, r.workdir, appDir);
+        } catch (error) {
+          log('app snapshot failed', {
+            workdir: r.workdir,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return { text };
+        }
+        if (rt.appsToken) {
+          try {
+            const published = await publishApp(rt, r.workdir, appDir, afterHash);
+            return { text, app: { id: published.id, url: published.url } };
+          } catch (error) {
+            log('app publish failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+      }
+      return { text };
+    });
+    if (frontendResult === null) {
+      log('frontend sandbox missing', { bot: r.bot.name, session: r.session, task: r.task });
+      return {
+        text: 'Frontend generation is disabled: it only runs inside the sandbox, and no sandbox image is configured.',
+      };
+    }
+    return frontendResult;
+  }
+
   const appDir = join(rt.dataDir, 'work', r.workdir, 'public-app');
   let beforeHash: string | null = null;
   if (rt.appsToken) {

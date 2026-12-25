@@ -197,6 +197,19 @@ describe('piCommand', () => {
     expect(c.args).toContain('disco-pi');
     expect(c.args.filter((a) => a.includes(':/'))).toHaveLength(2);
   });
+  it('uses the provided work path for the sandbox cwd and workspace mount', () => {
+    const workPath = join(dataDir, 'tmp', 'frontend-work');
+    const c = piCommand({
+      dataDir, setupCodeFile: join(dataDir, 'setup-code'), secretsFile: join(dataDir, 'secrets.env'),
+      appsUrl: 'https://apps.getwetware.xyz',
+      piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
+      httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi',
+      ttsUrlVoice: 'conversational_a', ...speech,
+    }, { ...run, workPath });
+    expect(c.cwd).toBe(workPath);
+    expect(c.args).toContain(`${workPath}:/workspace`);
+    expect(c.args).not.toContain(`${join(dataDir, 'work', run.workdir)}:/workspace`);
+  });
 });
 
 describe('chunk', () => {

@@ -9,6 +9,8 @@ export interface Command {
 
 export interface AgentRun {
   workdir: string;
+  /** Absolute working path override for isolated runs. */
+  workPath?: string;
   session: string;
   model: string;
   prompt: { system: string; user: string };
