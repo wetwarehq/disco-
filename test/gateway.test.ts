@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MessageFlags, type ButtonInteraction, type Webhook } from 'discord.js';
-import { BotClient, launchRow, personaForUsername, prefixPersonaChunk } from '../src/discord/gateway.js';
+import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
+import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
@@ -25,6 +25,15 @@ describe('launchRow', () => {
       style: 5,
       url: app.url,
     });
+  });
+});
+
+describe('voiceCommand', () => {
+  it('strips Discord mention tokens from raw message content', () => {
+    expect(voiceCommand('<@!123> join voice')).toBe('join');
+    expect(voiceCommand('<@123> hello')).toBeNull();
+    expect(voiceCommand('<@123>, join')).toBe('join');
+    expect(voiceCommand('<@123>: leave voice')).toBe('leave');
   });
 });
 
@@ -74,6 +83,48 @@ describe('launchApp', () => {
   });
 });
 
+describe('/ask permissions', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { isThread: false, permission: PermissionFlagsBits.SendMessages },
+    { isThread: true, permission: PermissionFlagsBits.SendMessagesInThreads },
+  ])('replies ephemerally without enqueueing when send permission is missing', async ({ isThread, permission }) => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const has = vi.fn().mockReturnValue(false);
+    const interaction = {
+      commandName: 'ask',
+      appPermissions: { has },
+      channel: { isThread: () => isThread },
+      options: { getString: () => 'Do a thing', getAttachment: () => null },
+      reply,
+    } as unknown as ChatInputCommandInteraction;
+    const handleChatInput = (
+      client as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput.bind(client);
+
+    await handleChatInput(interaction);
+
+    expect(has).toHaveBeenCalledWith(permission);
+    expect(reply).toHaveBeenCalledWith({
+      content: "I can't post in this channel.",
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe('persona helpers', () => {
   const personas: PersonaConfig[] = [
     { name: 'planner', displayName: 'Planner', role: 'Make plans.' },
@@ -88,6 +139,47 @@ describe('persona helpers', () => {
     expect(personaForUsername('Planner', personas)).toBe(personas[0]);
     expect(personaForUsername('engineer', personas)).toBe(personas[1]);
     expect(personaForUsername('Unknown', personas)).toBeUndefined();
+  });
+});
+
+describe('roll guard', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('blocks a second roll for the same user and does not call the roll operation again', async () => {
+    let finishRoll!: (prompts: string[]) => void;
+    const pendingRoll = new Promise<string[]>((resolve) => {
+      finishRoll = resolve;
+    });
+    const roll = vi.fn(() => pendingRoll);
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      roll,
+    );
+    const internals = client as unknown as {
+        runRollGuard: (userId: string, run: () => Promise<void>) => Promise<number | null>;
+        rollMessage: (say: (content: string) => Promise<unknown>, text?: string) => Promise<void>;
+      };
+    const runRollGuard = internals.runRollGuard.bind(client);
+    const rollMessage = internals.rollMessage.bind(client);
+    const say = vi.fn().mockResolvedValue(undefined);
+
+    const first = runRollGuard('user-1', () => rollMessage(say, 'cat'));
+    expect(roll).toHaveBeenCalledTimes(1);
+    await expect(runRollGuard('user-1', () => rollMessage(say, 'cat'))).resolves.toBeGreaterThan(0);
+    finishRoll(['prompt']);
+    await expect(first).resolves.toBeNull();
+    await expect(runRollGuard('user-1', () => rollMessage(say, 'cat'))).resolves.toBeGreaterThan(0);
+    expect(roll).toHaveBeenCalledTimes(1);
   });
 });
 

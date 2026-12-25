@@ -1,0 +1,85 @@
+import { SlashCommandBuilder, type ApplicationCommandDataResolvable } from 'discord.js';
+import type { Envelope } from '../envelope.js';
+
+export const COMMANDS = [
+  new SlashCommandBuilder()
+    .setName('ask')
+    .setDescription('Ask Disco a question')
+    .addStringOption((option) => option.setName('prompt').setDescription('What should Disco do?').setRequired(true))
+    .addAttachmentOption((option) => option.setName('image').setDescription('An optional image for context')),
+  new SlashCommandBuilder().setName('join').setDescription('Join your current voice channel'),
+  new SlashCommandBuilder().setName('leave').setDescription('Leave the voice channel'),
+  new SlashCommandBuilder()
+    .setName('roll-images')
+    .setDescription('Permute Midjourney prompts from text or an image')
+    .addStringOption((option) => option.setName('text').setDescription('Visual subject or prompt'))
+    .addAttachmentOption((option) => option.setName('image').setDescription('An optional image to describe'))
+    .addIntegerOption((option) => option.setName('count').setDescription('Number of prompts').setMinValue(1).setMaxValue(8)),
+].map((command) => command.toJSON());
+
+export async function registerCommands(commands: {
+  create(def: ApplicationCommandDataResolvable): Promise<unknown>;
+}): Promise<void> {
+  for (const def of COMMANDS) {
+    try {
+      await commands.create(def);
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          t: new Date().toISOString(),
+          msg: 'slash command registration failed',
+          command: def.name,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+  }
+}
+
+/** Drops Discord mention tokens and the punctuation that often follows them (`@disco, join`). */
+export function stripMentions(raw: string): string {
+  return raw.replace(/<@[!&]?\d+>[\s,:;.!-]*/g, ' ').trim();
+}
+
+export function rollCommand(rawContent: string): string | null {
+  const content = stripMentions(rawContent);
+  const match = /^roll-images\b\s*([\s\S]*)$/i.exec(content);
+  return match?.[1] ?? null;
+}
+
+export function slashEnvelope(
+  bot: string,
+  interaction: {
+    id: string;
+    guildId: string | null;
+    channelId: string;
+    parentId: string | null;
+    isThread: boolean;
+    userId: string;
+    userName: string;
+    prompt: string;
+    attachment?: { name: string; url: string; contentType?: string };
+  },
+): Envelope {
+  return {
+    id: `${bot}:slash:${interaction.id}`,
+    bot,
+    guildId: interaction.guildId,
+    channelId: interaction.channelId,
+    parentChannelId: interaction.isThread ? (interaction.parentId ?? interaction.channelId) : interaction.channelId,
+    threadId: interaction.isThread ? interaction.channelId : null,
+    userId: interaction.userId,
+    userName: interaction.userName,
+    text: interaction.prompt,
+    attachments: interaction.attachment
+      ? [
+          {
+            name: interaction.attachment.name,
+            url: interaction.attachment.url,
+            contentType: interaction.attachment.contentType,
+          },
+        ]
+      : [],
+    hops: 0,
+  };
+}

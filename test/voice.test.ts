@@ -55,9 +55,9 @@ describe('addressed', () => {
 
 describe('voiceCommand', () => {
   it('matches only bare join and leave', () => {
-    expect(voiceCommand('@disco join')).toBe('join');
-    expect(voiceCommand('@disco Leave voice.')).toBe('leave');
-    expect(voiceCommand('@disco join the two tables')).toBeNull();
+    expect(voiceCommand('<@123> join')).toBe('join');
+    expect(voiceCommand('<@123> Leave voice.')).toBe('leave');
+    expect(voiceCommand('<@123> join the two tables')).toBeNull();
   });
 });
 

@@ -13,6 +13,7 @@ import { SETUP_KEYS } from './http/setup.js';
 import { Queue, type Job } from './queue/queue.js';
 import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
+import { rollImages, type RollInput } from './tools/roll.js';
 
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
@@ -35,13 +36,33 @@ const speech = rt.openrouterApiKey
     }
   : null;
 const bots = new Map(
-  fleet.bots.map((b) => [
-    b.name,
-    new BotClient(b, (e, mentioned) => {
-      if (!route(e, fleet, mentioned)) return;
-      if (queue.enqueue(e)) pump();
-    }, speech, (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) }), rt.appsUrl),
-  ]),
+  fleet.bots.map((b) => {
+    const roll = rt.openrouterApiKey
+      ? async (input: RollInput) => {
+          const prompts = await rollImages(input, {
+            apiKey: rt.openrouterApiKey!,
+            model: (fleet.defaults.models?.conversation ?? 'openrouter/~google/gemini-helium-latest').replace(
+              /^openrouter\//,
+              '',
+            ),
+          });
+          log('roll-images', { bot: b.name, count: prompts.length });
+          return prompts;
+        }
+      : null;
+    const bot = new BotClient(
+      b,
+      (e, mentioned) => {
+        if (!route(e, fleet, mentioned)) return;
+        if (queue.enqueue(e)) pump();
+      },
+      speech,
+      (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) }),
+      rt.appsUrl,
+      roll,
+    );
+    return [b.name, bot] as const;
+  }),
 );
 
 async function deliverText(job: Job, text: string, from: number, onSent: (n: number) => void): Promise<void> {

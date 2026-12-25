@@ -100,6 +100,19 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 - Optional self-hosted Sesame CSM TTS: set `TTS_URL`, `TTS_KEY` and `TTS_URL_VOICE` (default `conversational_a`); deploy with `modal deploy modal/tts.py`. OpenRouter TTS is used if the Modal endpoint fails.
 - The bot needs the Connect and Speak permissions. It does not interrupt itself when someone talks over it.
 
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `/ask prompt image?` | Queue a request, optionally with an image attachment. |
+| `/join` | Join your current voice channel. |
+| `/leave` | Leave the voice channel. |
+| `/roll-images text? image? count?` | Create 1–8 ordered Midjourney prompts from text, an image, or both. |
+
+You can also mention `@disco join` or `@disco leave` for voice, and `@disco roll-images <text>` to roll prompts from a message; attach an image to use it as visual input. Roll results are posted one prompt per Discord message.
+
+Slash commands are registered one at a time with `commands.create`, never with a bulk `commands.set`, so Discord's Activities Entry Point `launch` command survives. Published apps retain their Launch in Discord and Open in browser buttons. Reply to a persona webhook message to send your next request directly to that persona.
+
 ## Run locally
 
 Needs Node >= 22.19 and pnpm.
