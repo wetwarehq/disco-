@@ -26,6 +26,12 @@ describe('taskOf', () => {
     expect(taskOf('compare trade-offs of R2 vs KV')).toBe('planning');
   });
 
+  it('ignores code filenames when matching planning terms', () => {
+    expect(taskOf('Run the tests in auth.spec.ts')).toBe('engineering');
+    expect(taskOf('fix plan.ts')).toBe('engineering');
+    expect(taskOf('write the plan to plan.json')).toBe('planning');
+  });
+
   it('routes engineering requests based on code context or task language', () => {
     expect(taskOf('```ts\nconst value = 1;\n```')).toBe('engineering');
     expect(taskOf('Say `hello` exactly.')).toBe('engineering');

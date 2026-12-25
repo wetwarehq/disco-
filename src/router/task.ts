@@ -2,6 +2,7 @@ export type Task = 'conversation' | 'planning' | 'engineering' | 'simulation' | 
 
 const CODE_FILENAME =
   /(?:^|[^A-Za-z0-9_-])[A-Za-z0-9_.-]+\.(?:ts|tsx|js|mjs|py|rs|go|sh|html|css|json|toml|yaml|yml|sql)\b/i;
+const CODE_FILENAME_GLOBAL = new RegExp(CODE_FILENAME.source, 'gi');
 const ENGINEERING_TERMS =
   /\b(?:code|coding|build|implement|refactor|debug|bug|fix|function|class|script|compile|tests?|deploy|typescript|javascript|python|rust|api|endpoint|repo|commit|pr|stack\s+trace|error|regex|app)\b/i;
 const SIMULATION_TERMS =
@@ -14,7 +15,7 @@ const PLANNING_TERMS =
 export function taskOf(text: string): Task {
   if (SIMULATION_TERMS.test(text)) return 'simulation';
   if (REPRESENTATION_TERMS.test(text)) return 'representation';
-  if (PLANNING_TERMS.test(text)) return 'planning';
+  if (PLANNING_TERMS.test(text.replace(CODE_FILENAME_GLOBAL, ' '))) return 'planning';
   if (
     text.includes('```') ||
     /`[^`\n]+`/.test(text) ||
