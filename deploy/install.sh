@@ -10,7 +10,7 @@ docker build -t disco-pi -f deploy/Dockerfile.pi deploy
 rsync -a --delete --exclude node_modules --exclude .git --exclude data ./ /opt/disco/
 chown -R disco:disco /opt/disco
 cd /opt/disco
-sudo -u disco -H env HOME=/opt/disco pnpm install --frozen-lockfile
+sudo -u disco -H env HOME=/opt/disco CI=true pnpm install --frozen-lockfile
 sudo -u disco -H env HOME=/opt/disco pnpm build
 install -m 644 deploy/disco.service /etc/systemd/system/disco.service
 systemctl daemon-reload
