@@ -1,0 +1,169 @@
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { agyCommand, agyModel, parseAgy } from '../src/agent/agy.js';
+import { HARNESSES, type HarnessName } from '../src/agent/harness.js';
+import type { AgentRun } from '../src/agent/run.js';
+import { parseFleet, type Runtime } from '../src/fleet/config.js';
+import { route } from '../src/router/rules.js';
+
+const dataDir = mkdtempSync(join(tmpdir(), 'disco-agy-'));
+const runtime = (over: Partial<Runtime> = {}): Runtime => ({
+  dataDir,
+  piBin: 'pi',
+  agyBin: '/home/ubuntu/.local/bin/agy',
+  agyBaseUrl: 'https://openrouter.ai/api',
+  sttModel: 'stt',
+  ttsModel: 'tts',
+  ttsVoice: 'Jessica',
+  ttsUrlVoice: 'conversational_a',
+  openrouterApiKey: 'openrouter-key',
+  ...over,
+});
+const run = (over: Partial<AgentRun> = {}): AgentRun => ({
+  workdir: 'work',
+  session: 'session',
+  model: 'openrouter/prime-intellect/intellect-4',
+  prompt: { system: 'SYSTEM INSTRUCTIONS', user: 'USER MESSAGE' },
+  ...over,
+});
+
+describe('agyModel', () => {
+  it('strips only the OpenRouter prefix', () => {
+    expect(agyModel('openrouter/prime-intellect/intellect-4')).toBe('prime-intellect/intellect-4');
+    expect(agyModel('prime-intellect/intellect-4')).toBe('prime-intellect/intellect-4');
+  });
+});
+
+describe('agyCommand', () => {
+  it('builds the host command, keeps system and user prompts separate, and creates per-session homes', () => {
+    const oldEnv = {
+      DISCORD_TOKEN_TEST: process.env.DISCORD_TOKEN_TEST,
+      GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+      LINEAR_API_KEY: process.env.LINEAR_API_KEY,
+    };
+    process.env.DISCORD_TOKEN_TEST = 'discord-secret';
+    process.env.GITHUB_TOKEN = 'github-secret';
+    process.env.LINEAR_API_KEY = 'linear-secret';
+    try {
+      const rt = runtime();
+      const input = run();
+      const command = agyCommand(rt, input, 120_999);
+      expect(command.cmd).toBe(rt.agyBin);
+      expect(command.args).toContain('--continue');
+      expect(command.args).toContain('--dangerously-skip-permissions');
+      expect(command.args).toContain('--no-server');
+      expect(command.args).toContain('--output-format');
+      expect(command.args[command.args.indexOf('--output-format') + 1]).toBe('json');
+      expect(command.args[command.args.indexOf('--print-timeout') + 1]).toBe('120s');
+      expect(command.args[command.args.indexOf('-p') + 1]).toBe(input.prompt.user);
+      expect(command.args[command.args.indexOf('--model') + 1]).toBe('m');
+      const settings = JSON.parse(command.args[command.args.indexOf('--settings') + 1]!);
+      expect(settings).toEqual({
+        modelProvider: 'gemini',
+        customModelsConfig: {
+          customModels: {
+            m: {
+              modelName: 'gemini-api://prime-intellect/intellect-4',
+              label: 'prime-intellect/intellect-4',
+              toolFormatterType: 'TOOL_FORMATTER_TYPE_NONE',
+            },
+          },
+        },
+      });
+      expect(Object.keys(command.env).sort()).toEqual(['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'HOME', 'PATH']);
+      expect(command.env.GEMINI_API_KEY).toBe('openrouter-key');
+      expect(command.env.GOOGLE_GEMINI_BASE_URL).toBe(rt.agyBaseUrl);
+      expect(command.env.HOME).toBe(join(dataDir, 'sessions', input.session, 'agy-home'));
+      expect(command.cwd).toBe(join(dataDir, 'work', input.workdir));
+      const agents = readFileSync(join(command.env.HOME!, '.gemini', 'config', 'AGENTS.md'), 'utf8');
+      expect(agents).toBe(input.prompt.system);
+      expect(agents).not.toContain(input.prompt.user);
+      expect(readFileSync(join(command.env.HOME!, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8')).toBe(
+        '{"enableTelemetry":false}',
+      );
+      const other = agyCommand(rt, { ...input, session: 'another-session' }, 120_000);
+      expect(other.env.HOME).not.toBe(command.env.HOME);
+    } finally {
+      for (const [key, value] of Object.entries(oldEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('preserves an existing telemetry settings file', () => {
+    const home = join(dataDir, 'sessions', 'existing', 'agy-home');
+    const settingsPath = join(home, '.gemini', 'antigravity-cli', 'settings.json');
+    mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+    writeFileSync(settingsPath, '{"enableTelemetry":true}');
+    agyCommand(runtime(), run({ session: 'existing' }), 120_000);
+    expect(readFileSync(settingsPath, 'utf8')).toBe('{"enableTelemetry":true}');
+  });
+
+  it('builds a sandbox command with agy as entrypoint and mounted session home', () => {
+    const command = agyCommand(runtime({ sandboxImage: 'disco-pi' }), run(), 120_000);
+    expect(command.cmd).toBe('docker');
+    expect(command.args).toContain('--entrypoint');
+    expect(command.args[command.args.indexOf('--entrypoint') + 1]).toBe('agy');
+    expect(command.args).toContain('-w');
+    expect(command.args[command.args.indexOf('-w') + 1]).toBe('/workspace');
+    expect(command.args).toContain('-e');
+    expect(command.args).toContain('HOME=/agyhome');
+    expect(command.args).toContain('-v');
+    expect(command.args).toContain(`${join(dataDir, 'work', 'work')}:/workspace`);
+    expect(command.args).toContain(`${join(dataDir, 'sessions', 'session', 'agy-home')}:/agyhome`);
+  });
+});
+
+describe('parseAgy', () => {
+  it('returns trimmed successful responses and tolerates leading non-JSON lines', () => {
+    expect(parseAgy('notice: starting\n{"conversation_id":"c","status":"SUCCESS","response":"  done  "}')).toBe('done');
+  });
+
+  it('throws the agy error or status for unsuccessful outputs', () => {
+    expect(() => parseAgy('{"status":"ERROR","error":"request failed"}')).toThrow('agy: request failed');
+    expect(() => parseAgy('{"status":"ERROR"}')).toThrow('agy: ERROR');
+  });
+});
+
+describe('route harness', () => {
+  const routeHarness = (channel?: HarnessName, bot?: HarnessName, fallback?: HarnessName): HarnessName | undefined => {
+    const fleet = parseFleet({
+      bots: [
+        {
+          name: 'bot',
+          tokenEnv: 'TOKEN',
+          role: 'builder',
+          ...(bot ? { harness: bot } : {}),
+          channels: [{ channelId: 'channel', always: true, ...(channel ? { harness: channel } : {}) }],
+        },
+      ],
+      defaults: { ...(fallback ? { harness: fallback } : {}) },
+    });
+    return route(
+      {
+        id: '1', bot: 'bot', guildId: 'guild', channelId: 'channel', parentChannelId: 'channel',
+        threadId: null, userId: 'user', userName: 'user', text: 'hi', attachments: [], hops: 0,
+      },
+      fleet,
+      true,
+    )?.harness;
+  };
+
+  it('uses channel, bot, defaults, then pi precedence', () => {
+    expect(routeHarness('agy', 'pi', 'pi')).toBe('agy');
+    expect(routeHarness(undefined, 'pi', 'agy')).toBe('pi');
+    expect(routeHarness(undefined, undefined, 'agy')).toBe('agy');
+    expect(routeHarness()).toBe('pi');
+    expect(HARNESSES).toEqual(['pi', 'agy']);
+  });
+
+  it('rejects unsupported harness values', () => {
+    expect(() => parseFleet({
+      bots: [{ name: 'bot', tokenEnv: 'TOKEN', role: 'builder', channels: [] }],
+      defaults: { harness: 'codex' },
+    })).toThrow();
+  });
+});

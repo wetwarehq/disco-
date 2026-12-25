@@ -1,18 +1,24 @@
 # disco-
 The official Wetware Discord fleet.
 
-One daemon holds a Discord Gateway connection per bot, queues every message it should answer, attaches only the relevant specbase and Linear context, and runs [Pi](https://docs.earendil.com/pi/latest) on it.
+One daemon holds a Discord Gateway connection per bot, queues every message it should answer, attaches only the relevant specbase and Linear context, and runs the selected agent harness on it.
 
 ```
-Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi (sandboxed) -> chunked reply
+Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi or Antigravity -> chunked reply
 ```
 
 ## How it routes
 
-- **Rules first.** `fleet.json` binds a channel to a bot, its specbases and a working folder. A thread gets its own Pi session. Outside `always` channels a bot answers only when mentioned or in DMs.
+- **Rules first.** `fleet.json` binds a channel to a bot, its specbases and a working folder. A thread gets its own agent session. Outside `always` channels a bot answers only when mentioned or in DMs.
 - **Queue.** One job at a time per bot + channel + thread, with a fleet-wide `concurrency` cap. A run interrupted by a restart is reported and dropped, not re-run. An interrupted reply resumes at the next chunk.
 - **Context.** For each bound specbase the daemon reads `ooc/<repo>.og`, `docs/read-repository.md` (or `SPEC.md`). The router and index rows form a stable prompt prefix; only the nodes that match the message are added. Open Linear issues are added only when the message names one or shares title words. If keywords match nothing and `CLASSIFIER_MODEL` is set, that model picks the nodes.
-- **Prompt safety.** Discord text is only ever the user turn. Pi's process receives the model key and nothing else.
+- **Prompt safety.** Discord text is only ever the user turn. The selected harness receives the model API key, not Discord, GitHub, or Linear credentials.
+
+## Agent harness
+
+- Set `harness` to `pi` or `agy` in `defaults`, a bot, or a channel binding; precedence is channel, then bot, then defaults, then `pi`.
+- `agy` runs Google's Antigravity CLI against OpenRouter's Gemini-compatible API. `AGY_BIN` defaults to `agy`; `AGY_BASE_URL` defaults to `https://openrouter.ai/api`. Telemetry is disabled in each agy session's settings.
+- With `PI_SANDBOX_IMAGE` set, either harness runs in the Docker sandbox image.
 
 ## Voice
 

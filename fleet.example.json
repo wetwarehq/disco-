@@ -2,6 +2,7 @@
   "concurrency": 2,
   "defaults": {
     "model": "openrouter/prime-intellect/intellect-4",
+    "harness": "pi",
     "specbases": ["wetwareorg/helix"],
     "linearTeam": "WET"
   },

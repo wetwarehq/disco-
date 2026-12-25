@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { runPi } from './agent/pi.js';
+import { runHarness } from './agent/harness.js';
 import { BotClient } from './discord/gateway.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
@@ -51,7 +51,7 @@ async function run(job: Job): Promise<void> {
   void bot.typing(e.threadId ?? e.channelId).catch(() => {});
   try {
     const prompt = await gate.prompt(e, r);
-    const text = await runPi(rt, { workdir: r.workdir, session: r.session, model: r.model, prompt, signal: stop.signal });
+    const text = await runHarness(rt, r.harness, { workdir: r.workdir, session: r.session, model: r.model, prompt, signal: stop.signal });
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, text);

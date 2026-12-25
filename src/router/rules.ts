@@ -1,13 +1,15 @@
 import type { Envelope } from '../envelope.js';
+import type { HarnessName } from '../agent/harness.js';
 import type { BotConfig, FleetConfig } from '../fleet/config.js';
 
 export interface Route {
   bot: BotConfig;
+  harness: HarnessName;
   model: string;
   specbases: string[];
   /** Folder name for the working tree. */
   workdir: string;
-  /** Folder name for the Pi session: one per thread, else per channel. */
+  /** Folder name for the agent session: one per thread, else per channel. */
   session: string;
 }
 
@@ -23,6 +25,7 @@ export function route(e: Envelope, fleet: FleetConfig, mentioned: boolean): Rout
   if (binding && !binding.always && !mentioned && e.hops === 0) return null;
   return {
     bot,
+    harness: binding?.harness ?? bot.harness ?? fleet.defaults.harness ?? 'pi',
     model: bot.model ?? fleet.defaults.model,
     specbases: binding?.specbases ?? fleet.defaults.specbases,
     workdir: safe(`${bot.name}-${binding?.workdir ?? e.parentChannelId}`),

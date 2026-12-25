@@ -1,8 +1,9 @@
-# Sandbox image: Pi and its tools run here, seeing only /workspace and /session.
+# Sandbox image: agent tools run here and see only their mounted work and session folders.
 FROM node:24-bookworm-slim
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep \
+  && apt-get install -y --no-install-recommends bash ca-certificates curl git ripgrep \
   && rm -rf /var/lib/apt/lists/*
 RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.11.0
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- -d /usr/local/bin
 WORKDIR /workspace
 ENTRYPOINT ["pi"]
