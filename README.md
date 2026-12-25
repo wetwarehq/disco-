@@ -1,2 +1,70 @@
 # disco-
 The official Wetware Discord fleet.
+
+One daemon holds a Discord Gateway connection per bot, queues every message it should answer, attaches only the relevant specbase and Linear context, and runs the selected agent harness on it.
+
+```
+Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi or Antigravity -> chunked reply
+```
+
+## How it routes
+
+- **Rules first.** `fleet.json` binds a channel to a bot, its specbases and a working folder. A thread gets its own agent session. Outside `always` channels a bot answers only when mentioned or in DMs.
+- **Queue.** One job at a time per bot + channel + thread, with a fleet-wide `concurrency` cap. A run interrupted by a restart is reported and dropped, not re-run. An interrupted reply resumes at the next chunk.
+- **Context.** For each bound specbase the daemon reads `ooc/<repo>.og`, `docs/read-repository.md` (or `SPEC.md`). The router and index rows form a stable prompt prefix; only the nodes that match the message are added. Open Linear issues are added only when the message names one or shares title words. If keywords match nothing and `CLASSIFIER_MODEL` is set, that model picks the nodes.
+- **Prompt safety.** Discord text is only ever the user turn. The selected harness receives the model API key, not Discord, GitHub, or Linear credentials.
+
+## Agent harness
+
+- Set `harness` to `pi` or `agy` in `defaults`, a bot, or a channel binding; precedence is channel, then bot, then defaults, then `pi`.
+- `agy` runs Google's Antigravity CLI against OpenRouter's Gemini-compatible API. `AGY_BIN` defaults to `agy`; `AGY_BASE_URL` defaults to `https://openrouter.ai/api`. Telemetry is disabled in each agy session's settings.
+- With `PI_SANDBOX_IMAGE` set, either harness runs in the Docker sandbox image.
+
+## HTTP API
+
+Set `HTTP_TOKEN` to enable the daemon's token-protected `POST /ask` endpoint (`HTTP_PORT` defaults to `8787`; `HTTP_HOST` defaults to `127.0.0.1`). `GET /health` is unauthenticated. The request body takes `text` and optional `bot` and `session` fields; `bot` defaults to the first fleet bot and `session` defaults to `default`. Overlapping requests for the same bot and session receive `409 busy`; different sessions can run concurrently.
+
+```bash
+curl -s https://disco.getwetware.xyz/ask -H "Authorization: Bearer $HTTP_TOKEN" -H 'content-type: application/json' -d '{"text":"what is WET-198?"}'
+```
+
+`deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
+
+## Voice
+
+Join a voice channel, then send `@bot join` in any channel the bot can read. The bot joins your channel, transcribes each utterance (it ends after 0.9 s of silence), runs it through the same queue and context as a text message, reads the reply aloud, and posts it in the voice channel's chat. `@bot leave` disconnects it; it also leaves when the last person does.
+
+- Alone with one person it answers everything. With more people in the call it answers only speech that contains its name.
+- Each voice channel has its own Pi session. Bind the voice channel ID in `fleet.json` to give it specbases.
+- Speech runs through OpenRouter: `STT_MODEL` (default `cohere/transcribe-2-nano`), `TTS_MODEL` (default `elevenlabs/eleven-v3`), `TTS_VOICE` (default `Jessica`; any ElevenLabs preset voice name or ID).
+- Optional self-hosted Sesame CSM TTS: set `TTS_URL`, `TTS_KEY` and `TTS_URL_VOICE` (default `conversational_a`); deploy with `modal deploy modal/tts.py`. OpenRouter TTS is used if the Modal endpoint fails.
+- The bot needs the Connect and Speak permissions. It does not interrupt itself when someone talks over it.
+
+## Run locally
+
+Needs Node >= 22.19 and pnpm.
+
+```bash
+pnpm install
+cp .env.example .env && cp fleet.example.json fleet.json   # then fill both in
+pnpm add -g @earendil-works/pi-coding-agent@1.11.0         # or set PI_SANDBOX_IMAGE and build deploy/Dockerfile.pi
+node --env-file=.env --import tsx src/index.ts
+```
+
+Each bot needs the **Message Content** privileged intent enabled in the Discord Developer Portal.
+
+```bash
+pnpm typecheck && pnpm test
+```
+
+## Deploy (Hetzner Cloud)
+
+1. Create an Ubuntu 24.04 server (2 vCPU, 4 GB) with `deploy/cloud-init.yaml` as user data.
+2. On the server, clone this repo, then create `/etc/disco/env` (from `.env.example`) and `/etc/disco/fleet.json`.
+3. Run `sudo deploy/install.sh`. Re-run it after `git pull` to update.
+
+Logs: `journalctl -u disco -f`. State (queue, sessions, working folders) lives in `/var/lib/disco`.
+
+## Not built yet
+
+Slash commands over an HTTP Interactions Worker, Discord Activities (Apps, Worlds, Videos), WebRTC, Composio tools, and bot-to-bot handoff triggers (the envelope and hop limit exist; nothing emits a handoff yet).

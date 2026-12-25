@@ -1,0 +1,111 @@
+import { readFileSync } from 'node:fs';
+import { HARNESSES, type HarnessName } from '../agent/harness.js';
+
+export interface ChannelBinding {
+  /** Discord channel id (threads inherit their parent's binding). */
+  channelId: string;
+  harness?: HarnessName;
+  /** Specbases (`owner/repo`) the bot may read for this channel. */
+  specbases?: string[];
+  /** Working folder name under DATA_DIR/work; defaults to the channel id. */
+  workdir?: string;
+  /** Reply to every message, not only mentions. */
+  always?: boolean;
+}
+
+export interface BotConfig {
+  name: string;
+  /** Name of the env var holding this bot's Discord token. */
+  tokenEnv: string;
+  role: string;
+  model?: string;
+  harness?: HarnessName;
+  channels: ChannelBinding[];
+}
+
+export interface FleetConfig {
+  bots: BotConfig[];
+  defaults: { model: string; specbases: string[]; linearTeam: string | null; harness?: HarnessName };
+  /** Max agent runs across the whole fleet. */
+  concurrency: number;
+}
+
+export interface Runtime {
+  dataDir: string;
+  githubToken?: string;
+  linearApiKey?: string;
+  openrouterApiKey?: string;
+  httpToken?: string;
+  httpPort: number;
+  httpHost: string;
+  classifierModel?: string;
+  /** Docker image that runs the selected harness; when unset it runs on the host. */
+  sandboxImage?: string;
+  piBin: string;
+  agyBin: string;
+  agyBaseUrl: string;
+  sttModel: string;
+  ttsModel: string;
+  ttsVoice: string;
+  ttsUrl?: string;
+  ttsKey?: string;
+  ttsUrlVoice: string;
+}
+
+export function parseFleet(raw: unknown): FleetConfig {
+  const r = raw as Partial<FleetConfig> & { defaults?: Partial<FleetConfig['defaults']> };
+  if (!Array.isArray(r.bots) || r.bots.length === 0) throw new Error('fleet: "bots" must be a non-empty array');
+  const validateHarness = (value: unknown) => {
+    if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
+      throw new Error(`fleet: invalid harness "${String(value)}"`);
+    }
+  };
+  validateHarness(r.defaults?.harness);
+  const names = new Set<string>();
+  for (const b of r.bots) {
+    if (!b.name || !b.tokenEnv) throw new Error('fleet: every bot needs "name" and "tokenEnv"');
+    if (names.has(b.name)) throw new Error(`fleet: duplicate bot "${b.name}"`);
+    names.add(b.name);
+    validateHarness(b.harness);
+    b.channels ??= [];
+    b.role ??= '';
+    for (const channel of b.channels) validateHarness(channel.harness);
+  }
+  return {
+    bots: r.bots,
+    defaults: {
+      model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
+      specbases: r.defaults?.specbases ?? [],
+      linearTeam: r.defaults?.linearTeam ?? null,
+      harness: r.defaults?.harness,
+    },
+    concurrency: r.concurrency ?? 2,
+  };
+}
+
+export function loadFleet(path: string): FleetConfig {
+  return parseFleet(JSON.parse(readFileSync(path, 'utf8')));
+}
+
+export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
+  return {
+    dataDir: env.DATA_DIR ?? './data',
+    githubToken: env.GITHUB_TOKEN,
+    linearApiKey: env.LINEAR_API_KEY,
+    openrouterApiKey: env.OPENROUTER_API_KEY,
+    httpToken: env.HTTP_TOKEN,
+    httpPort: env.HTTP_PORT ? Number(env.HTTP_PORT) : 8787,
+    httpHost: env.HTTP_HOST || '127.0.0.1',
+    classifierModel: env.CLASSIFIER_MODEL,
+    sandboxImage: env.PI_SANDBOX_IMAGE,
+    piBin: env.PI_BIN ?? 'pi',
+    agyBin: env.AGY_BIN ?? 'agy',
+    agyBaseUrl: env.AGY_BASE_URL ?? 'https://openrouter.ai/api',
+    sttModel: env.STT_MODEL ?? 'cohere/transcribe-2-nano',
+    ttsModel: env.TTS_MODEL ?? 'elevenlabs/eleven-v3',
+    ttsVoice: env.TTS_VOICE ?? 'Jessica',
+    ttsUrl: env.TTS_URL?.replace(/\/+$/, ''),
+    ttsKey: env.TTS_KEY,
+    ttsUrlVoice: env.TTS_URL_VOICE ?? 'conversational_a',
+  };
+}

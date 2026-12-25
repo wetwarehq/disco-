@@ -1,0 +1,19 @@
+{
+  "concurrency": 2,
+  "defaults": {
+    "model": "openrouter/prime-intellect/intellect-4",
+    "harness": "pi",
+    "specbases": ["wetwareorg/helix"],
+    "linearTeam": "WET"
+  },
+  "bots": [
+    {
+      "name": "disco",
+      "tokenEnv": "DISCORD_TOKEN_DISCO",
+      "role": "You build and explain Wetware software from its specbases.",
+      "channels": [
+        { "channelId": "000000000000000000", "specbases": ["wetwareorg/helix", "wetwareorg/web"], "always": true }
+      ]
+    }
+  ]
+}
