@@ -36,6 +36,10 @@ function countOf(value: number): number {
   return Number.isFinite(value) ? Math.min(8, Math.max(1, Math.trunc(value))) : 8;
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 async function complete(
   opts: RollOpts,
   messages: { role: 'system' | 'user'; content: string | MessagePart[] }[],
@@ -71,7 +75,7 @@ async function describe(input: RollInput, opts: RollOpts): Promise<string> {
         },
         { role: 'user', content },
       ],
-      { temperature: 0.2, max_tokens: 200 },
+      { temperature: 0.2, max_tokens: 300, reasoning: { enabled: false } },
     );
     result = result.trim();
     const quoted = /^(['"])([\s\S]*)\1$/.exec(result);
@@ -82,8 +86,8 @@ async function describe(input: RollInput, opts: RollOpts): Promise<string> {
       result = (space > 0 ? bounded.slice(0, space) : bounded).trim();
     }
     return result;
-  } catch {
-    throw new Error('describe failed');
+  } catch (error) {
+    throw new Error(`describe failed: ${errorMessage(error)}`, { cause: error });
   }
 }
 
@@ -98,7 +102,12 @@ async function stylesFor(description: string, count: number, opts: RollOpts): Pr
         },
         { role: 'user', content: `Find styles for this visual subject: ${description}` },
       ],
-      { plugins: [{ id: 'web', max_results: 5 }], temperature: 0.7, max_tokens: 512 },
+      {
+        plugins: [{ id: 'web', max_results: 5 }],
+        temperature: 0.7,
+        max_tokens: 2000,
+        reasoning: { effort: 'low', exclude: true },
+      },
     );
     const array = /\[[\s\S]*?\]/.exec(content);
     if (!array) throw new Error('missing styles array');

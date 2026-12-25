@@ -29,7 +29,8 @@ describe('rollImages', () => {
     const body = JSON.parse(String(calls[0]!.init?.body));
     expect(body.model).toBe('~google/gemini-helium-latest');
     expect(body.temperature).toBe(0.2);
-    expect(body.max_tokens).toBe(200);
+    expect(body.max_tokens).toBe(300);
+    expect(body.reasoning).toEqual({ enabled: false });
     expect(body.messages[1].content).toEqual([
       { type: 'text', text: 'a girl with a koi umbrella in rain' },
       { type: 'image_url', image_url: { url: 'https://example.test/koi.png' } },
@@ -55,6 +56,8 @@ describe('rollImages', () => {
     const body = JSON.parse(String(calls[1]!.init?.body));
     expect(body.plugins).toEqual([{ id: 'web', max_results: 5 }]);
     expect(body.temperature).toBe(0.7);
+    expect(body.max_tokens).toBe(2000);
+    expect(body.reasoning).toEqual({ effort: 'low', exclude: true });
     expect(prompts).toEqual([
       'a koi umbrella, Style A --niji --ar 2:3',
       'a koi umbrella, Style B --niji --ar 2:3',
@@ -76,6 +79,15 @@ describe('rollImages', () => {
     expect(prompts).toEqual(
       FALLBACK_STYLES.slice(0, 2).map((style) => `subject, ${style} --niji --ar 2:3`),
     );
+  });
+
+  it('preserves describe failure details and cause', async () => {
+    const { fetchFn } = stubFetch([response('', 401)]);
+    const failure = rollImages({ text: 'subject', count: 1 }, opts(fetchFn));
+    await expect(failure).rejects.toThrow('describe failed: OpenRouter 401');
+    await expect(failure).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: 'OpenRouter 401' }),
+    });
   });
 
   it('throws if neither text nor image is provided', async () => {
