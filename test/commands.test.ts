@@ -44,20 +44,20 @@ describe('registerCommands', () => {
 });
 
 describe('rollCommand', () => {
-  it('returns text after the mentioned alias', () => {
-    expect(rollCommand('@disco roll-images a koi umbrella')).toBe('a koi umbrella');
+  it('parses a Discord user mention before the alias', () => {
+    expect(rollCommand('<@123> roll-images cat')).toBe('cat');
   });
 
   it('accepts an alias without text', () => {
-    expect(rollCommand('@disco roll-images')).toBe('');
+    expect(rollCommand('<@123> roll-images')).toBe('');
   });
 
   it('matches case-insensitively', () => {
-    expect(rollCommand('@disco ROLL-IMAGES night sky')).toBe('night sky');
+    expect(rollCommand('<@123> ROLL-IMAGES night sky')).toBe('night sky');
   });
 
   it('returns null for other commands', () => {
-    expect(rollCommand('@disco join')).toBeNull();
+    expect(rollCommand('<@123> join')).toBeNull();
   });
 });
 

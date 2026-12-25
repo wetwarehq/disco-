@@ -36,8 +36,8 @@ export async function registerCommands(commands: {
   }
 }
 
-export function rollCommand(cleanContent: string): string | null {
-  const content = cleanContent.replace(/@\S+/g, '').trim();
+export function rollCommand(rawContent: string): string | null {
+  const content = rawContent.replace(/<@[!&]?\d+>/g, '').trim();
   const match = /^roll-images\b\s*([\s\S]*)$/i.exec(content);
   return match?.[1] ?? null;
 }

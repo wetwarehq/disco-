@@ -72,8 +72,8 @@ export function toEnvelope(bot: string, m: Message): Envelope {
 }
 
 /** `@bot join` / `@bot leave` (optionally followed by "voice"), once mentions are stripped. */
-export function voiceCommand(cleanContent: string): 'join' | 'leave' | null {
-  const m = /^(join|leave)(\s+voice)?[.!]?$/i.exec(cleanContent.replace(/@\S+/g, '').trim());
+export function voiceCommand(rawContent: string): 'join' | 'leave' | null {
+  const m = /^(join|leave)(\s+voice)?[.!]?$/i.exec(rawContent.replace(/<@[!&]?\d+>/g, '').trim());
   return m ? (m[1]!.toLowerCase() as 'join' | 'leave') : null;
 }
 
@@ -116,13 +116,13 @@ export class BotClient {
       if (m.author.bot || m.system) return;
       const me = this.client.user;
       const mentioned = me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false;
-      const cmd = mentioned ? voiceCommand(m.cleanContent) : null;
+      const cmd = mentioned ? voiceCommand(m.content) : null;
       if (cmd) {
         if (!m.channel.isSendable()) return;
         const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
         return void this.voiceCommand(cmd, m.guildId, m.member, say).catch(this.onError);
       }
-      const rollText = mentioned ? rollCommand(m.cleanContent) : null;
+      const rollText = mentioned ? rollCommand(m.content) : null;
       if (rollText !== null) {
         if (!m.channel.isSendable()) return;
         const image = [...m.attachments.values()].find(

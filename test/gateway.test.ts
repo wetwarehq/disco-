@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
-import { BotClient, launchRow, personaForUsername, prefixPersonaChunk } from '../src/discord/gateway.js';
+import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
@@ -25,6 +25,13 @@ describe('launchRow', () => {
       style: 5,
       url: app.url,
     });
+  });
+});
+
+describe('voiceCommand', () => {
+  it('strips Discord mention tokens from raw message content', () => {
+    expect(voiceCommand('<@!123> join voice')).toBe('join');
+    expect(voiceCommand('<@123> hello')).toBeNull();
   });
 });
 
