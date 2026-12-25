@@ -1,10 +1,12 @@
 import {
   ActionRowBuilder,
+  ApplicationFlagsBitField,
   ButtonBuilder,
   ButtonStyle,
   Client,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   Partials,
   type ButtonInteraction,
   type Message,
@@ -14,6 +16,29 @@ import type { BotConfig } from '../fleet/config.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import { chunk } from './chunk.js';
+
+const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function errorCode(error: unknown): string | number | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
+  const code = error.code;
+  return typeof code === 'string' || typeof code === 'number' ? code : undefined;
+}
+
+export function launchRow(app: { id: string; url: string }, activities: boolean): ActionRowBuilder<ButtonBuilder> {
+  const buttons: ButtonBuilder[] = [];
+  if (activities) {
+    buttons.push(
+      new ButtonBuilder().setCustomId(`launch:${app.id}`).setLabel('Launch in Discord').setStyle(ButtonStyle.Primary),
+    );
+  }
+  buttons.push(new ButtonBuilder().setLabel('Open in browser').setStyle(ButtonStyle.Link).setURL(app.url));
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
+}
 
 export function toEnvelope(bot: string, m: Message): Envelope {
   const thread = m.channel.isThread() ? m.channel : null;
@@ -87,11 +112,28 @@ export class BotClient {
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
     try {
       await interaction.launchActivity();
-    } catch {
-      await interaction.reply({
-        content: `Unable to launch the Activity. Open it in your browser: ${this.appsUrl.replace(/\/+$/, '')}/a/${id}/`,
-        ephemeral: true,
+    } catch (error) {
+      const code = errorCode(error);
+      log('activity launch failed', {
+        bot: this.bot.name,
+        appId: id,
+        error: errorMessage(error),
+        ...(code === undefined ? {} : { code }),
       });
+      try {
+        const fallback = {
+          content: `Unable to launch the Activity. Open it in your browser: ${this.appsUrl.replace(/\/+$/, '')}/a/${id}/`,
+          flags: MessageFlags.Ephemeral,
+        } as const;
+        if (interaction.deferred || interaction.replied) await interaction.followUp(fallback);
+        else await interaction.reply(fallback);
+      } catch (fallbackError) {
+        log('activity launch fallback failed', {
+          bot: this.bot.name,
+          appId: id,
+          error: errorMessage(fallbackError),
+        });
+      }
     }
   }
 
@@ -162,10 +204,17 @@ export class BotClient {
   async sendLaunch(channelId: string, app: { id: string; url: string }): Promise<void> {
     const ch = await this.client.channels.fetch(channelId);
     if (!ch?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(`launch:${app.id}`).setLabel('Launch in Discord').setStyle(ButtonStyle.Primary),
-      new ButtonBuilder().setLabel('Open in browser').setStyle(ButtonStyle.Link).setURL(app.url),
-    );
+    let activities = false;
+    let reason = 'application is unavailable';
+    try {
+      const application = await this.client.application?.fetch();
+      if (application?.flags.has(ApplicationFlagsBitField.Flags.Embedded)) activities = true;
+      else if (application) reason = 'Embedded flag is not enabled';
+    } catch (error) {
+      reason = errorMessage(error);
+    }
+    if (!activities) log('activity launch hidden', { bot: this.bot.name, appId: app.id, reason });
+    const row = launchRow(app, activities);
     await ch.send({ content: 'Open the published app:', components: [row], allowedMentions: { parse: [] } });
   }
 

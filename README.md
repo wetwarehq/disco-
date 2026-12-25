@@ -46,6 +46,8 @@ curl -s https://disco.getwetware.xyz/ask -H "Authorization: Bearer $HTTP_TOKEN" 
 
 When `APPS_PUBLISH_TOKEN` is set, the daemon publishes a changed `./public-app/` directory after an agent run if it contains a root `index.html`. The app is uploaded as static files; the agent contract requires local dependencies and forbids CDN or other external URLs. `APPS_URL` defaults to `https://apps.getwetware.xyz`. Use the same token value for the daemon's `APPS_PUBLISH_TOKEN` and the Worker secret `PUBLISH_TOKEN`; publishing is disabled when the daemon token is unset.
 
+The “Launch in Discord” button appears only after Activities is enabled for the application.
+
 The Worker lives in `apps/worker/` and uses the R2 bucket `disco-apps`. Create that bucket in Cloudflare, then set the Worker secret and deploy from the repository root:
 
 ```bash
