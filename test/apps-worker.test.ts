@@ -1,0 +1,195 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handle, type Env, type R2Like, type R2Value } from '../apps/worker/src/handler.js';
+
+class MemoryBucket implements R2Like {
+  private objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
+
+  async get(key: string) {
+    const object = this.objects.get(key);
+    return object
+      ? {
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(object.bytes);
+              controller.close();
+            },
+          }),
+        }
+      : null;
+  }
+
+  async put(key: string, value: R2Value, options?: { httpMetadata?: { contentType?: string } }) {
+    let bytes: Uint8Array;
+    if (typeof value === 'string') {
+      bytes = new TextEncoder().encode(value);
+    } else if (value === null) {
+      bytes = new Uint8Array();
+    } else if (value instanceof ReadableStream) {
+      bytes = new Uint8Array(await new Response(value).arrayBuffer());
+    } else if (value instanceof ArrayBuffer) {
+      bytes = new Uint8Array(value);
+    } else {
+      bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    }
+    this.objects.set(key, { bytes, contentType: options?.httpMetadata?.contentType });
+  }
+
+  async text(key: string): Promise<string | null> {
+    const object = this.objects.get(key);
+    return object ? new TextDecoder().decode(object.bytes) : null;
+  }
+
+  contentType(key: string): string | undefined {
+    return this.objects.get(key)?.contentType;
+  }
+}
+
+const clientId = '1585972355900121212';
+const token = 'worker-publish-token';
+const shellHtml = '<html><script>window.DISCORD_CLIENT_ID = __DISCORD_CLIENT_ID__;</script></html>';
+
+function makeEnv(): Env {
+  return {
+    BUCKET: new MemoryBucket(),
+    PUBLISH_TOKEN: token,
+    DISCORD_CLIENT_ID: clientId,
+    ASSETS: {
+      fetch: async () => new Response(shellHtml, { headers: { 'content-type': 'text/html' } }),
+    },
+  };
+}
+
+function req(path: string, init?: RequestInit): Request {
+  return new Request(`https://apps.getwetware.xyz${path}`, init);
+}
+
+function authHeaders(contentType?: string): HeadersInit {
+  return {
+    authorization: `Bearer ${token}`,
+    ...(contentType ? { 'content-type': contentType } : {}),
+  };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('disco-apps worker', () => {
+  it('serves the default Activity shell with its client id', async () => {
+    const env = makeEnv();
+    const response = await handle(req('/'), env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/html');
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+    expect(await response.text()).toContain(`window.DISCORD_CLIENT_ID = "${clientId}"`);
+  });
+
+  it('serves R2 app assets with extension content types and cache headers', async () => {
+    const env = makeEnv();
+    const contentTypes: Record<string, string> = {
+      html: 'text/html; charset=utf-8',
+      js: 'text/javascript; charset=utf-8',
+      mjs: 'text/javascript; charset=utf-8',
+      css: 'text/css; charset=utf-8',
+      json: 'application/json; charset=utf-8',
+      svg: 'image/svg+xml',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      wasm: 'application/wasm',
+      glb: 'model/gltf-binary',
+      gltf: 'model/gltf+json',
+      mp3: 'audio/mpeg',
+      mp4: 'video/mp4',
+      woff2: 'font/woff2',
+      txt: 'text/plain; charset=utf-8',
+      bin: 'application/octet-stream',
+    };
+    for (const extension of Object.keys(contentTypes)) {
+      await env.BUCKET.put(`apps/demo/file.${extension}`, 'data');
+      const response = await handle(req(`/a/demo/file.${extension}`), env);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe(contentTypes[extension]);
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('cache-control')).toBe(
+        extension === 'html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+      );
+    }
+    await env.BUCKET.put('apps/demo/index.html', '<main>home</main>');
+    const home = await handle(req('/a/demo/'), env);
+    expect(await home.text()).toBe('<main>home</main>');
+    expect(home.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it('returns 404 for a missing app file or an unknown route', async () => {
+    const env = makeEnv();
+    expect((await handle(req('/a/demo/missing.js'), env)).status).toBe(404);
+    expect((await handle(req('/unknown'), env)).status).toBe(404);
+  });
+
+  it('requires bearer auth and stores uploaded app files with their content type', async () => {
+    const env = makeEnv();
+    const unauthorized = await handle(
+      req('/api/apps/demo/index.html', { method: 'PUT', body: 'nope' }),
+      env,
+    );
+    expect(unauthorized.status).toBe(401);
+
+    const response = await handle(
+      req('/api/apps/demo/index.html', {
+        method: 'PUT',
+        headers: authHeaders('text/html; charset=utf-8'),
+        body: '<h1>hello</h1>',
+      }),
+      env,
+    );
+    expect(response.status).toBe(200);
+    expect(await (env.BUCKET as MemoryBucket).text('apps/demo/index.html')).toBe('<h1>hello</h1>');
+    expect((env.BUCKET as MemoryBucket).contentType('apps/demo/index.html')).toBe('text/html; charset=utf-8');
+  });
+
+  it('rejects app uploads above 25 MB', async () => {
+    const env = makeEnv();
+    const body = new Uint8Array(25 * 1024 * 1024 + 1);
+    const response = await handle(
+      req('/api/apps/demo/large.bin', {
+        method: 'PUT',
+        headers: authHeaders('application/octet-stream'),
+        body,
+      }),
+      env,
+    );
+    expect(response.status).toBe(413);
+    expect(await (env.BUCKET as MemoryBucket).text('apps/demo/large.bin')).toBeNull();
+  });
+
+  it('rejects bad app ids and unsafe upload paths', async () => {
+    const env = makeEnv();
+    for (const path of [
+      '/api/apps/Bad/index.html',
+      '/api/apps/demo/%2E%2E%2Fsecret',
+      '/api/apps/demo//index.html',
+    ]) {
+      const response = await handle(
+        req(path, { method: 'PUT', headers: authHeaders('text/plain'), body: 'bad' }),
+        env,
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it('round-trips a channel mapping and keeps GET unauthenticated', async () => {
+    const env = makeEnv();
+    const saved = await handle(
+      req('/api/channels/1234567890', {
+        method: 'PUT',
+        headers: authHeaders('application/json'),
+        body: JSON.stringify({ app: 'demo-app' }),
+      }),
+      env,
+    );
+    expect(saved.status).toBe(200);
+    const loaded = await handle(req('/api/channels/1234567890'), env);
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toEqual({ app: 'demo-app' });
+  });
+});

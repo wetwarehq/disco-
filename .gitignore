@@ -3,3 +3,5 @@ dist
 data
 .env
 fleet.json
+apps/worker/assets/shell.js
+apps/worker/.dev.vars

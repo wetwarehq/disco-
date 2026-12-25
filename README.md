@@ -30,6 +30,20 @@ curl -s https://disco.getwetware.xyz/ask -H "Authorization: Bearer $HTTP_TOKEN" 
 
 `deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
 
+## Discord Activities
+
+When `APPS_PUBLISH_TOKEN` is set, the daemon publishes a changed `./public-app/` directory after an agent run if it contains a root `index.html`. The app is uploaded as static files; the agent contract requires local dependencies and forbids CDN or other external URLs. `APPS_URL` defaults to `https://apps.getwetware.xyz`. Use the same token value for the daemon's `APPS_PUBLISH_TOKEN` and the Worker secret `PUBLISH_TOKEN`; publishing is disabled when the daemon token is unset.
+
+The Worker lives in `apps/worker/` and uses the R2 bucket `disco-apps`. Create that bucket in Cloudflare, then set the Worker secret and deploy from the repository root:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --dir apps/worker exec wrangler secret put PUBLISH_TOKEN
+pnpm --dir apps/worker run deploy
+```
+
+The deploy script bundles the local Activity shell before running Wrangler. Its custom domain is `apps.getwetware.xyz`. In the Discord Developer Portal, enable Activities and add the URL Mapping `/` → `apps.getwetware.xyz`. The Activity shell uses the public client ID and does not require a Discord client secret.
+
 ## One-time secret setup
 
 When `HTTP_TOKEN` is configured, `GET /setup` serves a TLS-protected form for `VERCEL_TOKEN` and `DISCORD_CLIENT_SECRET_DISCO`. From `/opt/disco` on the server, issue a 30-minute setup code as the `disco` service user:
@@ -77,4 +91,4 @@ Logs: `journalctl -u disco -f`. State (queue, sessions, working folders) lives i
 
 ## Not built yet
 
-Slash commands over an HTTP Interactions Worker, Discord Activities (Apps, Worlds, Videos), WebRTC, Composio tools, and bot-to-bot handoff triggers (the envelope and hop limit exist; nothing emits a handoff yet).
+Slash commands over an HTTP Interactions Worker, Discord Worlds or Videos, WebRTC, Composio tools, and bot-to-bot handoff triggers (the envelope and hop limit exist; nothing emits a handoff yet).

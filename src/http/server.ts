@@ -10,8 +10,13 @@ const MAX_BODY = 64 * 1024;
 export interface HttpDeps {
   token: string;
   fleet: FleetConfig;
-  answer: (e: Envelope, r: Route) => Promise<string>;
+  answer: (e: Envelope, r: Route) => Promise<AnswerResult>;
   setup?: SetupDeps;
+}
+
+export interface AnswerResult {
+  text: string;
+  app?: { id: string; url: string };
 }
 
 export class HttpError extends Error {
@@ -137,15 +142,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: HttpDeps,
   }
   busy.add(key);
   try {
-    let reply: string;
+    let answer: AnswerResult;
     try {
-      reply = await deps.answer(envelope, routed);
+      answer = await deps.answer(envelope, routed);
     } catch (error) {
       console.error('http /ask failed:', error instanceof Error ? error.message : String(error));
       sendJson(res, 500, { error: 'run failed' });
       return;
     }
-    sendJson(res, 200, { reply });
+    sendJson(res, 200, { reply: answer.text, ...(answer.app ? { app: answer.app } : {}) });
   } finally {
     busy.delete(key);
   }
