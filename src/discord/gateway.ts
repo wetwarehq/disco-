@@ -8,6 +8,7 @@ import {
   GatewayIntentBits,
   GuildMember,
   MessageFlags,
+  PermissionFlagsBits,
   Partials,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
@@ -313,13 +314,24 @@ export class BotClient {
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
     if (interaction.commandName === 'ask') {
+      const thread = interaction.channel?.isThread() ? interaction.channel : null;
+      const sendPermission = thread
+        ? PermissionFlagsBits.SendMessagesInThreads
+        : PermissionFlagsBits.SendMessages;
+      if (!interaction.appPermissions.has(sendPermission)) {
+        await interaction.reply({
+          content: "I can't post in this channel.",
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
       const prompt = interaction.options.getString('prompt', true);
       const attachment = interaction.options.getAttachment('image');
       await interaction.reply({
         content: `> ${prompt}`.slice(0, 1900),
         allowedMentions: { parse: [] },
       });
-      const thread = interaction.channel?.isThread() ? interaction.channel : null;
       this.onMessage(
         slashEnvelope(this.bot.name, {
           id: interaction.id,

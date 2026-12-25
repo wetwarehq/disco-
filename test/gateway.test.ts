@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MessageFlags, type ButtonInteraction, type Webhook } from 'discord.js';
+import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
 import { BotClient, launchRow, personaForUsername, prefixPersonaChunk } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 
@@ -71,6 +71,48 @@ describe('launchApp', () => {
     const reply = vi.fn().mockRejectedValue(new Error('Unknown interaction'));
 
     await expect(launchApp(makeInteraction(reply), app.id)).resolves.toBeUndefined();
+  });
+});
+
+describe('/ask permissions', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { isThread: false, permission: PermissionFlagsBits.SendMessages },
+    { isThread: true, permission: PermissionFlagsBits.SendMessagesInThreads },
+  ])('replies ephemerally without enqueueing when send permission is missing', async ({ isThread, permission }) => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const has = vi.fn().mockReturnValue(false);
+    const interaction = {
+      commandName: 'ask',
+      appPermissions: { has },
+      channel: { isThread: () => isThread },
+      options: { getString: () => 'Do a thing', getAttachment: () => null },
+      reply,
+    } as unknown as ChatInputCommandInteraction;
+    const handleChatInput = (
+      client as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput.bind(client);
+
+    await handleChatInput(interaction);
+
+    expect(has).toHaveBeenCalledWith(permission);
+    expect(reply).toHaveBeenCalledWith({
+      content: "I can't post in this channel.",
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(onMessage).not.toHaveBeenCalled();
   });
 });
 
