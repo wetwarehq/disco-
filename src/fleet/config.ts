@@ -78,6 +78,6 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     piBin: env.PI_BIN ?? 'pi',
     sttModel: env.STT_MODEL ?? 'cohere/transcribe-2-nano',
     ttsModel: env.TTS_MODEL ?? 'elevenlabs/eleven-v3',
-    ttsVoice: env.TTS_VOICE ?? 'Alice',
+    ttsVoice: env.TTS_VOICE ?? 'Jessica',
   };
 }
