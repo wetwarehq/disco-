@@ -20,6 +20,16 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
 - `agy` runs Google's Antigravity CLI against OpenRouter's Gemini-compatible API. `AGY_BIN` defaults to `agy`; `AGY_BASE_URL` defaults to `https://openrouter.ai/api`. Telemetry is disabled in each agy session's settings.
 - With `PI_SANDBOX_IMAGE` set, either harness runs in the Docker sandbox image.
 
+## HTTP API
+
+Set `HTTP_TOKEN` to enable the daemon's token-protected `POST /ask` endpoint (`HTTP_PORT` defaults to `8787`; `HTTP_HOST` defaults to `127.0.0.1`). `GET /health` is unauthenticated. The request body takes `text` and optional `bot` and `session` fields; `bot` defaults to the first fleet bot and `session` defaults to `default`. Overlapping requests for the same bot and session receive `409 busy`; different sessions can run concurrently.
+
+```bash
+curl -s https://disco.getwetware.xyz/ask -H "Authorization: Bearer $HTTP_TOKEN" -H 'content-type: application/json' -d '{"text":"what is WET-198?"}'
+```
+
+`deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
+
 ## Voice
 
 Join a voice channel, then send `@bot join` in any channel the bot can read. The bot joins your channel, transcribes each utterance (it ends after 0.9 s of silence), runs it through the same queue and context as a text message, reads the reply aloud, and posts it in the voice channel's chat. `@bot leave` disconnects it; it also leaves when the last person does.

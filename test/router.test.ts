@@ -56,7 +56,8 @@ describe('piCommand', () => {
   it('passes only the model key to the child and the user text after --', () => {
     process.env.DISCORD_TOKEN_X = 'secret';
     const c = piCommand({
-      dataDir, piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api', openrouterApiKey: 'k',
+      dataDir, piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
+      httpPort: 8787, httpHost: '127.0.0.1', openrouterApiKey: 'k',
       ttsUrlVoice: 'conversational_a', ...speech,
     }, run);
     expect(Object.keys(c.env).sort()).toEqual(['HOME', 'OPENROUTER_API_KEY', 'PATH']);
@@ -64,7 +65,8 @@ describe('piCommand', () => {
   });
   it('wraps Pi in docker when a sandbox image is set', () => {
     const c = piCommand({
-      dataDir, piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api', sandboxImage: 'disco-pi',
+      dataDir, piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
+      httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi',
       ttsUrlVoice: 'conversational_a', ...speech,
     }, run);
     expect(c.cmd).toBe('docker');

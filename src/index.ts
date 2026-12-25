@@ -1,11 +1,14 @@
 import { mkdirSync } from 'node:fs';
+import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { runHarness } from './agent/harness.js';
 import { BotClient } from './discord/gateway.js';
+import type { Envelope } from './envelope.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
+import { createHttpServer } from './http/server.js';
 import { Queue, type Job } from './queue/queue.js';
-import { route } from './router/rules.js';
+import { route, type Route } from './router/rules.js';
 
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
@@ -13,6 +16,7 @@ mkdirSync(rt.dataDir, { recursive: true });
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const gate = new ContextGate(rt, fleet);
 const stop = new AbortController();
+let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 
 const speech = rt.openrouterApiKey
@@ -42,6 +46,11 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
   queue.done(job.rowid);
 }
 
+async function answer(e: Envelope, r: Route): Promise<string> {
+  const prompt = await gate.prompt(e, r);
+  return runHarness(rt, r.harness, { workdir: r.workdir, session: r.session, model: r.model, prompt, signal: stop.signal });
+}
+
 async function run(job: Job): Promise<void> {
   const e = job.envelope;
   const bot = bots.get(e.bot)!;
@@ -50,8 +59,7 @@ async function run(job: Job): Promise<void> {
   const typing = setInterval(() => void bot.typing(e.threadId ?? e.channelId).catch(() => {}), 8000);
   void bot.typing(e.threadId ?? e.channelId).catch(() => {});
   try {
-    const prompt = await gate.prompt(e, r);
-    const text = await runHarness(rt, r.harness, { workdir: r.workdir, session: r.session, model: r.model, prompt, signal: stop.signal });
+    const text = await answer(e, r);
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, text);
@@ -74,6 +82,10 @@ function pump(): void {
 
 await Promise.all([...bots.values()].map((b) => b.login()));
 log('fleet online', { bots: [...bots.keys()] });
+if (rt.httpToken) {
+  httpServer = createHttpServer({ token: rt.httpToken, fleet, answer });
+  httpServer.listen(rt.httpPort, rt.httpHost, () => log('http online', { host: rt.httpHost, port: rt.httpPort }));
+}
 
 const { interrupted, resume } = queue.recover();
 for (const j of interrupted) {
@@ -87,7 +99,11 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
     log('shutting down');
     stop.abort();
-    void Promise.all([...bots.values()].map((b) => b.destroy())).finally(() => {
+    const closeHttp = new Promise<void>((resolve) => {
+      if (!httpServer) return resolve();
+      httpServer.close(() => resolve());
+    });
+    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
       queue.close();
       process.exit(0);
     });

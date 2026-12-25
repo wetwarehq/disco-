@@ -14,6 +14,8 @@ const runtime = (over: Partial<Runtime> = {}): Runtime => ({
   piBin: 'pi',
   agyBin: '/home/ubuntu/.local/bin/agy',
   agyBaseUrl: 'https://openrouter.ai/api',
+  httpPort: 8787,
+  httpHost: '127.0.0.1',
   sttModel: 'stt',
   ttsModel: 'tts',
   ttsVoice: 'Jessica',

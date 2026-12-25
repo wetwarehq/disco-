@@ -35,6 +35,9 @@ export interface Runtime {
   githubToken?: string;
   linearApiKey?: string;
   openrouterApiKey?: string;
+  httpToken?: string;
+  httpPort: number;
+  httpHost: string;
   classifierModel?: string;
   /** Docker image that runs the selected harness; when unset it runs on the host. */
   sandboxImage?: string;
@@ -90,6 +93,9 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     githubToken: env.GITHUB_TOKEN,
     linearApiKey: env.LINEAR_API_KEY,
     openrouterApiKey: env.OPENROUTER_API_KEY,
+    httpToken: env.HTTP_TOKEN,
+    httpPort: env.HTTP_PORT ? Number(env.HTTP_PORT) : 8787,
+    httpHost: env.HTTP_HOST || '127.0.0.1',
     classifierModel: env.CLASSIFIER_MODEL,
     sandboxImage: env.PI_SANDBOX_IMAGE,
     piBin: env.PI_BIN ?? 'pi',

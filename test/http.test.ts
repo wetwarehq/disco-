@@ -1,0 +1,171 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Envelope } from '../src/envelope.js';
+import { loadRuntime, parseFleet } from '../src/fleet/config.js';
+import { createHttpServer } from '../src/http/server.js';
+import type { Route } from '../src/router/rules.js';
+
+const fleet = parseFleet({
+  bots: [{ name: 'a', tokenEnv: 'TOKEN', role: 'builder', channels: [] }],
+  defaults: { specbases: [] },
+});
+const token = 'test-http-token';
+const servers: Server[] = [];
+
+async function listen(answer: (e: Envelope, r: Route) => Promise<string> = async () => 'stub reply') {
+  const server = createHttpServer({ token, fleet, answer });
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => reject(error);
+    server.once('error', onError);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', onError);
+      resolve();
+    });
+  });
+  servers.push(server);
+  const address = server.address() as AddressInfo;
+  return { server, url: `http://127.0.0.1:${address.port}` };
+}
+
+function ask(url: string, body: unknown, auth = true): Promise<Response> {
+  return fetch(`${url}/ask`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(auth ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        }),
+    ),
+  );
+  vi.restoreAllMocks();
+});
+
+describe('HTTP server', () => {
+  it('loads HTTP listener settings with loopback defaults', () => {
+    const defaults = loadRuntime({ HTTP_PORT: '', HTTP_HOST: '' });
+    expect(defaults.httpToken).toBeUndefined();
+    expect(defaults.httpPort).toBe(8787);
+    expect(defaults.httpHost).toBe('127.0.0.1');
+    const configured = loadRuntime({ HTTP_TOKEN: 'test-token', HTTP_PORT: '9000', HTTP_HOST: '0.0.0.0' });
+    expect(configured.httpToken).toBe('test-token');
+    expect(configured.httpPort).toBe(9000);
+    expect(configured.httpHost).toBe('0.0.0.0');
+  });
+
+  it('serves unauthenticated health checks', async () => {
+    const { url } = await listen();
+    const response = await fetch(`${url}/health`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
+  it('rejects missing and incorrect bearer tokens', async () => {
+    const answer = vi.fn(async () => 'should not run');
+    const { url } = await listen(answer);
+    for (const response of [await ask(url, { text: 'hello' }, false), await fetch(`${url}/ask`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer wrong', 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'hello' }),
+    })]) {
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'unauthorized' });
+    }
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it('validates text, session, bot, JSON, and request size', async () => {
+    const { url } = await listen();
+    for (const body of [
+      { text: '' },
+      { text: 'x'.repeat(8001) },
+      { text: 'hello', session: 'bad session' },
+      { text: 'hello', bot: 'unknown' },
+    ]) {
+      expect((await ask(url, body)).status).toBe(400);
+    }
+    const invalidJson = await ask(url, '{');
+    expect(invalidJson.status).toBe(400);
+    expect(await invalidJson.json()).toEqual({ error: 'invalid JSON' });
+    expect((await ask(url, 'x'.repeat(64 * 1024 + 1))).status).toBe(413);
+  });
+
+  it('routes the default session and returns the answer', async () => {
+    const answer = vi.fn(async (_e: Envelope, _r: Route) => 'stub reply');
+    const { url } = await listen(answer);
+    const response = await ask(url, { text: 'what is WET-198?' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ reply: 'stub reply' });
+    expect(answer).toHaveBeenCalledOnce();
+    const [envelope] = answer.mock.calls[0]!;
+    expect(envelope).toMatchObject({
+      channelId: 'http-default',
+      parentChannelId: 'http-default',
+      guildId: null,
+      text: 'what is WET-198?',
+    });
+  });
+
+  it('returns busy for the same bot and session while allowing another session', async () => {
+    let release!: () => void;
+    let markStarted!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    const answer = vi.fn(async (_e: Envelope, r: Route) => {
+      if (r.session.endsWith('http-default')) {
+        markStarted();
+        await pending;
+      }
+      return 'done';
+    });
+    const { url } = await listen(answer);
+    const first = ask(url, { text: 'first' });
+    await started;
+    const busy = await ask(url, { text: 'second' });
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toEqual({ error: 'busy' });
+    const other = await ask(url, { text: 'other session', session: 'other' });
+    expect(other.status).toBe(200);
+    release();
+    expect((await first).status).toBe(200);
+    expect(answer).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not expose answer errors in the response', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let attempts = 0;
+    const answer = vi.fn(async () => {
+      if (attempts++ === 0) throw new Error('private failure detail');
+      return 'recovered';
+    });
+    const { url } = await listen(answer);
+    const response = await ask(url, { text: 'hello' });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'run failed' });
+    expect(log).toHaveBeenCalledWith('http /ask failed:', 'private failure detail');
+    const retry = await ask(url, { text: 'hello' });
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ reply: 'recovered' });
+  });
+
+  it('returns 405 for other /ask methods and 404 for unknown paths', async () => {
+    const { url } = await listen();
+    const method = await fetch(`${url}/ask`, { method: 'GET' });
+    expect(method.status).toBe(405);
+    expect(await method.json()).toEqual({ error: 'method not allowed' });
+    const missing = await fetch(`${url}/missing`);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: 'not found' });
+  });
+});
