@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags, type ButtonInteraction } from 'discord.js';
-import { BotClient, launchRow } from '../src/discord/gateway.js';
+import { BotClient, launchRow, personaForUsername, prefixPersonaChunk } from '../src/discord/gateway.js';
+import type { PersonaConfig } from '../src/fleet/config.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
 
@@ -70,5 +71,22 @@ describe('launchApp', () => {
     const reply = vi.fn().mockRejectedValue(new Error('Unknown interaction'));
 
     await expect(launchApp(makeInteraction(reply), app.id)).resolves.toBeUndefined();
+  });
+});
+
+describe('persona helpers', () => {
+  const personas: PersonaConfig[] = [
+    { name: 'planner', displayName: 'Planner', role: 'Make plans.' },
+    { name: 'engineer', role: 'Build software.' },
+  ];
+
+  it('prefixes fallback chunks with the persona display name', () => {
+    expect(prefixPersonaChunk('A reply.', 'Planner')).toBe('**Planner:** A reply.');
+  });
+
+  it('maps webhook usernames to configured personas', () => {
+    expect(personaForUsername('Planner', personas)).toBe(personas[0]);
+    expect(personaForUsername('engineer', personas)).toBe(personas[1]);
+    expect(personaForUsername('Unknown', personas)).toBeUndefined();
   });
 });

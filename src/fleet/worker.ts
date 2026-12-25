@@ -35,6 +35,12 @@ export class ContextGate {
       nodes.push(...selectNodes(b, e.text, ids));
     }
     const issues = this.linear ? await this.linear.issues().then((all) => formatIssues(selectIssues(all, e.text))).catch(() => '') : '';
-    return buildPrompt(e, { role: r.bot.role, routeIndexes: bases.map(routeIndex), nodes, issues });
+    return buildPrompt(e, {
+      role: r.persona?.role ?? r.bot.role,
+      personas: r.persona ? undefined : r.bot.personas,
+      routeIndexes: bases.map(routeIndex),
+      nodes,
+      issues,
+    });
   }
 }

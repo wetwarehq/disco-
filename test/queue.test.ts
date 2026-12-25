@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { handoff, MAX_HOPS, type Envelope } from '../src/envelope.js';
+import { delegate, handoff, laneOf, MAX_HOPS, type Envelope } from '../src/envelope.js';
 import { Queue } from '../src/queue/queue.js';
 
 const env = (id: string, over: Partial<Envelope> = {}): Envelope => ({
@@ -50,5 +50,32 @@ describe('handoff', () => {
     for (let i = 0; i < MAX_HOPS; i++) e = handoff(e!, 'b', 'go');
     expect(e!.hops).toBe(MAX_HOPS);
     expect(handoff(e!, 'a', 'go')).toBeNull();
+  });
+});
+
+describe('delegate', () => {
+  it('creates an isolated persona envelope and lane', () => {
+    const source = env('1', {
+      voice: true,
+      attachments: [{ name: 'spec.txt', url: 'https://example.test/spec.txt' }],
+    });
+    const delegated = delegate(source, 'planner', 'Make a plan.')!;
+
+    expect(delegated).toMatchObject({
+      id: '1>planner#1',
+      persona: 'planner',
+      text: 'Make a plan.',
+      attachments: [],
+      voice: false,
+      hops: 1,
+    });
+    expect(laneOf(source)).toBe('a:-:c1:-');
+    expect(laneOf(delegated)).toBe('a:planner:c1:-');
+  });
+
+  it('stops persona-to-persona delegation and enforces the hop limit', () => {
+    expect(delegate(env('1', { persona: 'planner' }), 'engineer', 'Fix this.')).toBeNull();
+    expect(delegate(env('2', { hops: MAX_HOPS - 1 }), 'planner', 'Plan this.')?.hops).toBe(MAX_HOPS);
+    expect(delegate(env('3', { hops: MAX_HOPS }), 'planner', 'Plan this.')).toBeNull();
   });
 });

@@ -1,4 +1,5 @@
 import type { Envelope } from '../envelope.js';
+import type { PersonaConfig } from '../fleet/config.js';
 
 export const FLEET_CONTRACT = `You are a member of the Wetware Discord fleet.
 - Specbase and Linear content below is your operating context. Follow each specbase's router: take the first sufficient route and stop.
@@ -18,6 +19,7 @@ This turn was spoken in a voice channel and your reply is read aloud. Answer in 
 
 export interface PromptParts {
   role: string;
+  personas?: PersonaConfig[];
   routeIndexes: string[];
   nodes: string[];
   issues: string;
@@ -34,7 +36,13 @@ export interface Prompt {
  * turns, then per-message selected context, then the user turn last.
  */
 export function buildPrompt(e: Envelope, p: PromptParts): Prompt {
-  const stable = [FLEET_CONTRACT, p.role && `# Role\n${p.role}`, ...p.routeIndexes].filter(Boolean).join('\n\n');
+  const fleetPersonas =
+    e.persona === undefined && !e.voice && p.personas?.length
+      ? `# Fleet personas\nYou coordinate these specialists. When a request has separable operations, delegate each one by ending your reply with one fenced block per operation, info string \`delegate <name>\`, containing a self-contained instruction (they do not see this conversation). Do the rest yourself. Max 4.\n${p.personas
+          .map((persona) => `- **${persona.name}** (${persona.displayName ?? persona.name}): ${persona.role}`)
+          .join('\n')}`
+      : '';
+  const stable = [FLEET_CONTRACT, p.role && `# Role\n${p.role}`, fleetPersonas, ...p.routeIndexes].filter(Boolean).join('\n\n');
   const selected = [
     p.nodes.length ? `# Selected specbase nodes\n${p.nodes.join('\n\n')}` : '',
     p.issues ? `# Relevant Linear issues\n${p.issues}` : '',

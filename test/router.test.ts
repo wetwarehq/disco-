@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chunk } from '../src/discord/chunk.js';
 import type { Envelope } from '../src/envelope.js';
-import { loadFleet, parseFleet, type TaskModels } from '../src/fleet/config.js';
+import { loadFleet, parseFleet, type Runtime, type TaskModels } from '../src/fleet/config.js';
+import { ContextGate } from '../src/fleet/worker.js';
 import { route } from '../src/router/rules.js';
 
 const fleet = parseFleet({
@@ -144,6 +145,60 @@ describe('route', () => {
     expect(route(env({ text: 'write a roadmap' }), configured, true)?.fallback).toBeUndefined();
   });
 
+  it('routes persona jobs with their overrides in a separate session and shared workdir', () => {
+    const configured = parseFleet({
+      bots: [
+        {
+          name: 'a',
+          tokenEnv: 'T',
+          role: 'coordinator role',
+          harness: 'agy',
+          channels: [
+            { channelId: 'c1', always: true, harness: 'agy', specbases: ['o/channel'], workdir: 'shared' },
+            { channelId: 'c2', always: true, model: 'channel-pin' },
+          ],
+          personas: [
+            {
+              name: 'planner',
+              displayName: 'Planner',
+              role: 'planner role',
+              task: 'planning',
+              model: 'persona-pin',
+              harness: 'pi',
+              specbases: ['o/persona'],
+            },
+            { name: 'reviewer', role: 'review role' },
+          ],
+        },
+      ],
+      defaults: { specbases: ['o/default'], harness: 'agy' },
+    });
+    const plannerEnvelope = env({ text: 'what is WET-198?', persona: 'planner' });
+    const planner = route(plannerEnvelope, configured, true)!;
+    expect(planner.persona?.name).toBe('planner');
+    expect(planner.task).toBe('planning');
+    expect(planner.model).toBe('persona-pin');
+    expect(planner.fallback).toBeUndefined();
+    expect(planner.harness).toBe('pi');
+    expect(planner.specbases).toEqual(['o/persona']);
+    expect(planner.session).toBe('a-planner-c1');
+    expect(planner.workdir).toBe('a-shared');
+    expect(planner.workdir).toBe(route(env(), configured, true)?.workdir);
+    const channelPin = route(
+      env({ channelId: 'c2', parentChannelId: 'c2', persona: 'planner' }),
+      configured,
+      true,
+    )!;
+    expect(channelPin.model).toBe('channel-pin');
+    expect(channelPin.fallback).toBeUndefined();
+
+    const reviewer = route(env({ persona: 'reviewer', text: 'write a roadmap' }), configured, true)!;
+    expect(reviewer.task).toBe('planning');
+    expect(reviewer.model).toBe('openrouter/~google/gemini-neon-latest');
+    expect(reviewer.fallback).toBe('openrouter/~x-ai/grok-latest');
+    expect(route(env({ persona: 'missing', hops: 1 }), configured, true)).toBeNull();
+  });
+
   it('uses a bot simulation model without overriding other task defaults', () => {
     const configured = modelFleet({
       botModels: { simulation: 'bot-simulation' },
@@ -218,6 +273,30 @@ describe('route', () => {
     expect(legacy.defaults.models?.conversation).toBe('legacy-default-model');
     expect(legacy.bots[0]?.models).not.toHaveProperty('research');
   });
+
+  it('rejects invalid and duplicate persona names and display names', () => {
+    const loaderFor = (personas: unknown[]) => {
+      const dir = mkdtempSync(join(tmpdir(), 'disco-fleet-personas-'));
+      const path = join(dir, 'fleet.json');
+      writeFileSync(
+        path,
+        JSON.stringify({
+          bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [], personas }],
+        }),
+      );
+      return () => loadFleet(path);
+    };
+    expect(loaderFor([{ name: 'bad_name', role: 'role' }])).toThrow(/invalid persona name/);
+    expect(loaderFor([{ name: 'planner', role: 'one' }, { name: 'planner', role: 'two' }])).toThrow(
+      /duplicate persona "planner"/,
+    );
+    expect(
+      loaderFor([
+        { name: 'planner', displayName: 'Specialist', role: 'one' },
+        { name: 'engineer', displayName: 'Specialist', role: 'two' },
+      ]),
+    ).toThrow(/duplicate persona display name "Specialist"/);
+  });
 });
 
 describe('prompt', () => {
@@ -235,6 +314,46 @@ describe('prompt', () => {
       "Web apps open mostly in mobile browsers and Discord's mobile Activity view, so build them mobile-first:",
     );
     expect(FLEET_CONTRACT).toContain('Cap the pixel ratio at 2 and pause rendering while `document.hidden`.');
+  });
+
+  it('includes coordinator personas, replaces the persona role, and omits the section for persona and voice jobs', async () => {
+    const configured = parseFleet({
+      bots: [
+        {
+          name: 'a',
+          tokenEnv: 'T',
+          role: 'coordinator role',
+          personas: [{ name: 'planner', displayName: 'Planner', role: 'planner role' }],
+          channels: [{ channelId: 'c1', always: true }],
+        },
+      ],
+      defaults: { specbases: [] },
+    });
+    const gate = new ContextGate({} as Runtime, configured);
+    const coordinatorEnvelope = env();
+    const coordinator = await gate.prompt(coordinatorEnvelope, route(coordinatorEnvelope, configured, true)!);
+    expect(coordinator.system).toContain('# Role\ncoordinator role\n\n# Fleet personas');
+    expect(coordinator.system).toContain('- **planner** (Planner): planner role');
+
+    const personaEnvelope = env({ persona: 'planner' });
+    const personaPrompt = await gate.prompt(personaEnvelope, route(personaEnvelope, configured, true)!);
+    expect(personaPrompt.system).toContain('# Role\nplanner role');
+    expect(personaPrompt.system).not.toContain('coordinator role');
+    expect(personaPrompt.system).not.toContain('# Fleet personas');
+
+    const voiceEnvelope = env({ voice: true });
+    const voicePrompt = await gate.prompt(voiceEnvelope, route(voiceEnvelope, configured, true)!);
+    expect(voicePrompt.system).not.toContain('# Fleet personas');
+
+    const withoutPersonas = parseFleet({
+      bots: [{ name: 'a', tokenEnv: 'T', role: 'coordinator role', channels: [{ channelId: 'c1', always: true }] }],
+      defaults: { specbases: [] },
+    });
+    const plain = await new ContextGate({} as Runtime, withoutPersonas).prompt(
+      coordinatorEnvelope,
+      route(coordinatorEnvelope, withoutPersonas, true)!,
+    );
+    expect(plain.system).not.toContain('# Fleet personas');
   });
 });
 

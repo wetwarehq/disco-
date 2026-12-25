@@ -30,6 +30,17 @@ export interface ChannelBinding {
   always?: boolean;
 }
 
+export interface PersonaConfig {
+  name: string;
+  displayName?: string;
+  avatarUrl?: string;
+  role: string;
+  task?: Task;
+  model?: string;
+  harness?: HarnessName;
+  specbases?: string[];
+}
+
 export interface BotConfig {
   name: string;
   /** Name of the env var holding this bot's Discord token. */
@@ -40,6 +51,7 @@ export interface BotConfig {
   fallbacks?: TaskModels;
   harness?: HarnessName;
   channels: ChannelBinding[];
+  personas?: PersonaConfig[];
 }
 
 export interface FleetConfig {
@@ -106,6 +118,24 @@ export function parseFleet(raw: unknown): FleetConfig {
     names.add(b.name);
     validateHarness(b.harness);
     for (const channel of b.channels) validateHarness(channel.harness);
+    const personaNames = new Set<string>();
+    const displayNames = new Set<string>();
+    for (const persona of b.personas ?? []) {
+      if (!persona || typeof persona.name !== 'string' || !/^[a-z0-9-]{1,32}$/.test(persona.name)) {
+        throw new Error(`fleet: invalid persona name "${String(persona?.name)}" for bot "${b.name}"`);
+      }
+      if (personaNames.has(persona.name)) throw new Error(`fleet: duplicate persona "${persona.name}" for bot "${b.name}"`);
+      personaNames.add(persona.name);
+      if (persona.displayName !== undefined && typeof persona.displayName !== 'string') {
+        throw new Error(`fleet: invalid display name for persona "${persona.name}" on bot "${b.name}"`);
+      }
+      const displayName = persona.displayName ?? persona.name;
+      if (displayNames.has(displayName)) {
+        throw new Error(`fleet: duplicate persona display name "${displayName}" for bot "${b.name}"`);
+      }
+      displayNames.add(displayName);
+      validateHarness(persona.harness);
+    }
   }
   const configuredModels = normalizeModels(r.defaults?.models);
   return {
