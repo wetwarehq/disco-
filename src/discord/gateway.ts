@@ -315,6 +315,11 @@ export class BotClient {
       }
       if (failed && failed.until <= Date.now()) this.personaWebhookFailures.delete(parentId);
       webhook = this.personaWebhooks.get(parentId);
+      if (webhook && webhook.channelId !== parentId) {
+        this.personaWebhooks.delete(parentId);
+        this.personaWebhookLoads.delete(parentId);
+        webhook = undefined;
+      }
       if (!hasCachedFailure && !webhook) {
         let loading = this.personaWebhookLoads.get(parentId);
         if (!loading) {
@@ -333,8 +338,9 @@ export class BotClient {
             const botUserId = this.client.user?.id;
             const existing = webhooks.find(
               (candidate) =>
-                (applicationId !== undefined && candidate.applicationId === applicationId) ||
-                (botUserId !== undefined && candidate.owner?.id === botUserId),
+                candidate.channelId === parentId &&
+                ((applicationId !== undefined && candidate.applicationId === applicationId) ||
+                  (botUserId !== undefined && candidate.owner?.id === botUserId)),
             );
             return existing ?? (await webhookParent.createWebhook({ name: 'disco personas' }));
           })();
@@ -358,6 +364,12 @@ export class BotClient {
       return;
     }
 
+    if (webhook!.channelId !== parentId) {
+      this.personaWebhooks.delete(parentId);
+      this.personaWebhookLoads.delete(parentId);
+      await fallback(new Error(`webhook channel does not match parent channel ${parentId}`));
+      return;
+    }
     const parts = chunk(text, DISCORD_LIMIT - prefix.length);
     try {
       for (let i = from; i < parts.length; i++) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MessageFlags, type ButtonInteraction } from 'discord.js';
+import { MessageFlags, type ButtonInteraction, type Webhook } from 'discord.js';
 import { BotClient, launchRow, personaForUsername, prefixPersonaChunk } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 
@@ -88,5 +88,49 @@ describe('persona helpers', () => {
     expect(personaForUsername('Planner', personas)).toBe(personas[0]);
     expect(personaForUsername('engineer', personas)).toBe(personas[1]);
     expect(personaForUsername('Unknown', personas)).toBeUndefined();
+  });
+});
+
+describe('deliverAs', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('replaces a cached webhook that belongs to a different channel', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const cached = { channelId: 'other-channel', send: vi.fn() } as unknown as Webhook;
+    const fresh = { channelId: 'target-channel', send: vi.fn().mockResolvedValue(undefined) } as unknown as Webhook;
+    const parent = {
+      id: 'target-channel',
+      isThread: () => false,
+      fetchWebhooks: vi.fn().mockResolvedValue({ find: () => undefined }),
+      createWebhook: vi.fn().mockResolvedValue(fresh),
+    };
+    const internals = client as unknown as { personaWebhooks: Map<string, Webhook> };
+    internals.personaWebhooks.set('target-channel', cached);
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(parent as never);
+
+    await client.deliverAs(
+      { name: 'planner', displayName: 'Planner', role: 'Plan work.' },
+      'target-channel',
+      null,
+      1,
+      'A plan.',
+      0,
+      vi.fn(),
+    );
+
+    expect(parent.createWebhook).toHaveBeenCalledWith({ name: 'disco personas' });
+    expect(cached.send).not.toHaveBeenCalled();
+    expect(fresh.send).toHaveBeenCalledWith({
+      content: 'A plan.',
+      username: 'Planner',
+      avatarURL: undefined,
+      allowedMentions: { parse: [] },
+    });
   });
 });
