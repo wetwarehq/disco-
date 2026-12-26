@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Events, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
 import { chunk, DISCORD_LIMIT } from '../src/discord/chunk.js';
-import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
+import {
+  BotClient,
+  launchRow,
+  parseDotCallsign,
+  personaForUsername,
+  prefixPersonaChunk,
+  voiceCommand,
+  voiceEnvelope,
+} from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { VideoResult } from '../src/tools/video.js';
@@ -38,6 +46,107 @@ describe('voiceCommand', () => {
     expect(voiceCommand('<@123> hello')).toBeNull();
     expect(voiceCommand('<@123>, join')).toBe('join');
     expect(voiceCommand('<@123>: leave voice')).toBe('leave');
+  });
+});
+
+describe('temp mode ingress', () => {
+  const clients: BotClient[] = [];
+
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((client) => client.destroy()));
+    vi.restoreAllMocks();
+  });
+
+  const makeBot = (onMessage = vi.fn(), messageOwner = true) => {
+    const bot = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      onMessage,
+      null,
+      undefined,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      messageOwner,
+    );
+    clients.push(bot);
+    return { bot, onMessage };
+  };
+
+  const message = (content: string, guildId: string | null = 'guild') => ({
+    id: `message-${content}`,
+    author: { bot: false, id: 'user', username: 'alice' },
+    system: false,
+    content,
+    cleanContent: content,
+    channel: { isThread: () => false },
+    channelId: 'channel',
+    guildId,
+    mentions: { has: () => false },
+    attachments: new Map(),
+    reference: null,
+  });
+
+  it.each(['.hi', '. hi'])('treats %s as an ephemeral addressed guild message', (content) => {
+    expect(parseDotCallsign(content)).toBe('hi');
+    const { bot, onMessage } = makeBot();
+
+    bot.client.emit(Events.MessageCreate, message(content) as never);
+
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'hi', ephemeral: true }), true);
+  });
+
+  it.each(['...', '.', '..x'])('does not parse %s as a guild callsign', (content) => {
+    expect(parseDotCallsign(content)).toBeNull();
+    const { bot, onMessage } = makeBot();
+
+    bot.client.emit(Events.MessageCreate, message(content) as never);
+
+    expect(onMessage).toHaveBeenCalledOnce();
+    expect(onMessage.mock.calls[0]?.[0]).toMatchObject({ text: content });
+    expect(onMessage.mock.calls[0]?.[0]).not.toHaveProperty('ephemeral');
+    expect(onMessage.mock.calls[0]?.[1]).toBe(false);
+  });
+
+  it('routes guild dot callsigns only through the first-bot owner', () => {
+    const first = makeBot();
+    const other = makeBot(vi.fn(), false);
+    const incoming = message('. hi');
+
+    first.bot.client.emit(Events.MessageCreate, incoming as never);
+    other.bot.client.emit(Events.MessageCreate, incoming as never);
+
+    expect(first.onMessage).toHaveBeenCalledOnce();
+    expect(other.onMessage).not.toHaveBeenCalled();
+  });
+
+  it('marks DM messages ephemeral and strips a dot prefix', () => {
+    const { bot, onMessage } = makeBot();
+    bot.client.emit(Events.MessageCreate, message('. hi', null) as never);
+
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'hi', ephemeral: true }), true);
+
+    const plain = makeBot();
+    plain.bot.client.emit(Events.MessageCreate, message('hello', null) as never);
+    expect(plain.onMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'hello', ephemeral: true }), false);
+  });
+
+  it('marks voice envelopes ephemeral', () => {
+    expect(voiceEnvelope('disco', 'guild', 'voice', 'user', 'alice', 'hello')).toMatchObject({
+      guildId: 'guild',
+      channelId: 'voice',
+      text: 'hello',
+      voice: true,
+      ephemeral: true,
+    });
   });
 });
 

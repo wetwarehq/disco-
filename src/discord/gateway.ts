@@ -93,6 +93,7 @@ export function personaForUsername(username: string, personas: PersonaConfig[]):
 
 export function toEnvelope(bot: string, m: Message): Envelope {
   const thread = m.channel.isThread() ? m.channel : null;
+  const isDm = m.guildId === null;
   return {
     id: `${bot}:${m.id}`,
     bot,
@@ -102,8 +103,42 @@ export function toEnvelope(bot: string, m: Message): Envelope {
     threadId: thread?.id ?? null,
     userId: m.author.id,
     userName: m.author.username,
-    text: m.cleanContent,
+    text: isDm ? stripDotPrefix(m.cleanContent) : m.cleanContent,
     attachments: [...m.attachments.values()].map((a) => ({ name: a.name, url: a.url, contentType: a.contentType ?? undefined })),
+    ...(isDm ? { ephemeral: true } : {}),
+    hops: 0,
+  };
+}
+
+function stripDotPrefix(text: string): string {
+  return text.replace(/^\.\s*/, '');
+}
+
+export function parseDotCallsign(content: string): string | null {
+  return /^\.(?![.\s]*$)(?!\.)\s*([\s\S]+)$/.exec(content)?.[1] ?? null;
+}
+
+export function voiceEnvelope(
+  bot: string,
+  guildId: string,
+  channelId: string,
+  userId: string,
+  userName: string,
+  text: string,
+): Envelope {
+  return {
+    id: `${bot}:voice:${channelId}:${Date.now()}`,
+    bot,
+    guildId,
+    channelId,
+    parentChannelId: channelId,
+    threadId: null,
+    userId,
+    userName,
+    text,
+    attachments: [],
+    voice: true,
+    ephemeral: true,
     hops: 0,
   };
 }
@@ -151,6 +186,7 @@ export class BotClient {
     } | null = null,
     private analyze: AnalyzeRunners | null = null,
     private nameThread: ((subject: string) => Promise<string>) | null = null,
+    private messageOwner = true,
   ) {
     this.client = new Client({
       intents: [
@@ -233,6 +269,14 @@ export class BotClient {
             if (!handled) handleNormally();
           })
           .catch(this.onError);
+        return;
+      }
+      if (parseDotCallsign(m.content) !== null) {
+        if (m.guildId !== null && !this.messageOwner) return;
+        this.onMessage(
+          { ...toEnvelope(bot.name, m), text: stripDotPrefix(m.cleanContent), ephemeral: true },
+          true,
+        );
         return;
       }
       handleNormally();
@@ -382,23 +426,7 @@ export class BotClient {
       this.bot.name,
       this.speech,
       (userId, userName, text) =>
-        this.onMessage(
-          {
-            id: `${this.bot.name}:voice:${channel.id}:${Date.now()}`,
-            bot: this.bot.name,
-            guildId: channel.guild.id,
-            channelId: channel.id,
-            parentChannelId: channel.id,
-            threadId: null,
-            userId,
-            userName,
-            text,
-            attachments: [],
-            voice: true,
-            hops: 0,
-          },
-          true,
-        ),
+        this.onMessage(voiceEnvelope(this.bot.name, channel.guild.id, channel.id, userId, userName, text), true),
       this.onError,
     );
     this.voice.set(guildId, session);
@@ -1146,8 +1174,8 @@ export class BotClient {
   }
 
   /** Reads a reply aloud if this bot is still in that voice channel. */
-  async say(channelId: string, text: string): Promise<void> {
-    for (const s of this.voice.values()) if (s.channel.id === channelId) await s.say(text);
+  async say(channelId: string, text: string, ephemeral = false): Promise<void> {
+    for (const s of this.voice.values()) if (s.channel.id === channelId) await s.say(text, ephemeral);
   }
 
   async login(): Promise<void> {
