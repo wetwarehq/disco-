@@ -81,7 +81,14 @@ export class ContextGate {
       nodes,
       issues,
       budgetedContext: runtimeContext ? [runtimeContext] : [],
-      turnContext: opts.turnContext,
+      turnContext: [
+        ...(e.ephemeral
+          ? [
+              "Temp mode: nothing from this turn is kept; files are deleted afterwards and nothing is published, so don't build apps or write ./public-app/.",
+            ]
+          : []),
+        ...(opts.turnContext ?? []),
+      ],
     });
   }
 }

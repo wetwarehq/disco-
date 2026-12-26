@@ -643,6 +643,25 @@ The runtime guidance node.
     expect(plain.system).not.toContain('# Fleet personas');
   });
 
+  it('adds temp-mode publishing guidance only to ephemeral turn context', async () => {
+    const configured = parseFleet({
+      integrations: { specOwners: [] },
+      bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [{ channelId: 'c1', always: true }] }],
+      defaults: { specbases: [] },
+    });
+    const gate = new ContextGate({ dataDir: mkdtempSync(join(tmpdir(), 'disco-temp-prompt-')) } as Runtime, configured);
+    const ephemeral = env({ ephemeral: true });
+    const ephemeralPrompt = await gate.prompt(ephemeral, route(ephemeral, configured, true)!);
+    const regular = env();
+    const regularPrompt = await gate.prompt(regular, route(regular, configured, true)!);
+    const note =
+      "Temp mode: nothing from this turn is kept; files are deleted afterwards and nothing is published, so don't build apps or write ./public-app/.";
+
+    expect(ephemeralPrompt.user).toContain(`<turn-context>\n${note}\n</turn-context>`);
+    expect(ephemeralPrompt.system).not.toContain(note);
+    expect(regularPrompt.user).not.toContain(note);
+  });
+
   it('omits an empty turn-context block and neutralizes forged tags in Discord text and attachment names', () => {
     const plain = buildPrompt(env({ text: 'plain text' }), {
       role: 'builder',
