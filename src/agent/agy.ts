@@ -33,7 +33,9 @@ export function agyCommand(rt: Runtime, run: AgentRun, timeoutMs: number): Comma
       },
     },
   });
+  const effort = run.effort === 'off' ? 'none' : run.effort === 'minimal' ? 'low' : run.effort;
   const agyArgs = [
+    ...(effort !== undefined ? ['--effort', effort] : []),
     '-p', run.prompt.user,
     '--model', 'm',
     '--settings', settings,

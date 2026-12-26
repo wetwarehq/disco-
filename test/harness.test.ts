@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agyCommand, agyModel, parseAgy } from '../src/agent/agy.js';
+import { piCommand } from '../src/agent/pi.js';
 import { HARNESSES, type HarnessName } from '../src/agent/harness.js';
 import type { AgentRun } from '../src/agent/run.js';
 import { parseFleet, type Runtime } from '../src/fleet/config.js';
@@ -32,6 +33,18 @@ const run = (over: Partial<AgentRun> = {}): AgentRun => ({
   model: 'openrouter/prime-intellect/intellect-4',
   prompt: { system: 'SYSTEM INSTRUCTIONS', user: 'USER MESSAGE' },
   ...over,
+});
+
+describe('piCommand', () => {
+  it('passes the selected effort before the user prompt', () => {
+    const command = piCommand(runtime(), run({ effort: 'high' }));
+    const separator = command.args.indexOf('--');
+    expect(command.args.slice(separator - 2, separator)).toEqual(['--thinking', 'high']);
+  });
+
+  it('omits the thinking flag when effort is undefined', () => {
+    expect(piCommand(runtime(), run()).args).not.toContain('--thinking');
+  });
 });
 
 describe('agyModel', () => {
@@ -65,6 +78,7 @@ describe('agyCommand', () => {
       const command = agyCommand(rt, input, 120_999);
       expect(command.cmd).toBe(rt.agyBin);
       expect(command.args).toContain('--continue');
+      expect(command.args).not.toContain('--effort');
       expect(command.args).toContain('--dangerously-skip-permissions');
       expect(command.args).toContain('--no-server');
       expect(command.args).toContain('--output-format');
@@ -104,6 +118,11 @@ describe('agyCommand', () => {
         else process.env[key] = value;
       }
     }
+  });
+
+  it('maps off effort to agy none', () => {
+    const command = agyCommand(runtime(), run({ effort: 'off' }), 120_000);
+    expect(command.args.slice(0, 2)).toEqual(['--effort', 'none']);
   });
 
   it('preserves an existing telemetry settings file', () => {

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
+import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 
 export type TaskModels = Partial<Record<Task, string>>;
@@ -21,6 +22,7 @@ export interface ChannelBinding {
   /** Discord channel id (threads inherit their parent's binding). */
   channelId: string;
   model?: string;
+  effort?: Effort | 'auto';
   harness?: HarnessName;
   /** Specbases (`owner/repo`) the bot may read for this channel. */
   specbases?: string[];
@@ -37,6 +39,7 @@ export interface PersonaConfig {
   role: string;
   task?: Task;
   model?: string;
+  effort?: Effort | 'auto';
   harness?: HarnessName;
   specbases?: string[];
 }
@@ -47,6 +50,7 @@ export interface BotConfig {
   tokenEnv: string;
   role: string;
   model?: string;
+  effort?: Effort | 'auto';
   models?: TaskModels;
   fallbacks?: TaskModels;
   harness?: HarnessName;
@@ -58,6 +62,8 @@ export interface FleetConfig {
   bots: BotConfig[];
   defaults: {
     model: string;
+    effort?: Effort | 'auto';
+    maxEffort?: Effort;
     models?: TaskModels;
     fallbacks?: TaskModels;
     specbases: string[];
@@ -104,7 +110,14 @@ export function parseFleet(raw: unknown): FleetConfig {
       throw new Error(`fleet: invalid harness "${String(value)}"`);
     }
   };
+  const validateEffort = (value: unknown, allowAuto = true) => {
+    if (value !== undefined && !EFFORTS.includes(value as Effort) && !(allowAuto && value === 'auto')) {
+      throw new Error(`fleet: invalid effort "${String(value)}"`);
+    }
+  };
   validateHarness(r.defaults?.harness);
+  validateEffort(r.defaults?.effort);
+  validateEffort(r.defaults?.maxEffort, false);
   const bots: BotConfig[] = inputBots.map((bot) => ({
     ...bot,
     role: bot.role ?? '',
@@ -117,7 +130,11 @@ export function parseFleet(raw: unknown): FleetConfig {
     if (names.has(b.name)) throw new Error(`fleet: duplicate bot "${b.name}"`);
     names.add(b.name);
     validateHarness(b.harness);
-    for (const channel of b.channels) validateHarness(channel.harness);
+    validateEffort(b.effort);
+    for (const channel of b.channels) {
+      validateHarness(channel.harness);
+      validateEffort(channel.effort);
+    }
     const personaNames = new Set<string>();
     const displayNames = new Set<string>();
     for (const persona of b.personas ?? []) {
@@ -135,6 +152,7 @@ export function parseFleet(raw: unknown): FleetConfig {
       }
       displayNames.add(displayName);
       validateHarness(persona.harness);
+      validateEffort(persona.effort);
     }
   }
   const configuredModels = normalizeModels(r.defaults?.models);
@@ -142,6 +160,8 @@ export function parseFleet(raw: unknown): FleetConfig {
     bots,
     defaults: {
       model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
+      effort: r.defaults?.effort,
+      maxEffort: r.defaults?.maxEffort ?? 'max',
       models: {
         conversation: configuredModels?.conversation ?? 'openrouter/~google/gemini-helium-latest',
         planning: configuredModels?.planning ?? 'openrouter/~google/gemini-neon-latest',

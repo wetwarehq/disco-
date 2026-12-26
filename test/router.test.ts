@@ -8,6 +8,7 @@ import { chunk } from '../src/discord/chunk.js';
 import type { Envelope } from '../src/envelope.js';
 import { loadFleet, parseFleet, type Runtime, type TaskModels } from '../src/fleet/config.js';
 import { ContextGate } from '../src/fleet/worker.js';
+import { effortOf } from '../src/router/effort.js';
 import { route } from '../src/router/rules.js';
 
 const fleet = parseFleet({
@@ -211,6 +212,55 @@ describe('route', () => {
     });
     expect(route(env({ text: 'make a three.js world' }), configured, true)?.model).toBe('bot-simulation');
     expect(route(env({ text: 'make a short anime video intro' }), configured, true)?.model).toBe('default-representation');
+  });
+
+  it('uses a channel effort pin before a bot effort pin', () => {
+    const configured = parseFleet({
+      bots: [
+        {
+          name: 'a',
+          tokenEnv: 'T',
+          role: 'builder',
+          effort: 'high',
+          channels: [{ channelId: 'c1', always: true, effort: 'low' }],
+        },
+      ],
+      defaults: { specbases: [] },
+    });
+    expect(route(env({ text: 'plan the architecture' }), configured, true)?.effort).toBe('low');
+  });
+
+  it('lets auto fall through to task-based effort', () => {
+    const configured = parseFleet({
+      bots: [
+        {
+          name: 'a',
+          tokenEnv: 'T',
+          role: 'builder',
+          effort: 'auto',
+          channels: [{ channelId: 'c1', always: true, effort: 'auto' }],
+        },
+      ],
+      defaults: { effort: 'auto', specbases: [] },
+    });
+    const e = env({ text: 'implement a function' });
+    expect(route(e, configured, true)?.effort).toBe(effortOf(e, 'engineering'));
+  });
+
+  it('caps planning effort with defaults.maxEffort', () => {
+    const configured = parseFleet({
+      bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [{ channelId: 'c1', always: true }] }],
+      defaults: { maxEffort: 'medium', specbases: [] },
+    });
+    expect(route(env({ text: 'plan a roadmap' }), configured, true)?.effort).toBe('medium');
+  });
+
+  it('rejects invalid effort values', () => {
+    expect(() =>
+      parseFleet({
+        bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', effort: 'urgent', channels: [] }],
+      }),
+    ).toThrow('fleet: invalid effort "urgent"');
   });
 
   it('falls back to defaults.model when the task model is missing', () => {

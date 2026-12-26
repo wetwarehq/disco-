@@ -82,7 +82,7 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
 }
 
 async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
-  log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model });
+  log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model, effort: r.effort });
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -99,6 +99,7 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
             workPath,
             session: r.session,
             model,
+            effort: r.effort,
             prompt: {
               ...prompt,
               system: `${prompt.system}\n\nThis turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.`,
@@ -170,6 +171,7 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
         workdir: r.workdir,
         session: r.session,
         model,
+        effort: r.effort,
         prompt,
         signal: stop.signal,
       }),
