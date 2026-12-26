@@ -151,7 +151,7 @@ describe('analyze tools', () => {
     try {
       const rawResponse = await nodeFetchForTest(localUrl, { method: 'GET' });
       expect(rawResponse.status).toBe(205);
-      expect(rawResponse.ok).toBe(false);
+      expect(await rawResponse.text()).toBe('');
 
       const pageFetch: typeof fetch = async (_request, init) =>
         nodeFetchForTest(localUrl, init ?? {});

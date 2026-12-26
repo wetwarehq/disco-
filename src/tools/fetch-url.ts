@@ -312,7 +312,9 @@ export async function fetchPublicText(
     if (redirects >= MAX_REDIRECTS) throw new Error('too many redirects');
     current = next;
   }
-  if (!response?.ok) throw new Error(`page returned HTTP ${response?.status ?? 'unknown'}`);
+  if (!response?.ok || response.status === 205) {
+    throw new Error(`page returned HTTP ${response?.status ?? 'unknown'}`);
+  }
   const contentTypeHeader = response.headers.get('content-type') ?? '';
   const contentType = contentTypeHeader.split(';', 1)[0]?.trim().toLowerCase();
   if (!contentType || !ACCEPTED_CONTENT_TYPES.has(contentType)) {
