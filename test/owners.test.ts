@@ -59,6 +59,32 @@ describe('OwnerRepos', () => {
     expect(repos.match('xy')).toEqual([]);
   });
 
+  it('merges subsequent pages of owner repositories', async () => {
+    const requests: string[] = [];
+    const fetchFn = (async (input: string | URL | Request) => {
+      requests.push(String(input));
+      return jsonResponse(
+        requests.length === 1
+          ? Array.from({ length: 100 }, (_, index) => ({ name: `repo-${index}`, archived: false }))
+          : [{ name: 'second-page', archived: false }],
+      );
+    }) as typeof fetch;
+    const repos = new OwnerRepos(
+      ['wetwarehq'],
+      undefined,
+      mkdtempSync(join(tmpdir(), 'disco-owner-repos-pages-')),
+      fetchFn,
+    );
+
+    await repos.prepare();
+
+    expect(requests).toEqual([
+      'https://api.github.com/users/wetwarehq/repos?per_page=100&type=owner',
+      'https://api.github.com/users/wetwarehq/repos?per_page=100&type=owner&page=2',
+    ]);
+    expect(repos.match('repo-0 second-page')).toEqual(['wetwarehq/repo-0', 'wetwarehq/second-page']);
+  });
+
   it('refreshes after the one-hour TTL and continues serving the previous list on failure', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'disco-owner-repos-ttl-'));
     let now = 0;

@@ -108,22 +108,27 @@ export class OwnerRepos {
         'x-github-api-version': '2022-11-28',
       };
       if (this.token) headers.authorization = `Bearer ${this.token}`;
-      const response = await this.fetchFn(
-        `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=100&type=owner`,
-        { headers, signal: AbortSignal.timeout(5000) },
-      );
-      if (!response.ok) throw new Error(`GitHub ${response.status} listing ${owner}`);
-      let payload: unknown;
-      try {
-        payload = await response.json();
-      } catch {
-        throw new Error(`GitHub returned invalid repository data for ${owner}`);
+      const endpoint = `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=100&type=owner`;
+      const repos: string[] = [];
+      for (let page = 1; page <= 5; page++) {
+        const url = page === 1 ? endpoint : `${endpoint}&page=${page}`;
+        const response = await this.fetchFn(url, { headers, signal: AbortSignal.timeout(5000) });
+        if (!response.ok) throw new Error(`GitHub ${response.status} listing ${owner}`);
+        let payload: unknown;
+        try {
+          payload = await response.json();
+        } catch {
+          throw new Error(`GitHub returned invalid repository data for ${owner}`);
+        }
+        if (!Array.isArray(payload)) throw new Error(`GitHub returned invalid repository data for ${owner}`);
+        repos.push(
+          ...payload.flatMap((item) => {
+            const repo = record(item);
+            return repo && repo.archived !== true && typeof repo.name === 'string' && repo.name ? [repo.name] : [];
+          }),
+        );
+        if (payload.length < 100) break;
       }
-      if (!Array.isArray(payload)) throw new Error(`GitHub returned invalid repository data for ${owner}`);
-      const repos = payload.flatMap((item) => {
-        const repo = record(item);
-        return repo && repo.archived !== true && typeof repo.name === 'string' && repo.name ? [repo.name] : [];
-      });
       const value = { at: this.now(), repos };
       this.cache.set(owner, value);
       await writeJsonAtomic(this.cachePath(owner), value);
