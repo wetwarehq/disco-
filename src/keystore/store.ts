@@ -167,7 +167,9 @@ export function applyKeystore(
   }
   const values = openStore(storePath, readFileSync(keyPath, 'utf8'));
   const names = Object.keys(values).sort();
-  const overrode = names.filter((name) => env[name] !== undefined);
-  for (const name of names) env[name] = values[name];
-  log(JSON.stringify({ msg: 'keystore loaded', names, overrode }));
+  const shadowed = names.filter((name) => env[name] !== undefined);
+  for (const name of names) {
+    if (env[name] === undefined) env[name] = values[name];
+  }
+  log(JSON.stringify({ msg: 'keystore loaded', names, shadowed }));
 }

@@ -94,7 +94,7 @@ When `HTTP_TOKEN` is configured, `GET /setup` serves a TLS-protected form for `V
 sudo -u disco -H env HOME=/opt/disco DATA_DIR=/var/lib/disco pnpm exec tsx scripts/setup-code.ts
 ```
 
-The command prints the code and setup URL. Submit the code and secrets at that URL; the code is single-use, and five incorrect attempts invalidate it. The code file stores only its hash, expiry, and failed-attempt count. Submitted values are sealed into `keystore.sealed` when that store exists; otherwise they are trimmed and saved with mode `0600` to `${DATA_DIR}/secrets.env`, which the deployed systemd unit loads on restart. `SETUP_CODE_FILE` and `SECRETS_FILE` can override the plaintext fallback paths.
+The command prints the code and setup URL. Submit the code and secrets at that URL; the code is single-use, and five incorrect attempts invalidate it. The code file stores only its hash, expiry, and failed-attempt count. Submitted values are sealed into `keystore.sealed` when that store exists; otherwise they are trimmed and saved with mode `0600` to `${DATA_DIR}/secrets.env`, which the deployed systemd unit loads on restart. Plaintext environment-file values take precedence over the store, so `/setup` values only take effect for names not already set in a plaintext environment file. `SETUP_CODE_FILE` and `SECRETS_FILE` can override the plaintext fallback paths.
 
 ## Keystore
 
@@ -112,7 +112,7 @@ sudo systemctl restart disco
 journalctl -u disco -n 50 --no-pager  # verify "keystore loaded"
 ```
 
-After confirming the log, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
+After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
 ## Voice
 

@@ -138,7 +138,7 @@ describe('keystore store and CLI', () => {
     expect(existsSync(unusedKey)).toBe(false);
   });
 
-  it('applies decrypted values over environment values and logs names only', () => {
+  it('fills unset environment values and logs shadowed names only', () => {
     const directory = tempDir();
     const storePath = join(directory, 'keystore.sealed');
     const keyPath = join(directory, 'disco.keystore.key');
@@ -155,13 +155,13 @@ describe('keystore store and CLI', () => {
     const logs: string[] = [];
     applyKeystore(env, (line) => logs.push(line));
 
-    expect(env.OPENROUTER_API_KEY).toBe('sealed-secret');
+    expect(env.OPENROUTER_API_KEY).toBe('plaintext-old');
     expect(env.DISCORD_TOKEN_DISCO).toBe('discord-secret');
     expect(env.KEEP_ME).toBe('unchanged');
     expect(JSON.parse(logs[0]!)).toEqual({
       msg: 'keystore loaded',
       names: ['DISCORD_TOKEN_DISCO', 'OPENROUTER_API_KEY'],
-      overrode: ['OPENROUTER_API_KEY'],
+      shadowed: ['OPENROUTER_API_KEY'],
     });
     expect(logs.join('\n')).not.toContain('sealed-secret');
     expect(logs.join('\n')).not.toContain('discord-secret');
