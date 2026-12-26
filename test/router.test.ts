@@ -84,9 +84,9 @@ describe('route', () => {
     expect(simulation.task).toBe('simulation');
     expect(simulation.model).toBe('openrouter/~openai/gpt-astra-latest');
 
-    const representation = route(env({ text: 'build a page with a spinning disco ball' }), fleet, true)!;
+    const representation = route(env({ text: 'make a photoreal video' }), fleet, true)!;
     expect(representation.task).toBe('representation');
-    expect(representation.model).toBe('openrouter/~anthropic/claude-sonnet-latest');
+    expect(representation.model).toBe('openrouter/~anthropic/claude-opus-latest');
   });
 
   it('uses a channel model pin before the bot model and task models', () => {
@@ -283,7 +283,18 @@ describe('route', () => {
       planning: 'openrouter/~google/gemini-neon-latest',
       engineering: 'openrouter/~x-ai/grok-latest',
       simulation: 'openrouter/~openai/gpt-astra-latest',
-      representation: 'openrouter/~anthropic/claude-sonnet-latest',
+      representation: 'openrouter/~anthropic/claude-opus-latest',
+    });
+    expect(loadFleet(path).defaults.video).toEqual({
+      producer: 'openrouter/~anthropic/claude-opus-latest',
+      photoreal: ['openart/muse-video-2', 'openrouter/meta/muse-video-2'],
+      pseudoreal: ['openart/happywan', 'openrouter/alibaba/happywan'],
+      anime: ['openart/kling-4-5-preview', 'kling/kling-4.5-preview'],
+    });
+    expect(loadFleet(path).defaults.image).toEqual({
+      photoreal: 'openart/muse-image-2',
+      pseudoreal: 'openart/wan2-7-image',
+      anime: 'openart/kling-image-4',
     });
     expect(loadFleet(path).defaults.fallbacks).toEqual({
       planning: 'openrouter/~x-ai/grok-latest',
@@ -304,7 +315,7 @@ describe('route', () => {
       planning: 'openrouter/~google/gemini-neon-latest',
       engineering: 'openrouter/~x-ai/grok-latest',
       simulation: 'custom-simulation',
-      representation: 'openrouter/~anthropic/claude-sonnet-latest',
+      representation: 'openrouter/~anthropic/claude-opus-latest',
     });
     expect(loadFleet(path).defaults.fallbacks).toEqual({
       planning: 'custom-planning-fallback',
@@ -322,6 +333,20 @@ describe('route', () => {
     expect(legacy.bots[0]?.models).toEqual({ conversation: 'legacy-bot-model' });
     expect(legacy.defaults.models?.conversation).toBe('legacy-default-model');
     expect(legacy.bots[0]?.models).not.toHaveProperty('research');
+  });
+
+  it('validates video model provider prefixes', () => {
+    const base = { bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [] }] };
+    expect(
+      parseFleet({ ...base, defaults: { video: { anime: ['openart/custom-model', 'kling/custom-model'] } } })
+        .defaults.video.anime,
+    ).toEqual(['openart/custom-model', 'kling/custom-model']);
+    expect(() =>
+      parseFleet({ ...base, defaults: { video: { anime: 'vendor/custom-model' } } }),
+    ).toThrow('fleet: invalid video model "vendor/custom-model"');
+    expect(() =>
+      parseFleet({ ...base, defaults: { image: { anime: 'openrouter/custom-model' } } }),
+    ).toThrow('fleet: invalid image model "openrouter/custom-model"');
   });
 
   it('rejects invalid and duplicate persona names and display names', () => {

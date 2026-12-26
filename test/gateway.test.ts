@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
 import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
+import type { VideoResult } from '../src/tools/video.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
 
@@ -183,6 +184,232 @@ describe('roll guard', () => {
   });
 });
 
+describe('video guard', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('blocks a second video during generation and during cooldown', async () => {
+    let finishVideo!: () => void;
+    const pendingVideo = new Promise<void>((resolve) => {
+      finishVideo = resolve;
+    });
+    const generateVideo = vi.fn(() => pendingVideo);
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      null,
+      vi.fn(),
+    );
+    const internals = client as unknown as {
+      runVideoGuard: (
+        userId: string,
+        run: () => Promise<void>,
+      ) => Promise<{ kind: 'user'; retryAfter: number } | { kind: 'fleet' } | null>;
+    };
+    const runVideoGuard = internals.runVideoGuard.bind(client);
+    const first = runVideoGuard('video-user-1', () => generateVideo());
+
+    await expect(runVideoGuard('video-user-1', () => generateVideo())).resolves.toMatchObject({ kind: 'user' });
+    finishVideo();
+    await expect(first).resolves.toBeNull();
+    await expect(runVideoGuard('video-user-1', () => generateVideo())).resolves.toMatchObject({ kind: 'user' });
+    expect(generateVideo).toHaveBeenCalledTimes(1);
+  });
+
+  it('limits concurrent generations across the fleet to two', async () => {
+    const finishes: (() => void)[] = [];
+    const run = () =>
+      new Promise<void>((resolve) => {
+        finishes.push(resolve);
+      });
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const internals = client as unknown as {
+      runVideoGuard: (
+        userId: string,
+        operation: () => Promise<void>,
+      ) => Promise<{ kind: 'user'; retryAfter: number } | { kind: 'fleet' } | null>;
+    };
+    const runVideoGuard = internals.runVideoGuard.bind(client);
+    const first = runVideoGuard('video-user-2', run);
+    const second = runVideoGuard('video-user-3', run);
+    await expect(runVideoGuard('video-user-4', run)).resolves.toEqual({ kind: 'fleet' });
+    expect(finishes).toHaveLength(2);
+    finishes.forEach((finish) => finish());
+    await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+  });
+});
+
+describe('image guard', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('blocks a second image during generation and during its separate cooldown', async () => {
+    let finishImage!: () => void;
+    const pendingImage = new Promise<void>((resolve) => {
+      finishImage = resolve;
+    });
+    const generateImage = vi.fn(() => pendingImage);
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const internals = client as unknown as {
+      runImageGuard: (
+        userId: string,
+        run: () => Promise<void>,
+      ) => Promise<{ retryAfter: number } | null>;
+    };
+    const runImageGuard = internals.runImageGuard.bind(client);
+    const first = runImageGuard('image-user-1', () => generateImage());
+
+    await expect(runImageGuard('image-user-1', () => generateImage())).resolves.toMatchObject({ retryAfter: 30 });
+    finishImage();
+    await expect(first).resolves.toBeNull();
+    await expect(runImageGuard('image-user-1', () => generateImage())).resolves.toMatchObject({ retryAfter: 30 });
+    expect(generateImage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('media permissions', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it.each(['video', 'image'] as const)('stops %s generation when guild permissions are missing', async (kind) => {
+    const video = vi.fn();
+    const image = vi.fn();
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      null,
+      video,
+      image,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const permissions = { has: vi.fn((permission: bigint) => permission !== PermissionFlagsBits.AttachFiles) };
+    const channel = {
+      isDMBased: () => false,
+      isThread: () => false,
+      permissionsFor: vi.fn(() => permissions),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const acknowledge = vi.fn().mockResolvedValue(undefined);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const internals = client as unknown as {
+      runVideoRequest: (
+        userId: string,
+        input: { text: string },
+        channelId: string,
+        acknowledge: () => Promise<unknown>,
+        reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
+      ) => Promise<void>;
+      runImageRequest: (
+        userId: string,
+        input: { text: string },
+        channelId: string,
+        acknowledge: () => Promise<unknown>,
+        reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
+      ) => Promise<void>;
+    };
+
+    await internals[kind === 'video' ? 'runVideoRequest' : 'runImageRequest'](
+      'user-1',
+      { text: 'a small blue bird' },
+      'channel-1',
+      acknowledge,
+      reply,
+    );
+
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessages);
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    expect(reply).toHaveBeenCalledWith('I need Attach Files permission here', true);
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect(video).not.toHaveBeenCalled();
+    expect(image).not.toHaveBeenCalled();
+  });
+
+  it('allows media work in DMs without guild permission checks', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const channel = { isDMBased: () => true };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const canGenerateMedia = (
+      client as unknown as {
+        canGenerateMedia: (channelId: string, reply: (content: string, ephemeral?: boolean) => Promise<unknown>) => Promise<boolean>;
+      }
+    ).canGenerateMedia.bind(client);
+
+    await expect(canGenerateMedia('dm-channel', reply)).resolves.toBe(true);
+    expect(reply).not.toHaveBeenCalled();
+  });
+
+  it('allows media work in writable threads', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const permissions = { has: vi.fn(() => true) };
+    const channel = {
+      isDMBased: () => false,
+      isThread: () => true,
+      permissionsFor: vi.fn(() => permissions),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const canGenerateMedia = (
+      client as unknown as {
+        canGenerateMedia: (channelId: string, reply: (content: string, ephemeral?: boolean) => Promise<unknown>) => Promise<boolean>;
+      }
+    ).canGenerateMedia.bind(client);
+
+    await expect(canGenerateMedia('thread-channel', reply)).resolves.toBe(true);
+
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessagesInThreads);
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    expect(reply).not.toHaveBeenCalled();
+  });
+
+  it('blocks media work in threads without SendMessagesInThreads', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const permissions = {
+      has: vi.fn((permission: bigint) => permission !== PermissionFlagsBits.SendMessagesInThreads),
+    };
+    const channel = {
+      isDMBased: () => false,
+      isThread: () => true,
+      permissionsFor: vi.fn(() => permissions),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const canGenerateMedia = (
+      client as unknown as {
+        canGenerateMedia: (channelId: string, reply: (content: string, ephemeral?: boolean) => Promise<unknown>) => Promise<boolean>;
+      }
+    ).canGenerateMedia.bind(client);
+
+    await expect(canGenerateMedia('thread-channel', reply)).resolves.toBe(false);
+
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessagesInThreads);
+    expect(reply).toHaveBeenCalledWith('I need Attach Files permission here', true);
+  });
+});
+
 describe('deliverAs', () => {
   let client: BotClient | undefined;
 
@@ -224,5 +451,63 @@ describe('deliverAs', () => {
       avatarURL: undefined,
       allowedMentions: { parse: [] },
     });
+  });
+});
+
+describe('deliverVideo', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('sets the channel Activity to the published video before sending launch controls', async () => {
+    const events: string[] = [];
+    const publishVideo = vi.fn(async () => {
+      events.push('publish');
+      return app;
+    });
+    const setChannelApp = vi.fn(async (channelId: string, appId: string) => {
+      events.push(`set:${channelId}:${appId}`);
+    });
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      null,
+      null,
+      null,
+      publishVideo,
+      setChannelApp,
+    );
+    const channel = {
+      isSendable: () => true,
+      send: vi.fn(async () => {
+        events.push('message');
+      }),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    vi.spyOn(client, 'sendLaunch').mockImplementation(async () => {
+      events.push('launch');
+    });
+    const deliverVideo = (
+      client as unknown as { deliverVideo: (channelId: string, result: VideoResult) => Promise<void> }
+    ).deliverVideo.bind(client);
+    const result: VideoResult = {
+      style: 'photoreal',
+      prompt: 'A blue kite crosses a sunset.',
+      model: 'openart/muse-video-2',
+      duration: 4,
+      bytes: Buffer.alloc(10 * 1024 * 1024 + 1),
+    };
+
+    await deliverVideo('channel-1', result);
+
+    expect(setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
+    expect(events).toEqual(['publish', `set:channel-1:${app.id}`, 'message', 'launch']);
   });
 });

@@ -17,13 +17,30 @@ import {
 } from 'discord.js';
 import type { Envelope } from '../envelope.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
+import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
+import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
-import { registerCommands, rollCommand, slashEnvelope, stripMentions } from './commands.js';
+import { imageCommand, registerCommands, rollCommand, slashEnvelope, stripMentions, videoCommand } from './commands.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
+const MAX_VIDEO_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEOS_IN_FLIGHT = 2;
+
+type VideoGuardBlock = { kind: 'user'; retryAfter: number } | { kind: 'fleet' };
+type VideoReply = (content: string, ephemeral?: boolean) => Promise<unknown>;
+type ImageGuardBlock = { retryAfter: number };
+
+function videoBlockedMessage(block: VideoGuardBlock): string {
+  if (block.kind === 'fleet') return 'Video generation is at capacity — try again shortly.';
+  return `Video already running or on cooldown — try again in ${block.retryAfter}s.`;
+}
+
+function imageBlockedMessage(block: ImageGuardBlock): string {
+  return `Image already running or on cooldown — try again in ${block.retryAfter}s.`;
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -80,6 +97,11 @@ export function voiceCommand(rawContent: string): 'join' | 'leave' | null {
 /** One Gateway connection per bot identity. */
 export class BotClient {
   readonly client: Client;
+  private static videoUsers = new Set<string>();
+  private static videoCooldowns = new Map<string, number>();
+  private static videosInFlight = 0;
+  private static imageUsers = new Set<string>();
+  private static imageCooldowns = new Map<string, number>();
   /** Guild id -> the voice channel this bot is in. */
   private voice = new Map<string, VoiceSession>();
   private rollCooldowns = new Map<string, number>();
@@ -95,6 +117,10 @@ export class BotClient {
     private onError: (err: unknown) => void = () => {},
     private appsUrl = 'https://apps.getwetware.xyz',
     private roll: ((input: RollInput) => Promise<string[]>) | null = null,
+    private video: ((input: VideoInput) => Promise<VideoResult>) | null = null,
+    private image: ((input: ImageInput) => Promise<ImageResult>) | null = null,
+    private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
+    private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -140,6 +166,28 @@ export class BotClient {
             if (retryAfter !== null) await say(rollBlockedMessage(retryAfter));
           })
           .catch(onRollError);
+      }
+      const videoInput = mentioned ? videoCommand(m.content) : null;
+      if (videoInput !== null) {
+        if (!m.channel.isSendable()) return;
+        const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
+        const acknowledge = () =>
+          m.reply({
+            content: `Producing ${videoInput.style ?? 'auto'} video…`,
+            allowedMentions: { parse: [] },
+          });
+        return void this.runVideoRequest(m.author.id, videoInput, m.channelId, acknowledge, reply).catch(this.onError);
+      }
+      const imageInput = mentioned ? imageCommand(m.content) : null;
+      if (imageInput !== null) {
+        if (!m.channel.isSendable()) return;
+        const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
+        const acknowledge = () =>
+          m.reply({
+            content: `Producing ${imageInput.style ?? 'auto'} image…`,
+            allowedMentions: { parse: [] },
+          });
+        return void this.runImageRequest(m.author.id, imageInput, m.channelId, acknowledge, reply).catch(this.onError);
       }
       if (!mentioned && m.reference?.messageId) {
         void this.personaReply(m, m.reference.messageId).catch(() => {});
@@ -438,11 +486,236 @@ export class BotClient {
       return;
     }
 
+    if (interaction.commandName === 'video') {
+      const prompt = interaction.options.getString('prompt', true).trim();
+      const selectedStyle = interaction.options.getString('style');
+      const input: VideoInput = {
+        text: prompt,
+        ...(selectedStyle ? { style: selectedStyle as VideoInput['style'] } : {}),
+      };
+      const reply: VideoReply = async (content, ephemeral = false) =>
+        interaction.reply({
+          content,
+          ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+          allowedMentions: { parse: [] },
+        });
+      const acknowledge = () => reply(`Producing ${input.style ?? 'auto'} video…`);
+      await this.runVideoRequest(interaction.user.id, input, interaction.channelId, acknowledge, reply);
+      return;
+    }
+
+    if (interaction.commandName === 'image') {
+      const prompt = interaction.options.getString('prompt', true).trim();
+      const selectedStyle = interaction.options.getString('style');
+      const input: ImageInput = {
+        text: prompt,
+        ...(selectedStyle ? { style: selectedStyle as ImageInput['style'] } : {}),
+      };
+      const reply: VideoReply = async (content, ephemeral = false) =>
+        interaction.reply({
+          content,
+          ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+          allowedMentions: { parse: [] },
+        });
+      const acknowledge = () => reply(`Producing ${input.style ?? 'auto'} image…`);
+      await this.runImageRequest(interaction.user.id, input, interaction.channelId, acknowledge, reply);
+      return;
+    }
+
     await interaction.reply({
       content: 'Unknown command.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
+  }
+
+  private async runVideoRequest(
+    userId: string,
+    input: VideoInput,
+    channelId: string,
+    acknowledge: () => Promise<unknown>,
+    reply: VideoReply,
+  ): Promise<void> {
+    if (!input.text.trim()) {
+      await reply('Give me a prompt for the video.', true);
+      return;
+    }
+    if (!this.video) {
+      await reply('video needs OPENROUTER_API_KEY', true);
+      return;
+    }
+    if (!(await this.canGenerateMedia(channelId, reply))) return;
+    const blocked = await this.runVideoGuard(userId, async () => {
+      await acknowledge();
+      try {
+        const result = await this.video!(input);
+        log('video', {
+          bot: this.bot.name,
+          style: result.style,
+          model: result.model,
+          duration: result.duration,
+          bytes: result.bytes.length,
+        });
+        await this.deliverVideo(channelId, result);
+      } catch (error) {
+        log('video failed', {
+          bot: this.bot.name,
+          style: input.style ?? 'auto',
+          error: errorMessage(error),
+        });
+        await this.sendChannelMessage(channelId, `video failed: ${errorMessage(error)}`).catch((sendError) =>
+          log('video delivery failed', { bot: this.bot.name, error: errorMessage(sendError) }),
+        );
+      }
+    });
+    if (blocked) await reply(videoBlockedMessage(blocked), true);
+  }
+
+  private async runVideoGuard(userId: string, run: () => Promise<void>): Promise<VideoGuardBlock | null> {
+    const now = Date.now();
+    for (const [id, cooldownUntil] of BotClient.videoCooldowns) {
+      if (cooldownUntil <= now && !BotClient.videoUsers.has(id)) BotClient.videoCooldowns.delete(id);
+    }
+    const cooldownUntil = BotClient.videoCooldowns.get(userId) ?? 0;
+    if (BotClient.videoUsers.has(userId) || cooldownUntil > now) {
+      return {
+        kind: 'user',
+        retryAfter: Math.max(1, Math.ceil((cooldownUntil > now ? cooldownUntil - now : 60_000) / 1000)),
+      };
+    }
+    if (BotClient.videosInFlight >= MAX_VIDEOS_IN_FLIGHT) return { kind: 'fleet' };
+
+    BotClient.videoUsers.add(userId);
+    BotClient.videosInFlight += 1;
+    try {
+      await run();
+    } finally {
+      BotClient.videoUsers.delete(userId);
+      BotClient.videosInFlight -= 1;
+      BotClient.videoCooldowns.set(userId, Date.now() + 60_000);
+    }
+    return null;
+  }
+
+  private async deliverVideo(channelId: string, result: VideoResult): Promise<void> {
+    const summary = `Video prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`;
+    if (result.bytes.length <= MAX_VIDEO_ATTACHMENT_BYTES) {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+      await channel.send({
+        content: summary,
+        files: [{ attachment: result.bytes, name: 'video.mp4' }],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (!this.publishVideo) {
+      await this.sendChannelMessage(channelId, `${summary}\nVideo was too large to attach; app publishing is disabled.`);
+      return;
+    }
+    try {
+      const app = await this.publishVideo(result.bytes);
+      await this.setChannelApp?.(channelId, app.id);
+      await this.sendChannelMessage(channelId, `${summary}\nVideo: ${app.url}`);
+      await this.sendLaunch(channelId, app);
+    } catch (error) {
+      log('video publish failed', { bot: this.bot.name, error: errorMessage(error) });
+      await this.sendChannelMessage(channelId, `${summary}\nVideo was too large to attach and could not be published.`);
+    }
+  }
+
+  private async sendChannelMessage(channelId: string, content: string): Promise<void> {
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+    await channel.send({ content, allowedMentions: { parse: [] } });
+  }
+
+  private async runImageRequest(
+    userId: string,
+    input: ImageInput,
+    channelId: string,
+    acknowledge: () => Promise<unknown>,
+    reply: VideoReply,
+  ): Promise<void> {
+    if (!input.text.trim()) {
+      await reply('Give me a prompt for the image.', true);
+      return;
+    }
+    if (!this.image) {
+      await reply('image needs OPENROUTER_API_KEY', true);
+      return;
+    }
+    if (!(await this.canGenerateMedia(channelId, reply))) return;
+    const blocked = await this.runImageGuard(userId, async () => {
+      await acknowledge();
+      try {
+        const result = await this.image!(input);
+        log('image', {
+          bot: this.bot.name,
+          style: result.style,
+          model: result.model,
+          bytes: result.bytes.length,
+        });
+        const channel = await this.client.channels.fetch(channelId);
+        if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+        await channel.send({
+          content: `Image prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`,
+          files: [{ attachment: result.bytes, name: `image.${result.extension}` }],
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        log('image failed', { bot: this.bot.name, style: input.style ?? 'auto', error: errorMessage(error) });
+        await this.sendChannelMessage(channelId, `image failed: ${errorMessage(error)}`).catch((sendError) =>
+          log('image delivery failed', { bot: this.bot.name, error: errorMessage(sendError) }),
+        );
+      }
+    });
+    if (blocked) await reply(imageBlockedMessage(blocked), true);
+  }
+
+  private async canGenerateMedia(channelId: string, reply: VideoReply): Promise<boolean> {
+    let channel;
+    try {
+      channel = await this.client.channels.fetch(channelId);
+    } catch {
+      channel = null;
+    }
+    if (channel?.isDMBased()) return true;
+    const sendPermission = channel?.isThread()
+      ? PermissionFlagsBits.SendMessagesInThreads
+      : PermissionFlagsBits.SendMessages;
+    const permissions =
+      channel && this.client.user && 'permissionsFor' in channel
+        ? channel.permissionsFor(this.client.user)
+        : null;
+    if (
+      permissions?.has(sendPermission) &&
+      permissions.has(PermissionFlagsBits.AttachFiles)
+    ) {
+      return true;
+    }
+    await reply('I need Attach Files permission here', true);
+    return false;
+  }
+
+  private async runImageGuard(userId: string, run: () => Promise<void>): Promise<ImageGuardBlock | null> {
+    const now = Date.now();
+    for (const [id, cooldownUntil] of BotClient.imageCooldowns) {
+      if (cooldownUntil <= now && !BotClient.imageUsers.has(id)) BotClient.imageCooldowns.delete(id);
+    }
+    const cooldownUntil = BotClient.imageCooldowns.get(userId) ?? 0;
+    if (BotClient.imageUsers.has(userId) || cooldownUntil > now) {
+      return { retryAfter: Math.max(1, Math.ceil((cooldownUntil > now ? cooldownUntil - now : 30_000) / 1000)) };
+    }
+
+    BotClient.imageUsers.add(userId);
+    try {
+      await run();
+    } finally {
+      BotClient.imageUsers.delete(userId);
+      BotClient.imageCooldowns.set(userId, Date.now() + 30_000);
+    }
+    return null;
   }
 
   private async interactionError(

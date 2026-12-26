@@ -24,7 +24,22 @@ async function listen(setup?: SetupDeps): Promise<string> {
     token: 'test-token',
     fleet: {
       bots: [{ name: 'disco', tokenEnv: 'DISCORD_TOKEN_DISCO', role: '', channels: [] }],
-      defaults: { model: 'test', specbases: [], linearTeam: null },
+      defaults: {
+        model: 'test',
+        specbases: [],
+        linearTeam: null,
+        video: {
+          producer: 'openrouter/~anthropic/claude-opus-latest',
+          photoreal: 'openrouter/meta/muse-video-2',
+          pseudoreal: 'openrouter/alibaba/happywan',
+          anime: 'kling/kling-4.5-preview',
+        },
+        image: {
+          photoreal: 'openart/muse-image-2',
+          pseudoreal: 'openart/wan2-7-image',
+          anime: 'openart/kling-image-4',
+        },
+      },
       concurrency: 1,
     },
     answer: async () => ({ text: 'stub' }),
@@ -63,13 +78,23 @@ describe('setup page', () => {
     const defaults = loadRuntime({ DATA_DIR: '/srv/disco' });
     expect(defaults.setupCodeFile).toBe('/srv/disco/setup-code');
     expect(defaults.secretsFile).toBe('/srv/disco/secrets.env');
+    expect(defaults.openartBin).toBe('openart');
+    expect(defaults.openartHome).toBe('/srv/disco/openart');
     const configured = loadRuntime({
       DATA_DIR: '/srv/disco',
       SETUP_CODE_FILE: '/run/disco/code',
       SECRETS_FILE: '/run/disco/secrets',
+      KLING_API_KEY: 'kling-test-key',
+      OPENART_TOKEN: 'openart-test-token',
+      OPENART_BIN: '/opt/openart',
+      OPENART_HOME: '/run/openart-home',
     });
     expect(configured.setupCodeFile).toBe('/run/disco/code');
     expect(configured.secretsFile).toBe('/run/disco/secrets');
+    expect(configured.klingApiKey).toBe('kling-test-key');
+    expect(configured.openartToken).toBe('openart-test-token');
+    expect(configured.openartBin).toBe('/opt/openart');
+    expect(configured.openartHome).toBe('/run/openart-home');
   });
 
   it('serves a self-contained form with security headers', async () => {
