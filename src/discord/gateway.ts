@@ -262,10 +262,7 @@ export class BotClient {
       definitions = await rubrics.list();
     } catch (error) {
       log('rubric list failed', { bot: this.bot.name, error: errorMessage(error) });
-      if (m.channel.isSendable()) {
-        await m.reply({ content: 'Rubric scoring failed.', allowedMentions: { parse: [] } });
-      }
-      return true;
+      return false;
     }
 
     if (name === 'rubrics') {

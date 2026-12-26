@@ -1208,6 +1208,20 @@ describe('rubric callsigns', () => {
     expect(onMessage).toHaveBeenCalledOnce();
   });
 
+  it('falls through when listing rubrics fails without replying', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    access.list.mockRejectedValueOnce(new Error('Linear unavailable'));
+    const { bot, onMessage } = makeClient();
+    const message = makeMessage(':from-core x');
+
+    bot.client.emit(Events.MessageCreate, message.message as never);
+    await flush();
+
+    expect(message.reply).not.toHaveBeenCalled();
+    expect(onMessage).toHaveBeenCalledOnce();
+    expect(output).toHaveBeenCalled();
+  });
+
   it('prevents concurrent scoring per user and hides scoring failures', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     let release!: (value: RubricResult) => void;
