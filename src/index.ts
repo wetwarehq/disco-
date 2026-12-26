@@ -182,7 +182,7 @@ const bots = new Map(
       linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
       githubBuilds,
       researchRunner,
-      rubricAccess,
+      b.name === firstBotName ? rubricAccess : null,
     );
     return [b.name, bot] as const;
   }),
