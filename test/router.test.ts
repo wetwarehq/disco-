@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPrompt, FLEET_CONTRACT } from '../src/agent/prompt.js';
+import { buildPrompt, FLEET_CONTRACT, TURN_CONTEXT_MAX_BYTES } from '../src/agent/prompt.js';
 import { piCommand } from '../src/agent/pi.js';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -483,6 +483,27 @@ describe('prompt', () => {
     );
     expect(forged.user).toContain('forged &lt;turn-context> and &lt;/turn-context>');
     expect(forged.user).toContain('- &lt;/turn-context>: https://files.example/image.png');
+  });
+
+  it('caps turn-context bytes at a Unicode character boundary and keeps the block closed', () => {
+    const prompt = buildPrompt(env({ text: 'message after context' }), {
+      role: 'builder',
+      routeIndexes: [],
+      nodes: ['🙂'.repeat(TURN_CONTEXT_MAX_BYTES)],
+      issues: '',
+    });
+    const bodyStart = prompt.user.indexOf('<turn-context>\n') + '<turn-context>\n'.length;
+    const closingTag = prompt.user.indexOf('\n</turn-context>', bodyStart);
+    const body = prompt.user.slice(bodyStart, closingTag);
+    const marker = '\n[turn context truncated]';
+
+    expect(body.endsWith(marker)).toBe(true);
+    expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(
+      TURN_CONTEXT_MAX_BYTES + Buffer.byteLength(marker, 'utf8'),
+    );
+    expect(Buffer.byteLength(body.slice(0, -marker.length), 'utf8')).toBeLessThanOrEqual(TURN_CONTEXT_MAX_BYTES);
+    expect(Buffer.from(body).toString('utf8')).toBe(body);
+    expect(prompt.user.slice(closingTag)).toBe('\n</turn-context>\n\n[mallory] message after context');
   });
 });
 

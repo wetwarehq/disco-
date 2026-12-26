@@ -20,6 +20,8 @@ export const FLEET_CONTRACT = `You are a member of the Wetware Discord fleet.
 export const VOICE_NOTE = `# Voice
 This turn was spoken in a voice channel and your reply is read aloud. Answer in one to three short sentences with no markdown, lists or code; put anything longer in a file and say where it is.`;
 
+export const TURN_CONTEXT_MAX_BYTES = 96 * 1024;
+
 export interface PromptParts {
   role: string;
   personas?: PersonaConfig[];
@@ -54,7 +56,8 @@ export function buildPrompt(e: Envelope, p: PromptParts): Prompt {
   ]
     .filter(Boolean)
     .join('\n\n');
-  const turnContext = [selected, e.voice ? VOICE_NOTE : '', ...(p.turnContext ?? [])].filter(Boolean).join('\n\n');
+  const turnContextBody = [selected, e.voice ? VOICE_NOTE : '', ...(p.turnContext ?? [])].filter(Boolean).join('\n\n');
+  const turnContext = capTurnContext(turnContextBody);
   const message = `[${e.userName}] ${e.text.replace(/<(\/?)turn-context/gi, '&lt;$1turn-context')}`;
   const files = e.attachments
     .map((a) => `- ${a.name.replace(/<(\/?)turn-context/gi, '&lt;$1turn-context')}: ${a.url}`)
@@ -68,4 +71,17 @@ export function buildPrompt(e: Envelope, p: PromptParts): Prompt {
     .join('\n\n');
   const system = stable;
   return { system, user };
+}
+
+function capTurnContext(value: string): string {
+  if (Buffer.byteLength(value, 'utf8') <= TURN_CONTEXT_MAX_BYTES) return value;
+  const characters: string[] = [];
+  let bytes = 0;
+  for (const character of value) {
+    const characterBytes = Buffer.byteLength(character, 'utf8');
+    if (bytes + characterBytes > TURN_CONTEXT_MAX_BYTES) break;
+    characters.push(character);
+    bytes += characterBytes;
+  }
+  return `${characters.join('')}\n[turn context truncated]`;
 }
