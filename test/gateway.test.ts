@@ -278,6 +278,7 @@ describe('/research', () => {
       };
       teamKey: string | null;
     } | null = null,
+    nameThread: ((subject: string) => Promise<string>) | null = null,
   ) =>
     new BotClient(
       { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
@@ -293,6 +294,8 @@ describe('/research', () => {
       linear,
       null,
       runResearch,
+      null,
+      nameThread,
     );
 
   const makeInteraction = (subject: string, issue: string | null, depth: string | null = null) => {
@@ -391,9 +394,17 @@ describe('/research', () => {
 
   it('sends the attachment and report chunks in a thread, then posts Linear status there', async () => {
     const report = 'A complete research report.';
-    const runResearch = vi.fn(async () => report);
+    const callOrder: string[] = [];
+    const runResearch = vi.fn(async () => {
+      callOrder.push('research');
+      return report;
+    });
+    const nameThread = vi.fn(async () => {
+      callOrder.push('name');
+      return 'neural-systems-🧠';
+    });
     const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
-    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
+    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null }, nameThread);
     const { interaction, mocks } = makeInteraction('Neural systems', 'WET-198');
     const { thread, startThread } = enableThread(mocks);
 
@@ -403,7 +414,7 @@ describe('/research', () => {
       content: '**Research:** Neural systems — full report in thread',
       allowedMentions: { parse: [] },
     });
-    expect(startThread).toHaveBeenCalledWith({ name: 'Neural systems', autoArchiveDuration: 1440 });
+    expect(startThread).toHaveBeenCalledWith({ name: 'neural-systems-🧠', autoArchiveDuration: 1440 });
     expect(thread.send).toHaveBeenCalledTimes(3);
     const attachmentMessage = thread.send.mock.calls[0]![0] as {
       files: { attachment: Buffer; name: string }[];
@@ -417,6 +428,22 @@ describe('/research', () => {
     });
     expect(mocks.followUp).not.toHaveBeenCalled();
     expect(runResearch).toHaveBeenCalledWith('Neural systems', { depth: 'deep' });
+    expect(nameThread).toHaveBeenCalledWith('Neural systems');
+    expect(callOrder).toEqual(['name', 'research']);
+  });
+
+  it('uses the fallback thread name when name generation rejects', async () => {
+    const runResearch = vi.fn(async () => 'The report.');
+    const nameThread = vi.fn(async () => {
+      throw new Error('name generation failed');
+    });
+    client = makeClient(runResearch, null, nameThread);
+    const { interaction, mocks } = makeInteraction('Frontier topic', null);
+    const { startThread } = enableThread(mocks);
+
+    await handle(client, interaction);
+
+    expect(startThread).toHaveBeenCalledWith({ name: 'frontier-topic-research-🧵', autoArchiveDuration: 1440 });
   });
 
   it('falls back to reply chunks when thread attachment permission is missing', async () => {

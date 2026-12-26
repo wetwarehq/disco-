@@ -171,6 +171,8 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
 
+Research threads use three kebab-case slug words followed by one emoji, for example `swarms-from-ensemble-🐝`.
+
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
 
 `/issue` and `/comment` require `defaults.linearTeam` and `LINEAR_API_KEY`. The key is used only by the daemon and is not passed to Pi or agy.
