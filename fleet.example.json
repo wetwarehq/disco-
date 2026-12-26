@@ -17,6 +17,11 @@
       "anime": "openart/kling-image-4"
     }
   },
+  "integrations": {
+    "linear": {
+      "eventsChannelId": "000000000000000000"
+    }
+  },
   "bots": [
     {
       "name": "disco",

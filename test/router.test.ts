@@ -70,6 +70,22 @@ describe('route', () => {
     expect(() => parseFleet({ bots: [] })).toThrow();
   });
 
+  it('parses and validates the Linear events channel', () => {
+    const base = {
+      bots: [{ name: 'a', tokenEnv: 'T', role: '', channels: [] }],
+      defaults: { specbases: [] },
+    };
+    expect(
+      parseFleet({ ...base, integrations: { linear: { eventsChannelId: '1234567890' } } }).integrations,
+    ).toEqual({ linear: { eventsChannelId: '1234567890' } });
+    expect(() => parseFleet({ ...base, integrations: { linear: { eventsChannelId: 'not-a-channel' } } })).toThrow(
+      'eventsChannelId',
+    );
+    expect(() => parseFleet({ ...base, integrations: { linear: { eventsChannelId: 123 } } })).toThrow(
+      'eventsChannelId',
+    );
+  });
+
   it('selects models from task defaults and records the task and planning fallback', () => {
     const conversation = route(env({ text: 'what is WET-198?' }), fleet, true)!;
     expect(conversation.task).toBe('conversation');

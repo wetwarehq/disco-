@@ -77,6 +77,7 @@ export interface BotConfig {
 
 export interface FleetConfig {
   bots: BotConfig[];
+  integrations?: { linear?: { eventsChannelId: string } };
   defaults: {
     model: string;
     effort?: Effort | 'auto';
@@ -97,6 +98,7 @@ export interface Runtime {
   dataDir: string;
   githubToken?: string;
   linearApiKey?: string;
+  linearWebhookSecret?: string;
   openrouterApiKey?: string;
   klingApiKey?: string;
   openartToken?: string;
@@ -129,6 +131,21 @@ export function parseFleet(raw: unknown): FleetConfig {
   const r = raw as FleetInput;
   const inputBots = r.bots;
   if (!Array.isArray(inputBots) || inputBots.length === 0) throw new Error('fleet: "bots" must be a non-empty array');
+  if (r.integrations !== undefined && (!r.integrations || typeof r.integrations !== 'object' || Array.isArray(r.integrations))) {
+    throw new Error('fleet: "integrations" must be an object');
+  }
+  const linearIntegration = r.integrations?.linear;
+  if (
+    linearIntegration !== undefined &&
+    (!linearIntegration || typeof linearIntegration !== 'object' || Array.isArray(linearIntegration))
+  ) {
+    throw new Error('fleet: "integrations.linear" must be an object');
+  }
+  const eventsChannelId = linearIntegration?.eventsChannelId;
+  if (eventsChannelId !== undefined && (typeof eventsChannelId !== 'string' || !/^\d+$/.test(eventsChannelId))) {
+    throw new Error('fleet: "integrations.linear.eventsChannelId" must contain only digits');
+  }
+  const integrations = eventsChannelId === undefined ? undefined : { linear: { eventsChannelId } };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
       throw new Error(`fleet: invalid harness "${String(value)}"`);
@@ -189,6 +206,7 @@ export function parseFleet(raw: unknown): FleetConfig {
   const configuredModels = normalizeModels(r.defaults?.models);
   return {
     bots,
+    ...(integrations ? { integrations } : {}),
     defaults: {
       model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
       effort: r.defaults?.effort,
@@ -242,6 +260,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     dataDir,
     githubToken: env.GITHUB_TOKEN,
     linearApiKey: env.LINEAR_API_KEY,
+    linearWebhookSecret: env.LINEAR_WEBHOOK_SECRET,
     openrouterApiKey: env.OPENROUTER_API_KEY,
     klingApiKey: env.KLING_API_KEY,
     openartToken: env.OPENART_TOKEN,

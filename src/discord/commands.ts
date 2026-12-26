@@ -44,6 +44,16 @@ export const COMMANDS = [
           { name: 'Anime', value: 'anime' },
         ),
     ),
+  new SlashCommandBuilder()
+    .setName('issue')
+    .setDescription('Create a Linear issue')
+    .addStringOption((option) => option.setName('title').setDescription('Issue title').setRequired(true).setMaxLength(200))
+    .addStringOption((option) => option.setName('description').setDescription('Issue description').setMaxLength(4000)),
+  new SlashCommandBuilder()
+    .setName('comment')
+    .setDescription('Comment on a Linear issue')
+    .addStringOption((option) => option.setName('issue').setDescription('Issue identifier, such as WET-198').setRequired(true))
+    .addStringOption((option) => option.setName('text').setDescription('Comment text').setRequired(true).setMaxLength(4000)),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
