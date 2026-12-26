@@ -5,7 +5,7 @@ import { parseIndex, parseNodes, rank, type IndexRow } from './og.js';
 
 export interface Specbase {
   repo: string;
-  /** `docs/read-repository.md`, or `SPEC.md` when the repo has no router. */
+  /** Router text from `docs/read-repository.md`, else `SPEC.md`, else `README.md`. */
   router: string | null;
   rows: IndexRow[];
   og: string | null;
@@ -115,7 +115,8 @@ export async function loadSpecbase(gh: GitHubReader, repo: string): Promise<Spec
     gh.read(repo, 'docs/read-repository.md'),
     gh.read(repo, 'SPEC.md'),
   ]);
-  return { repo, router: router ?? spec, rows: og ? parseIndex(og) : [], og };
+  const readme = router === null && spec === null ? await gh.read(repo, 'README.md') : null;
+  return { repo, router: router ?? spec ?? readme, rows: og ? parseIndex(og) : [], og };
 }
 
 const cap = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[truncated]` : s);

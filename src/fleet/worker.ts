@@ -9,6 +9,10 @@ import { classify } from '../router/classify.js';
 import type { Route } from '../router/rules.js';
 import type { FleetConfig, Runtime } from './config.js';
 
+export function specbaseRefreshMs(token?: string): number {
+  return token ? 10 * 60_000 : 60 * 60_000;
+}
+
 export class ContextGate {
   private specbases: SpecbaseCache;
   private linear: LinearDigest | null;
@@ -21,6 +25,7 @@ export class ContextGate {
     this.specbases = new SpecbaseCache(
       new GitHubReader(rt.githubToken, fetchFn),
       join(rt.dataDir, 'cache', 'specbases'),
+      specbaseRefreshMs(rt.githubToken),
     );
     this.linear =
       rt.linearApiKey && fleet.defaults.linearTeam
