@@ -97,6 +97,17 @@ describe('public URL fetching', () => {
     expect(userAgent).toBe('disco-explain/1.0 (+https://github.com/wetwarehq/disco-)');
   });
 
+  it('strips many unclosed script tags in linear time', async () => {
+    const html = '<script>'.repeat(50_000) + 'x';
+    const fetchImpl: typeof fetch = async () => response(html, 'text/html');
+    const start = performance.now();
+
+    const result = await fetchPublicText('https://93.184.216.34/page', { fetchImpl });
+
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(result.text).toBe('');
+  });
+
   it('rejects unsupported content types', async () => {
     const fetchImpl: typeof fetch = async () => response('binary', 'application/pdf');
     await expect(fetchPublicText('https://93.184.216.34/file', { fetchImpl })).rejects.toThrow(

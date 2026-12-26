@@ -198,13 +198,49 @@ function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+function stripHtmlBlocks(html: string): string {
+  const lower = html.toLowerCase();
+  const openings = /<(script|style|noscript|svg|template)\b/g;
+  const output: string[] = [];
+  let copyStart = 0;
+  let lowerOffset = 0;
+  let originalOffset = 0;
+  const originalIndex = (index: number): number => {
+    while (lowerOffset < index) {
+      const codePoint = html.codePointAt(originalOffset);
+      if (codePoint === undefined) return html.length;
+      const character = String.fromCodePoint(codePoint);
+      const nextLowerOffset = lowerOffset + character.toLowerCase().length;
+      if (nextLowerOffset > index) return originalOffset;
+      lowerOffset = nextLowerOffset;
+      originalOffset += character.length;
+    }
+    return originalOffset;
+  };
+
+  let opening: RegExpExecArray | null;
+  while ((opening = openings.exec(lower)) !== null) {
+    const start = originalIndex(opening.index);
+    output.push(html.slice(copyStart, start));
+    const name = opening[1]!;
+    const openingEnd = lower.indexOf('>', openings.lastIndex);
+    if (openingEnd < 0) return output.join('');
+    const closingStart = lower.indexOf(`</${name}`, openingEnd + 1);
+    if (closingStart < 0) return output.join('');
+    const closingEnd = lower.indexOf('>', closingStart);
+    if (closingEnd < 0) return output.join('');
+    copyStart = originalIndex(closingEnd + 1);
+    openings.lastIndex = closingEnd + 1;
+  }
+  output.push(html.slice(copyStart));
+  return output.join('');
+}
+
 function htmlText(html: string, fallbackLabel: string): { label: string; text: string } {
   const titleMarkup = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)?.[1] ?? '';
   const label = collapseWhitespace(decodeEntities(titleMarkup.replace(/<[^>]*>/g, ''))) || fallbackLabel;
   const text = collapseWhitespace(decodeEntities(
-    html
-      .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-      .replace(/<[^>]*>/g, ' '),
+    stripHtmlBlocks(html).replace(/<[^>]*>/g, ' '),
   ));
   return { label, text };
 }
