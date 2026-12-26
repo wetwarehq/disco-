@@ -123,6 +123,7 @@ export class BotClient {
     private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
     private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
     private linear: { client: Pick<LinearClient, 'createIssue' | 'comment'>; teamKey: string | null } | null = null,
+    private research: ((subject: string) => Promise<string>) | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -360,6 +361,11 @@ export class BotClient {
   }
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (interaction.commandName === 'research') {
+      await this.handleResearchCommand(interaction);
+      return;
+    }
+
     if (interaction.commandName === 'issue' || interaction.commandName === 'comment') {
       await this.handleLinearCommand(interaction);
       return;
@@ -583,6 +589,48 @@ export class BotClient {
         error: errorMessage(error),
       });
       await interaction.editReply({ content: 'Linear request failed.', allowedMentions: { parse: [] } });
+    }
+  }
+
+  private async handleResearchCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const requestedIssue = interaction.options.getString('issue');
+    const issue = requestedIssue === null ? null : requestedIssue.trim().toUpperCase();
+    if (issue !== null && !ISSUE_ID.test(issue)) {
+      await interaction.reply({
+        content: 'Invalid Linear issue ID.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    await interaction.deferReply();
+    try {
+      if (!this.research) throw new Error('research unavailable');
+      const subject = interaction.options.getString('subject', true).trim();
+      const report = await this.research(subject);
+      const comment =
+        issue && this.linear
+          ? await this.linear.client.comment(
+              issue,
+              `${report}\n\n— requested by ${interaction.user.username} via Discord`,
+            )
+          : null;
+      const chunks = chunk(report, DISCORD_LIMIT);
+      if (chunks.length === 0) throw new Error('empty research response');
+      await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
+      for (const part of chunks.slice(1)) {
+        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+      }
+      if (comment && issue) {
+        await interaction.followUp({
+          content: `Commented on **${issue}**: <${comment.url}>`,
+          allowedMentions: { parse: [] },
+        });
+      }
+    } catch {
+      log('research failed', { bot: this.bot.name, command: 'research' });
+      await interaction.editReply({ content: 'Research failed.', allowedMentions: { parse: [] } });
     }
   }
 

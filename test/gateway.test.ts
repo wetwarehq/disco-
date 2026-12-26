@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
+import { chunk, DISCORD_LIMIT } from '../src/discord/chunk.js';
 import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 import type { VideoResult } from '../src/tools/video.js';
@@ -254,6 +255,125 @@ describe('/issue and /comment', () => {
       allowedMentions: { parse: [] },
     });
     expect(log).toHaveBeenCalledWith(expect.stringContaining('Linear unavailable'));
+  });
+});
+
+describe('/research', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const makeClient = (
+    runResearch: ((subject: string) => Promise<string>) | null,
+    linear: {
+      client: {
+        createIssue: (input: { teamKey: string; title: string; description: string }) => Promise<{ identifier: string; url: string }>;
+        comment: (identifier: string, body: string) => Promise<{ url: string }>;
+      };
+      teamKey: string | null;
+    } | null = null,
+  ) =>
+    new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      linear,
+      runResearch,
+    );
+
+  const makeInteraction = (subject: string, issue: string | null) => {
+    const mocks = {
+      commandName: 'research',
+      user: { username: 'alice' },
+      options: { getString: (name: string) => (name === 'subject' ? subject : name === 'issue' ? issue : null) },
+      reply: vi.fn(async (_options: unknown) => {}),
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async (_options: unknown) => {}),
+      followUp: vi.fn(async (_options: unknown) => {}),
+    };
+    return { interaction: mocks as unknown as ChatInputCommandInteraction, mocks };
+  };
+
+  const handle = (target: BotClient, interaction: ChatInputCommandInteraction) =>
+    (
+      target as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput(interaction);
+
+  it('rejects invalid issue IDs ephemerally before running research', async () => {
+    const runResearch = vi.fn(async () => 'report');
+    const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
+    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
+    const { interaction, mocks } = makeInteraction('frontier topic', 'wet198');
+
+    await handle(client, interaction);
+
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content: 'Invalid Linear issue ID.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.deferReply).not.toHaveBeenCalled();
+    expect(runResearch).not.toHaveBeenCalled();
+    expect(comment).not.toHaveBeenCalled();
+  });
+
+  it('chunks the report at Discord limits and comments the full report on Linear', async () => {
+    const report = `### research::frontier (2026-12-26)\n\n${Array.from(
+      { length: 4 },
+      (_, index) => `## section ${index + 1}\n${'x'.repeat(1700)}`,
+    ).join('\n\n')}`;
+    const runResearch = vi.fn(async () => report);
+    const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
+    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
+    const { interaction, mocks } = makeInteraction('frontier topic', ' wet-198 ');
+
+    await handle(client, interaction);
+
+    const chunks = chunk(report, DISCORD_LIMIT);
+    const discordMessages = [
+      ...mocks.editReply.mock.calls.map(([message]) => message as { content: string; allowedMentions: unknown }),
+      ...mocks.followUp.mock.calls.map(([message]) => message as { content: string; allowedMentions: unknown }),
+    ];
+    expect(runResearch).toHaveBeenCalledWith('frontier topic');
+    expect(comment).toHaveBeenCalledWith('WET-198', `${report}\n\n— requested by alice via Discord`);
+    expect(discordMessages.map((message) => message.content)).toEqual([
+      ...chunks,
+      'Commented on **WET-198**: <https://linear.app/comment/1>',
+    ]);
+    expect(discordMessages.every((message) => message.content.length <= 2000)).toBe(true);
+    expect(discordMessages.every((message) => Boolean(message.allowedMentions))).toBe(true);
+    expect(mocks.editReply).toHaveBeenCalledWith({ content: chunks[0], allowedMentions: { parse: [] } });
+  });
+
+  it('returns a generic failure and does not log thrown secret text', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const runResearch = vi.fn(async () => {
+      throw new Error('openrouter-secret-token');
+    });
+    client = makeClient(runResearch);
+    const { interaction, mocks } = makeInteraction('frontier topic', null);
+
+    await handle(client, interaction);
+
+    expect(mocks.editReply).toHaveBeenCalledWith({
+      content: 'Research failed.',
+      allowedMentions: { parse: [] },
+    });
+    expect(log.mock.calls.flat().join(' ')).not.toContain('openrouter-secret-token');
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('research failed'));
   });
 });
 

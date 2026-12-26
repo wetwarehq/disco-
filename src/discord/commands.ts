@@ -54,6 +54,13 @@ export const COMMANDS = [
     .setDescription('Comment on a Linear issue')
     .addStringOption((option) => option.setName('issue').setDescription('Issue identifier, such as WET-198').setRequired(true))
     .addStringOption((option) => option.setName('text').setDescription('Comment text').setRequired(true).setMaxLength(4000)),
+  new SlashCommandBuilder()
+    .setName('research')
+    .setDescription('Research a subject using arXiv and the web')
+    .addStringOption((option) =>
+      option.setName('subject').setDescription('What to research').setRequired(true).setMaxLength(500),
+    )
+    .addStringOption((option) => option.setName('issue').setDescription('Optionally add the report to a Linear issue')),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
