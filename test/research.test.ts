@@ -300,7 +300,7 @@ describe('research', () => {
       alphaxivApiKey: 'alphaxiv-key',
       fetchFn,
       now: () => new Date('2026-12-26T12:00:00.000Z'),
-    });
+    }, { depth: 'quick' });
 
     expect(report).toBe('Research report');
     expect(overlapped).toBe(true);
@@ -311,6 +311,241 @@ describe('research', () => {
         '## arXiv\n' +
         '[arXiv 2401.12345] A paper (2024-01-02)\nAn abstract.',
     );
+  });
+
+  it('uses quick discovery only with difficulty 3', async () => {
+    const tools: { name: string; args: Record<string, unknown> }[] = [];
+    let userMessage = '';
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      if (url === ALPHAXIV_URL) {
+        const request = JSON.parse(String(init?.body)) as {
+          params: { name: string; arguments: Record<string, unknown> };
+        };
+        tools.push({ name: request.params.name, args: request.params.arguments });
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { content: [{ type: 'text', text: 'Quick paper discovery.' }] },
+        });
+      }
+      const request = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+      userMessage = request.messages.find((message) => message.role === 'user')!.content;
+      return jsonResponse({ choices: [{ message: { content: 'Research report' } }] });
+    }) as typeof fetch;
+
+    await research(
+      'Neural systems',
+      { apiKey: 'openrouter-key', model: 'planning-model', alphaxivApiKey: 'alphaxiv-key', fetchFn },
+      { depth: 'quick' },
+    );
+
+    expect(tools.map((tool) => tool.name)).toEqual(['discover_papers']);
+    expect(tools[0]?.args).toMatchObject({ keywords: ['Neural systems'], difficulty: 3, prioritize: 'recency' });
+    expect(userMessage).toContain('## alphaXiv discover_papers\nQuick paper discovery.');
+    expect(userMessage).not.toContain('## alphaXiv paper reports');
+    expect(userMessage).not.toContain("When a paper's source lists an implementation");
+  });
+
+  it('uses deep discovery, fetches at most four paper reports and code, and caps each result', async () => {
+    const ids = ['2601.00001', '2601.00002', '2601.00003', '2601.00004', '2601.00005'];
+    const toolCalls: { name: string; url?: string; difficulty?: number }[] = [];
+    let userMessage = '';
+    const discovery = ids.map((id, index) => `${index + 1}. [ID=${id}] Paper ${index + 1}`).join('\n');
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      if (url === ALPHAXIV_URL) {
+        const request = JSON.parse(String(init?.body)) as {
+          params: { name: string; arguments: { url?: string; difficulty?: number } };
+        };
+        toolCalls.push({
+          name: request.params.name,
+          ...(request.params.arguments.url ? { url: request.params.arguments.url } : {}),
+          ...(request.params.arguments.difficulty ? { difficulty: request.params.arguments.difficulty } : {}),
+        });
+        const text =
+          request.params.name === 'discover_papers'
+            ? discovery
+            : request.params.name === 'get_paper_content'
+              ? 'R'.repeat(7000)
+              : `github_url: https://github.com/org/repo\nopenresearch_replications: ${'C'.repeat(900)}`;
+        return jsonResponse({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text }] } });
+      }
+      const request = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+      userMessage = request.messages.find((message) => message.role === 'user')!.content;
+      return jsonResponse({ choices: [{ message: { content: 'Research report' } }] });
+    }) as typeof fetch;
+
+    await research('Neural systems', {
+      apiKey: 'openrouter-key',
+      model: 'planning-model',
+      alphaxivApiKey: 'alphaxiv-key',
+      fetchFn,
+    });
+
+    expect(toolCalls.find((call) => call.name === 'discover_papers')?.difficulty).toBe(7);
+    const paperCalls = toolCalls.filter((call) => call.name !== 'discover_papers');
+    expect(paperCalls).toHaveLength(8);
+    expect(new Set(paperCalls.map((call) => call.url))).toEqual(
+      new Set(ids.slice(0, 4).map((id) => `https://www.alphaxiv.org/abs/${id}`)),
+    );
+    expect(paperCalls.map((call) => call.name).sort()).toEqual([
+      'get_paper_code',
+      'get_paper_code',
+      'get_paper_code',
+      'get_paper_code',
+      'get_paper_content',
+      'get_paper_content',
+      'get_paper_content',
+      'get_paper_content',
+    ]);
+    const reports = userMessage.split('## alphaXiv paper reports\n')[1]!.split('\n\n## arXiv')[0]!;
+    expect((reports.match(/R/g) ?? [])).toHaveLength(24_000);
+    const codeBlocks = reports
+      .split('#### code\n')
+      .slice(1)
+      .map((block) => block.split('\n### ')[0]!.trim());
+    expect(codeBlocks).toHaveLength(4);
+    expect(codeBlocks.every((block) => block.length === 600)).toBe(true);
+    expect(codeBlocks.every((block) => block.includes('https://github.com/org/repo'))).toBe(true);
+    expect(userMessage).toContain("When a paper's source lists an implementation, add its GitHub link after that paper in Frontier papers.");
+    expect(userMessage.indexOf('## alphaXiv discover_papers')).toBeLessThan(userMessage.indexOf('## alphaXiv paper reports'));
+    expect(userMessage.indexOf('## alphaXiv paper reports')).toBeLessThan(userMessage.indexOf('## arXiv'));
+  });
+
+  it('keeps other reports when an individual paper call fails and omits the instruction without code text', async () => {
+    let userMessage = '';
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      if (url === ALPHAXIV_URL) {
+        const request = JSON.parse(String(init?.body)) as {
+          params: { name: string; arguments: { url?: string } };
+        };
+        if (request.params.name === 'discover_papers') {
+          return jsonResponse({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { content: [{ type: 'text', text: '[ID=2601.00001] [ID=2601.00002]' }] },
+          });
+        }
+        if (request.params.name === 'get_paper_content' && request.params.arguments.url?.endsWith('2601.00001')) {
+          throw new Error('paper report unavailable');
+        }
+        if (request.params.name === 'get_paper_content') {
+          return jsonResponse({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { content: [{ type: 'text', text: 'The surviving paper report.' }] },
+          });
+        }
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { isError: true, content: [{ type: 'text', text: 'unavailable' }] },
+        });
+      }
+      const request = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+      userMessage = request.messages.find((message) => message.role === 'user')!.content;
+      return jsonResponse({ choices: [{ message: { content: 'Research report' } }] });
+    }) as typeof fetch;
+
+    await research('Neural systems', {
+      apiKey: 'openrouter-key',
+      model: 'planning-model',
+      alphaxivApiKey: 'alphaxiv-key',
+      fetchFn,
+    });
+
+    expect(userMessage).toContain('### 2601.00002\n');
+    expect(userMessage).not.toContain('### 2601.00001\n');
+    expect(userMessage).not.toContain("When a paper's source lists an implementation");
+  });
+
+  it('omits code blocks and the instruction when code has no GitHub URL', async () => {
+    let userMessage = '';
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      if (url === ALPHAXIV_URL) {
+        const request = JSON.parse(String(init?.body)) as { params: { name: string } };
+        const text =
+          request.params.name === 'discover_papers'
+            ? '[ID=2601.00001]'
+            : request.params.name === 'get_paper_content'
+              ? 'The paper report.'
+              : 'github_url: none available\nopenresearch_replications: none available';
+        return jsonResponse({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text }] } });
+      }
+      const request = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+      userMessage = request.messages.find((message) => message.role === 'user')!.content;
+      return jsonResponse({ choices: [{ message: { content: 'Research report' } }] });
+    }) as typeof fetch;
+
+    await research('Neural systems', {
+      apiKey: 'openrouter-key',
+      model: 'planning-model',
+      alphaxivApiKey: 'alphaxiv-key',
+      fetchFn,
+    });
+
+    expect(userMessage).toContain('### 2601.00001\nThe paper report.');
+    expect(userMessage).not.toContain('#### code');
+    expect(userMessage).not.toContain("When a paper's source lists an implementation");
+  });
+
+  it('omits the paper-reports header when every deep paper call fails', async () => {
+    let userMessage = '';
+    const failedCalls: string[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      if (url === ALPHAXIV_URL) {
+        const request = JSON.parse(String(init?.body)) as { params: { name: string } };
+        if (request.params.name === 'discover_papers') {
+          return jsonResponse({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { content: [{ type: 'text', text: '[ID=2601.00001] [ID=2601.00002]' }] },
+          });
+        }
+        failedCalls.push(request.params.name);
+        return new Response('unavailable', { status: 500 });
+      }
+      const request = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+      userMessage = request.messages.find((message) => message.role === 'user')!.content;
+      return jsonResponse({ choices: [{ message: { content: 'Research report' } }] });
+    }) as typeof fetch;
+
+    await research('Neural systems', {
+      apiKey: 'openrouter-key',
+      model: 'planning-model',
+      alphaxivApiKey: 'alphaxiv-key',
+      fetchFn,
+    });
+
+    expect(failedCalls.sort()).toEqual([
+      'get_paper_code',
+      'get_paper_code',
+      'get_paper_content',
+      'get_paper_content',
+    ]);
+    expect(userMessage).toContain(
+      '## alphaXiv discover_papers\n[ID=2601.00001] [ID=2601.00002]\n\n## arXiv\n',
+    );
+    expect(userMessage).not.toContain('## alphaXiv paper reports');
   });
 
   it('sends well-formed text when the alphaXiv discovery cap splits a surrogate pair', async () => {
@@ -369,16 +604,26 @@ describe('research', () => {
 
   it('does not call alphaXiv when no key is configured', async () => {
     const calls: string[] = [];
-    const fetchFn = (async (input: string | URL | Request) => {
+    let userMessage = '';
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       calls.push(url);
-      if (url.startsWith('https://export.arxiv.org/')) return new Response(atom());
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      const request = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+      userMessage = request.messages.find((message) => message.role === 'user')!.content;
       return jsonResponse({ choices: [{ message: { content: 'Research report' } }] });
     }) as typeof fetch;
 
-    await research('Neural systems', { apiKey: 'openrouter-key', model: 'planning-model', fetchFn });
+    await research('Neural systems', {
+      apiKey: 'openrouter-key',
+      model: 'planning-model',
+      fetchFn,
+    });
 
     expect(calls).not.toContain(ALPHAXIV_URL);
+    expect(userMessage).toBe(fallbackUserMessage);
   });
 
   it('loads ALPHAXIV_API_KEY from runtime configuration', () => {

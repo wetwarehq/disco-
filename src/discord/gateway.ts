@@ -21,6 +21,7 @@ import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
 import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
 import type { GitHubBuilds } from '../tools/build.js';
+import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
@@ -52,6 +53,30 @@ function errorCode(error: unknown): string | number | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
   const code = error.code;
   return typeof code === 'string' || typeof code === 'number' ? code : undefined;
+}
+
+function researchFileName(subject: string): string {
+  const slug =
+    subject
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60)
+      .replace(/-+$/g, '') || 'report';
+  return `research-${slug}.md`;
+}
+
+function canStartResearchThread(interaction: ChatInputCommandInteraction): boolean {
+  const channel = interaction.channel;
+  return (
+    interaction.guildId != null &&
+    channel != null &&
+    channel.isTextBased() &&
+    !channel.isThread() &&
+    interaction.appPermissions?.has(PermissionFlagsBits.CreatePublicThreads) === true &&
+    interaction.appPermissions?.has(PermissionFlagsBits.SendMessagesInThreads) === true &&
+    interaction.appPermissions?.has(PermissionFlagsBits.AttachFiles) === true
+  );
 }
 
 export function launchRow(app: { id: string; url: string }, activities: boolean): ActionRowBuilder<ButtonBuilder> {
@@ -125,7 +150,7 @@ export class BotClient {
     private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
     private linear: { client: Pick<LinearClient, 'createIssue' | 'comment'>; teamKey: string | null } | null = null,
     private githubBuilds: Pick<GitHubBuilds, 'start'> | null = null,
-    private research: ((subject: string) => Promise<string>) | null = null,
+    private research: ((subject: string, options?: ResearchOptions) => Promise<string>) | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -611,12 +636,15 @@ export class BotClient {
     }
 
     await interaction.deferReply();
+    let subject: string;
     let report: string;
     let chunks: string[];
+    const requestedDepth = interaction.options.getString('depth');
+    const depth = requestedDepth === 'quick' || requestedDepth === 'deep' ? requestedDepth : 'deep';
     try {
       if (!this.research) throw new Error('research unavailable');
-      const subject = interaction.options.getString('subject', true).trim();
-      report = await this.research(subject);
+      subject = interaction.options.getString('subject', true).trim();
+      report = await this.research(subject, { depth });
       chunks = chunk(report, DISCORD_LIMIT);
       if (chunks.length === 0) throw new Error('empty research response');
     } catch {
@@ -625,9 +653,48 @@ export class BotClient {
       return;
     }
 
-    await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
-    for (const part of chunks.slice(1)) {
-      await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+    const sendReplyChunks = async () => {
+      await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
+      for (const part of chunks.slice(1)) {
+        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+      }
+    };
+    const sendFollowUpChunks = async () => {
+      for (const part of chunks) {
+        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+      }
+    };
+    let sendLinearStatus = (content: string) =>
+      interaction.followUp({ content, allowedMentions: { parse: [] } });
+    if (!canStartResearchThread(interaction)) {
+      await sendReplyChunks();
+    } else {
+      try {
+        await interaction.editReply({
+          content: `**Research:** ${stripMentions(subject).slice(0, 150)} — full report in thread`,
+          allowedMentions: { parse: [] },
+        });
+        const message = await interaction.fetchReply();
+        const thread = await message.startThread({
+          name: subject.slice(0, 90) || 'research',
+          autoArchiveDuration: 1440,
+        });
+        try {
+          await thread.send({
+            files: [{ attachment: Buffer.from(report, 'utf8'), name: researchFileName(subject) }],
+          });
+          for (const part of chunks) {
+            await thread.send({ content: part, allowedMentions: { parse: [] } });
+          }
+          sendLinearStatus = (content: string) =>
+            thread.send({ content, allowedMentions: { parse: [] } });
+        } catch {
+          await interaction.followUp({ content: 'Thread posting failed.', allowedMentions: { parse: [] } });
+          await sendFollowUpChunks();
+        }
+      } catch {
+        await sendReplyChunks();
+      }
     }
     if (issue && this.linear) {
       let comment: { url: string };
@@ -638,13 +705,10 @@ export class BotClient {
         );
       } catch (error) {
         log('research Linear comment failed', { bot: this.bot.name, issue, error: errorMessage(error) });
-        await interaction.followUp({ content: 'Linear comment failed.', allowedMentions: { parse: [] } });
+        await sendLinearStatus('Linear comment failed.');
         return;
       }
-      await interaction.followUp({
-        content: `Posted to **${issue}**: <${comment.url}>`,
-        allowedMentions: { parse: [] },
-      });
+      await sendLinearStatus(`Posted to **${issue}**: <${comment.url}>`);
     }
   }
 

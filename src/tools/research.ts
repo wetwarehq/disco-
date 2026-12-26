@@ -8,7 +8,11 @@ const REQUEST_TIMEOUT_MS = 180_000;
 const MAX_PAPERS = 12;
 const MAX_SUMMARY_LENGTH = 1200;
 const ALPHAXIV_TIMEOUT_MS = 60_000;
+const ALPHAXIV_PAPER_TIMEOUT_MS = 30_000;
 const MAX_ALPHAXIV_TEXT_LENGTH = 12_000;
+const MAX_ALPHAXIV_REPORT_LENGTH = 6_000;
+const MAX_ALPHAXIV_CODE_LENGTH = 600;
+const MAX_ALPHAXIV_PAPERS = 4;
 
 export interface ArxivPaper {
   id: string;
@@ -23,6 +27,10 @@ export interface ResearchDeps {
   alphaxivApiKey?: string;
   fetchFn?: Fetch;
   now?: () => Date;
+}
+
+export interface ResearchOptions {
+  depth?: 'quick' | 'deep';
 }
 
 interface ChatResponse {
@@ -134,7 +142,7 @@ function cleanAlphaxivText(value: string): string {
       return matched;
     }
   });
-  return cleaned.trim().slice(0, MAX_ALPHAXIV_TEXT_LENGTH);
+  return cleaned.trim();
 }
 
 function parseAlphaxivResponse(payload: unknown): string | null {
@@ -150,9 +158,14 @@ function parseAlphaxivResponse(payload: unknown): string | null {
   return cleaned || null;
 }
 
-export async function discoverAlphaxiv(fetchFn: Fetch, apiKey: string, subject: string): Promise<string | null> {
+export async function callAlphaxivTool(
+  fetchFn: Fetch,
+  apiKey: string,
+  name: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<string | null> {
   try {
-    const trimmedSubject = subject.trim();
     const response = await fetchFn(ALPHAXIV_URL, {
       method: 'POST',
       headers: {
@@ -165,16 +178,11 @@ export async function discoverAlphaxiv(fetchFn: Fetch, apiKey: string, subject: 
         id: 1,
         method: 'tools/call',
         params: {
-          name: 'discover_papers',
-          arguments: {
-            keywords: [trimmedSubject.slice(0, 200)],
-            question: trimmedSubject,
-            difficulty: 5,
-            prioritize: 'recency',
-          },
+          name,
+          arguments: args,
         },
       }),
-      signal: AbortSignal.timeout(ALPHAXIV_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) return null;
     const body = await response.text();
@@ -192,8 +200,58 @@ export async function discoverAlphaxiv(fetchFn: Fetch, apiKey: string, subject: 
   }
 }
 
-export async function research(subject: string, deps: ResearchDeps): Promise<string> {
+export async function discoverAlphaxiv(
+  fetchFn: Fetch,
+  apiKey: string,
+  subject: string,
+  difficulty = 5,
+): Promise<string | null> {
+  const trimmedSubject = subject.trim();
+  const text = await callAlphaxivTool(
+    fetchFn,
+    apiKey,
+    'discover_papers',
+    {
+      keywords: [trimmedSubject.slice(0, 200)],
+      question: trimmedSubject,
+      difficulty,
+      prioritize: 'recency',
+    },
+    ALPHAXIV_TIMEOUT_MS,
+  );
+  return text?.slice(0, MAX_ALPHAXIV_TEXT_LENGTH) ?? null;
+}
+
+interface AlphaxivPaperReport {
+  id: string;
+  report: string | null;
+  code: string | null;
+}
+
+async function getAlphaxivPaperReports(fetchFn: Fetch, apiKey: string, text: string): Promise<AlphaxivPaperReport[]> {
+  const ids = [...text.matchAll(/\[ID=([^\]\s]+)\]/g)]
+    .slice(0, MAX_ALPHAXIV_PAPERS)
+    .map((match) => match[1]!);
+  return Promise.all(
+    ids.map(async (id) => {
+      const url = `https://www.alphaxiv.org/abs/${id}`;
+      const [report, code] = await Promise.all([
+        callAlphaxivTool(fetchFn, apiKey, 'get_paper_content', { url }, ALPHAXIV_PAPER_TIMEOUT_MS),
+        callAlphaxivTool(fetchFn, apiKey, 'get_paper_code', { url }, ALPHAXIV_PAPER_TIMEOUT_MS),
+      ]);
+      const cappedCode = code?.slice(0, MAX_ALPHAXIV_CODE_LENGTH) ?? null;
+      return {
+        id,
+        report: report?.slice(0, MAX_ALPHAXIV_REPORT_LENGTH) ?? null,
+        code: cappedCode && /https?:\/\/(www\.)?github\.com\//i.test(cappedCode) ? cappedCode : null,
+      };
+    }),
+  );
+}
+
+export async function research(subject: string, deps: ResearchDeps, options: ResearchOptions = {}): Promise<string> {
   const fetchFn = deps.fetchFn ?? fetch;
+  const depth = options.depth ?? 'deep';
   const terms = researchTerms(subject);
   const arxivPromise = (async () => {
     let papers: ArxivPaper[] = [];
@@ -204,15 +262,32 @@ export async function research(subject: string, deps: ResearchDeps): Promise<str
     return papers;
   })();
   const alphaxivPromise = deps.alphaxivApiKey
-    ? discoverAlphaxiv(fetchFn, deps.alphaxivApiKey, subject)
-    : Promise.resolve(null);
-  const [papers, alphaxivText] = await Promise.all([arxivPromise, alphaxivPromise]);
+    ? (async () => {
+        const text = await discoverAlphaxiv(fetchFn, deps.alphaxivApiKey!, subject, depth === 'quick' ? 3 : 7);
+        const reports = text && depth === 'deep' ? await getAlphaxivPaperReports(fetchFn, deps.alphaxivApiKey!, text) : [];
+        return { text, reports };
+      })()
+    : Promise.resolve({ text: null, reports: [] as AlphaxivPaperReport[] });
+  const [papers, alphaxiv] = await Promise.all([arxivPromise, alphaxivPromise]);
 
   const date = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
-  const sources = alphaxivText
-    ? `## alphaXiv discover_papers\n${alphaxivText}\n\n## arXiv\n${sourceList(papers)}`
+  const paperReports = alphaxiv.reports
+    .filter((paper) => paper.report || paper.code)
+    .map(
+      (paper) =>
+        `\n### ${paper.id}${paper.report ? `\n${paper.report}` : ''}${paper.code ? `\n#### code\n${paper.code}` : ''}`,
+    )
+    .join('');
+  const reportSection = depth === 'deep' && paperReports ? `\n\n## alphaXiv paper reports${paperReports}` : '';
+  const sources = alphaxiv.text
+    ? `## alphaXiv discover_papers\n${alphaxiv.text}${reportSection}\n\n## arXiv\n${sourceList(papers)}`
     : sourceList(papers);
-  const userContent = `SUBJECT: ${subject}\nDATE: ${date}\n\nSOURCES:\n${sources}`;
+  const hasCodeText = depth === 'deep' && alphaxiv.reports.some((paper) => paper.code);
+  const userContent =
+    `SUBJECT: ${subject}\nDATE: ${date}\n\nSOURCES:\n${sources}` +
+    (hasCodeText
+      ? "\n\nWhen a paper's source lists an implementation, add its GitHub link after that paper in Frontier papers."
+      : '');
   const response = await fetchFn(OPENROUTER_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${deps.apiKey}` },

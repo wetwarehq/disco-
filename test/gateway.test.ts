@@ -269,7 +269,7 @@ describe('/research', () => {
   });
 
   const makeClient = (
-    runResearch: ((subject: string) => Promise<string>) | null,
+    runResearch: ((subject: string, options?: { depth?: 'quick' | 'deep' }) => Promise<string>) | null,
     linear: {
       client: {
         createIssue: (input: { teamKey: string; title: string; description: string }) => Promise<{ identifier: string; url: string }>;
@@ -294,17 +294,34 @@ describe('/research', () => {
       runResearch,
     );
 
-  const makeInteraction = (subject: string, issue: string | null) => {
+  const makeInteraction = (subject: string, issue: string | null, depth: string | null = null) => {
     const mocks = {
       commandName: 'research',
       user: { username: 'alice' },
-      options: { getString: (name: string) => (name === 'subject' ? subject : name === 'issue' ? issue : null) },
+      options: {
+        getString: (name: string) =>
+          name === 'subject' ? subject : name === 'issue' ? issue : name === 'depth' ? depth : null,
+      },
       reply: vi.fn(async (_options: unknown) => {}),
       deferReply: vi.fn(async () => {}),
       editReply: vi.fn(async (_options: unknown) => {}),
       followUp: vi.fn(async (_options: unknown) => {}),
+      guildId: null as string | null,
+      channel: null as unknown,
+      appPermissions: { has: vi.fn().mockReturnValue(false) },
+      fetchReply: vi.fn(async () => undefined as unknown),
     };
     return { interaction: mocks as unknown as ChatInputCommandInteraction, mocks };
+  };
+
+  const enableThread = (mocks: ReturnType<typeof makeInteraction>['mocks']) => {
+    const thread = { send: vi.fn(async (_options: unknown) => {}) };
+    const startThread = vi.fn(async (_options: unknown) => thread);
+    mocks.guildId = 'guild-id';
+    mocks.channel = { isTextBased: () => true, isThread: () => false };
+    mocks.appPermissions.has.mockReturnValue(true);
+    mocks.fetchReply.mockResolvedValue({ startThread });
+    return { thread, startThread };
   };
 
   const handle = (target: BotClient, interaction: ChatInputCommandInteraction) =>
@@ -349,7 +366,7 @@ describe('/research', () => {
       ...mocks.editReply.mock.calls.map(([message]) => message as { content: string; allowedMentions: unknown }),
       ...mocks.followUp.mock.calls.map(([message]) => message as { content: string; allowedMentions: unknown }),
     ];
-    expect(runResearch).toHaveBeenCalledWith('frontier topic');
+    expect(runResearch).toHaveBeenCalledWith('frontier topic', { depth: 'deep' });
     expect(comment).toHaveBeenCalledWith('WET-198', `${report}\n\n— requested by alice via Discord`);
     expect(discordMessages.map((message) => message.content)).toEqual([
       ...chunks,
@@ -359,6 +376,126 @@ describe('/research', () => {
     expect(discordMessages.every((message) => message.content.length <= 2000)).toBe(true);
     expect(discordMessages.every((message) => Boolean(message.allowedMentions))).toBe(true);
     expect(mocks.editReply).toHaveBeenCalledWith({ content: chunks[0], allowedMentions: { parse: [] } });
+  });
+
+  it('passes an explicitly selected depth to the research runner', async () => {
+    const runResearch = vi.fn(async () => 'report');
+    client = makeClient(runResearch);
+    const { interaction } = makeInteraction('frontier topic', null, 'quick');
+
+    await handle(client, interaction);
+
+    expect(runResearch).toHaveBeenCalledWith('frontier topic', { depth: 'quick' });
+  });
+
+  it('sends the attachment and report chunks in a thread, then posts Linear status there', async () => {
+    const report = 'A complete research report.';
+    const runResearch = vi.fn(async () => report);
+    const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
+    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
+    const { interaction, mocks } = makeInteraction('Neural systems', 'WET-198');
+    const { thread, startThread } = enableThread(mocks);
+
+    await handle(client, interaction);
+
+    expect(mocks.editReply).toHaveBeenCalledWith({
+      content: '**Research:** Neural systems — full report in thread',
+      allowedMentions: { parse: [] },
+    });
+    expect(startThread).toHaveBeenCalledWith({ name: 'Neural systems', autoArchiveDuration: 1440 });
+    expect(thread.send).toHaveBeenCalledTimes(3);
+    const attachmentMessage = thread.send.mock.calls[0]![0] as {
+      files: { attachment: Buffer; name: string }[];
+    };
+    expect(attachmentMessage.files[0]?.name).toBe('research-neural-systems.md');
+    expect(attachmentMessage.files[0]?.attachment.toString()).toBe(report);
+    expect(thread.send.mock.calls[1]![0]).toEqual({ content: report, allowedMentions: { parse: [] } });
+    expect(thread.send.mock.calls[2]![0]).toEqual({
+      content: 'Posted to **WET-198**: <https://linear.app/comment/1>',
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.followUp).not.toHaveBeenCalled();
+    expect(runResearch).toHaveBeenCalledWith('Neural systems', { depth: 'deep' });
+  });
+
+  it('falls back to reply chunks when thread attachment permission is missing', async () => {
+    const report = 'x'.repeat(DISCORD_LIMIT + 1);
+    const runResearch = vi.fn(async () => report);
+    client = makeClient(runResearch);
+    const { interaction, mocks } = makeInteraction('frontier topic', null);
+    const startThread = vi.fn(async () => ({ send: vi.fn(async (_options: unknown) => {}) }));
+    mocks.guildId = 'guild-id';
+    mocks.channel = { isTextBased: () => true, isThread: () => false };
+    mocks.appPermissions.has.mockImplementation(
+      (permission) => permission !== PermissionFlagsBits.AttachFiles,
+    );
+    mocks.fetchReply.mockResolvedValue({ startThread });
+
+    await handle(client, interaction);
+
+    const chunks = chunk(report, DISCORD_LIMIT);
+    expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.CreatePublicThreads);
+    expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessagesInThreads);
+    expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    expect(startThread).not.toHaveBeenCalled();
+    expect(mocks.editReply).toHaveBeenCalledWith({
+      content: chunks[0],
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.followUp).toHaveBeenCalledWith({
+      content: chunks[1],
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('falls back to reply chunks when thread creation throws', async () => {
+    const runResearch = vi.fn(async () => 'The report.');
+    client = makeClient(runResearch);
+    const { interaction, mocks } = makeInteraction('frontier topic', null);
+    const startThread = vi.fn(async () => {
+      throw new Error('thread unavailable');
+    });
+    mocks.guildId = 'guild-id';
+    mocks.channel = { isTextBased: () => true, isThread: () => false };
+    mocks.appPermissions.has.mockReturnValue(true);
+    mocks.fetchReply.mockResolvedValue({ startThread });
+
+    await handle(client, interaction);
+
+    expect(startThread).toHaveBeenCalled();
+    expect(mocks.editReply).toHaveBeenLastCalledWith({
+      content: 'The report.',
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.followUp).not.toHaveBeenCalled();
+  });
+
+  it('falls back to follow-up chunks when posting to a created thread fails', async () => {
+    const report = 'Thread report.';
+    const runResearch = vi.fn(async () => report);
+    client = makeClient(runResearch);
+    const { interaction, mocks } = makeInteraction('frontier topic', null);
+    const thread = {
+      send: vi
+        .fn(async (_options: unknown) => {})
+        .mockRejectedValueOnce(new Error('thread send failed')),
+    };
+    const startThread = vi.fn(async () => thread);
+    mocks.guildId = 'guild-id';
+    mocks.channel = { isTextBased: () => true, isThread: () => false };
+    mocks.appPermissions.has.mockReturnValue(true);
+    mocks.fetchReply.mockResolvedValue({ startThread });
+
+    await handle(client, interaction);
+
+    expect(mocks.followUp).toHaveBeenNthCalledWith(1, {
+      content: 'Thread posting failed.',
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.followUp).toHaveBeenNthCalledWith(2, {
+      content: report,
+      allowedMentions: { parse: [] },
+    });
   });
 
   it('delivers the report when a Linear comment fails', async () => {
