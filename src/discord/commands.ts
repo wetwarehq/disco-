@@ -74,7 +74,7 @@ export const COMMANDS = [
     .setName('explain')
     .setDescription('Explain a target in plain language')
     .addStringOption((option) =>
-      option.setName('target').setDescription('Text, Linear issue ID, GitHub PR or repository URL').setRequired(true).setMaxLength(2000),
+      option.setName('target').setDescription('A URL, Linear ID, or a question in your own words').setRequired(true).setMaxLength(2000),
     ),
   new SlashCommandBuilder()
     .setName('confirm')

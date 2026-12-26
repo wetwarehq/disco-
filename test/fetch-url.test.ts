@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import { fetchPublicText, isPublicAddress } from '../src/tools/fetch-url.js';
+
+function response(
+  body: string | null,
+  contentType: string,
+  status = 200,
+  headers: Record<string, string> = {},
+): Response {
+  return new Response(body, {
+    status,
+    headers: { 'content-type': contentType, ...headers },
+  });
+}
+
+describe('public URL fetching', () => {
+  it.each([
+    '127.0.0.1',
+    '10.2.3.4',
+    '169.254.169.254',
+    '::1',
+    '::ffff:127.0.0.1',
+    'fd00::1',
+  ])('rejects non-public address %s', (address) => {
+    expect(isPublicAddress(address)).toBe(false);
+  });
+
+  it('allows a public IPv4 address', () => {
+    expect(isPublicAddress('93.184.216.34')).toBe(true);
+  });
+
+  it('rejects non-default ports before fetching', async () => {
+    const fetchImpl: typeof fetch = async () => response('unused', 'text/plain');
+    await expect(fetchPublicText('http://example.com:8080/', { fetchImpl })).rejects.toThrow(
+      'non-default URL port',
+    );
+  });
+
+  it('rejects userinfo before fetching', async () => {
+    const fetchImpl: typeof fetch = async () => response('unused', 'text/plain');
+    await expect(fetchPublicText('https://user:pass@example.com/', { fetchImpl })).rejects.toThrow(
+      'userinfo',
+    );
+    await expect(fetchPublicText('https://@example.com/', { fetchImpl })).rejects.toThrow('userinfo');
+  });
+
+  it('rejects a redirect to a private address without making another request', async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls += 1;
+      return response(null, 'text/plain', 302, { location: 'http://127.0.0.1/admin' });
+    };
+
+    await expect(fetchPublicText('https://93.184.216.34/', { fetchImpl })).rejects.toThrow(
+      'URL host is not public',
+    );
+    expect(calls).toBe(1);
+  });
+
+  it('stops after three redirects', async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls += 1;
+      return response(null, 'text/plain', 302, { location: `/redirect-${calls}` });
+    };
+
+    await expect(fetchPublicText('https://93.184.216.34/start', { fetchImpl })).rejects.toThrow(
+      'too many redirects',
+    );
+    expect(calls).toBe(4);
+  });
+
+  it('aborts responses larger than 2 MB', async () => {
+    const fetchImpl: typeof fetch = async () => response('x'.repeat(2 * 1024 * 1024 + 1), 'text/plain');
+    await expect(fetchPublicText('https://93.184.216.34/large', { fetchImpl })).rejects.toThrow(
+      'response body exceeds 2 MB',
+    );
+  });
+
+  it('converts HTML to text and uses the decoded title as its label', async () => {
+    const html = [
+      '<html><head><title>Fish &amp; Chips</title><script>alert(1)</script></head>',
+      '<body><h1>Hello</h1><style>hidden</style> &lt;world&gt; &#128512; &nbsp;',
+      '<noscript>no script</noscript><svg><text>vector</text></svg>',
+      '<template>template text</template></body></html>',
+    ].join('');
+    let userAgent: string | null = null;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      userAgent = new Headers(init?.headers).get('user-agent');
+      return response(html, 'text/html; charset=utf-8');
+    };
+
+    await expect(fetchPublicText('https://93.184.216.34/page', { fetchImpl })).resolves.toEqual({
+      label: 'Fish & Chips',
+      text: 'Fish & Chips Hello <world> 😀',
+    });
+    expect(userAgent).toBe('disco-explain/1.0 (+https://github.com/wetwarehq/disco-)');
+  });
+
+  it('rejects unsupported content types', async () => {
+    const fetchImpl: typeof fetch = async () => response('binary', 'application/pdf');
+    await expect(fetchPublicText('https://93.184.216.34/file', { fetchImpl })).rejects.toThrow(
+      'unsupported content type',
+    );
+  });
+});

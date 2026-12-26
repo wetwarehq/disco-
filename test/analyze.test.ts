@@ -26,8 +26,9 @@ describe('analyze tools', () => {
       return chatResponse('A plain-language explanation.');
     }) as typeof fetch;
 
+    const input = 'Please explain this change: https://github.com/acme/project/pull/12.';
     await expect(
-      explain('https://github.com/acme/project/pull/12', {
+      explain(input, {
         apiKey: 'openrouter-key',
         model: 'openrouter/conversation-model',
         githubToken: 'github-token',
@@ -38,6 +39,7 @@ describe('analyze tools', () => {
     const messages = chatBody?.messages as { role: string; content: string }[];
     expect(chatBody).toMatchObject({ model: 'conversation-model', temperature: 0 });
     expect(messages[0]).toEqual({ role: 'system', content: EXPLAIN_PROMPT });
+    expect(messages[1]?.content).toContain(`REQUEST: ${input}`);
     expect(messages[1]?.content).toContain('TARGET (pr: acme/project#12):');
     expect(messages[1]?.content).toContain('Improve routing');
     expect(messages[1]?.content).toContain('Explain the router change.');
@@ -49,6 +51,211 @@ describe('analyze tools', () => {
       'https://openrouter.ai/api/v1/chat/completions',
     ]);
     expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe('Bearer github-token');
+  });
+
+  it('fetches a URL in a sentence and sends its page as a target without web search', async () => {
+    const input = 'What does this page say? https://example.com/article.';
+    let chatBody: Record<string, unknown> | undefined;
+    const fetchFn = (async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request) === 'https://example.com/article') {
+        return new Response('<title>Example article</title><p>Page content.</p>', {
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Explained page.');
+    }) as typeof fetch;
+
+    await expect(explain(input, { apiKey: 'key', model: 'conversation', fetchFn })).resolves.toBe('Explained page.');
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toContain(`REQUEST: ${input}`);
+    expect(messages[1]?.content).toContain('TARGET (page: Example article):');
+    expect(messages[1]?.content).toContain('Example article Page content.');
+    expect(chatBody).not.toHaveProperty('plugins');
+  });
+
+  it('uses web search for a plain question with no target', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const fetchFn = (async (_request: string | URL | Request, init?: RequestInit) => {
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Answer from web results.');
+    }) as typeof fetch;
+
+    await explain('How does a transformer model work?', {
+      apiKey: 'key',
+      model: 'conversation',
+      fetchFn,
+    });
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toBe('REQUEST: How does a transformer model work?');
+    expect(messages[1]?.content).not.toContain('TARGET (');
+    expect(chatBody).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
+  });
+
+  it('falls back to web search when a URL cannot be fetched', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const errors: unknown[][] = [];
+    const originalError = console.error;
+    console.error = (...values: unknown[]) => { errors.push(values); };
+    const fetchFn = (async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request) === 'https://x.com/alice/status/123') throw new Error('fetch failed');
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Fallback answer.');
+    }) as typeof fetch;
+    try {
+      await explain('Please explain https://x.com/alice/status/123', {
+        apiKey: 'key',
+        model: 'conversation',
+        fetchFn,
+      });
+    } finally {
+      console.error = originalError;
+    }
+
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toBe(
+      'REQUEST: Please explain https://x.com/alice/status/123\n\nThe linked page could not be fetched directly; use web results for it.',
+    );
+    expect(chatBody).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
+    expect(errors).toEqual([['fetch failed']]);
+  });
+
+  it('redacts the X bearer token from fetch error logs', async () => {
+    const secret = 'x-api-secret';
+    const errors: unknown[][] = [];
+    const originalError = console.error;
+    console.error = (...values: unknown[]) => { errors.push(values); };
+    const fetchFn = (async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request).startsWith('https://api.x.com/2/tweets/')) {
+        throw new Error(`request failed with ${secret}`);
+      }
+      return chatResponse('Fallback answer.');
+    }) as typeof fetch;
+    try {
+      await explain('Explain https://x.com/alice/status/123', {
+        apiKey: 'key',
+        model: 'conversation',
+        xBearerToken: secret,
+        fetchFn,
+      });
+    } finally {
+      console.error = originalError;
+    }
+    expect(errors).toEqual([['request failed with [REDACTED]']]);
+    expect(JSON.stringify(errors)).not.toContain(secret);
+  });
+
+  it('falls back to public page fetching for X URLs when no bearer token is configured', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const requested: string[] = [];
+    const fetchFn = (async (request: string | URL | Request, init?: RequestInit) => {
+      const url = String(request);
+      requested.push(url);
+      if (url === 'https://x.com/alice/status/123') {
+        return new Response('Public page text', { headers: { 'content-type': 'text/plain' } });
+      }
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Explained X page.');
+    }) as typeof fetch;
+
+    await explain('https://x.com/alice/status/123', {
+      apiKey: 'key',
+      model: 'conversation',
+      fetchFn,
+    });
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toContain('TARGET (page: x.com):');
+    expect(messages[1]?.content).toContain('Public page text');
+    expect(chatBody).not.toHaveProperty('plugins');
+    expect(requested).toContain('https://x.com/alice/status/123');
+  });
+
+  it('uses the X API when a bearer token is configured', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    let authorization = '';
+    const fetchFn = (async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request).startsWith('https://api.x.com/2/tweets/')) {
+        authorization = new Headers(init?.headers).get('authorization') ?? '';
+        return Response.json({
+          data: {
+            id: '123',
+            author_id: '7',
+            created_at: '2026-06-17T12:00:00Z',
+            text: 'Post text.',
+          },
+          includes: { users: [{ id: '7', username: 'alice', name: 'Alice' }] },
+        });
+      }
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Explained post.');
+    }) as typeof fetch;
+
+    await explain('Explain https://x.com/alice/status/123', {
+      apiKey: 'key',
+      model: 'conversation',
+      xBearerToken: 'x-api-secret',
+      fetchFn,
+    });
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toContain('TARGET (post: @alice: Post text.):');
+    expect(messages[1]?.content).toContain('@alice (Alice) · 2026-06-17T12:00:00Z');
+    expect(chatBody).not.toHaveProperty('plugins');
+    expect(authorization).toBe('Bearer x-api-secret');
+  });
+
+  it('caps fetched page text with the omission marker', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const longText = 'x'.repeat(24_050);
+    const fetchFn = (async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request) === 'https://example.com/long') {
+        return new Response(longText, { headers: { 'content-type': 'text/plain' } });
+      }
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Done.');
+    }) as typeof fetch;
+
+    await explain('Explain https://example.com/long', { apiKey: 'key', model: 'conversation', fetchFn });
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toContain(
+      '[truncated: showing 24000 of 24050 characters; later changes are not included]',
+    );
+  });
+
+  it('rewrites a GitHub blob URL to raw.githubusercontent.com', async () => {
+    let requestedPage = '';
+    let chatBody: Record<string, unknown> | undefined;
+    const fetchFn = (async (request: string | URL | Request, init?: RequestInit) => {
+      const url = String(request);
+      if (url === 'https://raw.githubusercontent.com/acme/project/main/src/index.ts') {
+        requestedPage = url;
+        return new Response('export const answer = 42;', { headers: { 'content-type': 'text/plain' } });
+      }
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Explained source.');
+    }) as typeof fetch;
+
+    await explain(
+      'Please explain https://github.com/acme/project/blob/main/src/index.ts?plain=1#L1.',
+      { apiKey: 'key', model: 'conversation', fetchFn },
+    );
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(requestedPage).toBe('https://raw.githubusercontent.com/acme/project/main/src/index.ts');
+    expect(messages[1]?.content).toContain('TARGET (page: raw.githubusercontent.com):');
+    expect(messages[1]?.content).toContain('export const answer = 42;');
+  });
+
+  it('omits a target when Linear lookup fails for an issue ID in a sentence', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const fetchFn = (async (_request: string | URL | Request, init?: RequestInit) => {
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('No issue target.');
+    }) as typeof fetch;
+    const linear = { issue: async () => { throw new Error('Linear unavailable'); } };
+
+    await explain('Can you explain WET-189?', { apiKey: 'key', model: 'conversation', linear, fetchFn });
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toBe('REQUEST: Can you explain WET-189?');
+    expect(chatBody).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
   });
 
   it('checks Linear issues with the engineering model and CHECK_PROMPT', async () => {
