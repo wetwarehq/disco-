@@ -16,8 +16,13 @@ const CREATE_COMMENT = `mutation($input: CommentCreateInput!) {
   commentCreate(input: $input) { success comment { url } }
 }`;
 
-const ISSUE_COMMENTS = `query($id: String!) {
-  issue(id: $id) { comments(first: 100) { nodes { id body createdAt } } }
+const ISSUE_COMMENTS = `query($id: String!, $cursor: String) {
+  issue(id: $id) {
+    comments(first: 100, after: $cursor) {
+      nodes { id body createdAt }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
 }`;
 
 const GET_ISSUE = `query($id: String!) {
@@ -107,23 +112,33 @@ export class LinearClient {
   }
 
   async issueComments(identifier: string): Promise<{ id: string; body: string; createdAt: string }[]> {
-    const data = await request(this.fetchFn, this.apiKey, ISSUE_COMMENTS, { id: identifier });
-    const issue = record(data.issue);
-    const nodes = record(issue?.comments)?.nodes;
-    if (!Array.isArray(nodes)) throw new Error('Linear issue comments not found');
-    return nodes
-      .flatMap((node) => {
-        const comment = record(node);
-        const id = stringField(comment?.id);
-        const body = typeof comment?.body === 'string' ? comment.body : null;
-        const createdAt = stringField(comment?.createdAt);
-        return id && body !== null && createdAt ? [{ id, body, createdAt }] : [];
-      })
-      .sort((left, right) => {
-        const leftDate = Date.parse(left.createdAt);
-        const rightDate = Date.parse(right.createdAt);
-        return (Number.isFinite(leftDate) ? leftDate : 0) - (Number.isFinite(rightDate) ? rightDate : 0);
-      });
+    const comments: { id: string; body: string; createdAt: string }[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 5; page++) {
+      const data = await request(this.fetchFn, this.apiKey, ISSUE_COMMENTS, { id: identifier, cursor });
+      const issue = record(data.issue);
+      const connection = record(issue?.comments);
+      const nodes = connection?.nodes;
+      if (!Array.isArray(nodes)) throw new Error('Linear issue comments not found');
+      comments.push(
+        ...nodes.flatMap((node) => {
+          const comment = record(node);
+          const id = stringField(comment?.id);
+          const body = typeof comment?.body === 'string' ? comment.body : null;
+          const createdAt = stringField(comment?.createdAt);
+          return id && body !== null && createdAt ? [{ id, body, createdAt }] : [];
+        }),
+      );
+      const pageInfo = record(connection?.pageInfo);
+      if (pageInfo?.hasNextPage !== true) break;
+      cursor = stringField(pageInfo.endCursor);
+      if (!cursor) throw new Error('Linear issue comments pagination cursor missing');
+    }
+    return comments.sort((left, right) => {
+      const leftDate = Date.parse(left.createdAt);
+      const rightDate = Date.parse(right.createdAt);
+      return (Number.isFinite(leftDate) ? leftDate : 0) - (Number.isFinite(rightDate) ? rightDate : 0);
+    });
   }
 
   async issue(identifier: string): Promise<{ identifier: string; title: string; description: string }> {

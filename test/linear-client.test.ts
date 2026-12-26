@@ -107,6 +107,7 @@ describe('LinearClient', () => {
                     { id: 'later', body: 'Second', createdAt: '2026-01-02T00:00:00Z' },
                     { id: 'earlier', body: 'First', createdAt: '2026-01-01T00:00:00Z' },
                   ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
                 },
               },
             },
@@ -121,8 +122,51 @@ describe('LinearClient', () => {
       { id: 'later', body: 'Second', createdAt: '2026-01-02T00:00:00Z' },
     ]);
     const query = JSON.parse(String(calls[0]!.init?.body)) as { query: string; variables: unknown };
-    expect(query.query).toContain('comments(first: 100) { nodes { id body createdAt } }');
-    expect(query.variables).toEqual({ id: 'WET-198' });
+    expect(query.query).toContain('comments(first: 100, after: $cursor)');
+    expect(query.query).toContain('pageInfo { hasNextPage endCursor }');
+    expect(query.variables).toEqual({ id: 'WET-198', cursor: null });
+  });
+
+  it('merges issue comments across pages', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const client = new LinearClient(
+      'key',
+      responder(
+        [
+          {
+            data: {
+              issue: {
+                comments: {
+                  nodes: [{ id: 'later', body: 'Second', createdAt: '2026-01-02T00:00:00Z' }],
+                  pageInfo: { hasNextPage: true, endCursor: 'cursor-1' },
+                },
+              },
+            },
+          },
+          {
+            data: {
+              issue: {
+                comments: {
+                  nodes: [{ id: 'earlier', body: 'First', createdAt: '2026-01-01T00:00:00Z' }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        ],
+        calls,
+      ),
+    );
+
+    await expect(client.issueComments('WET-198')).resolves.toEqual([
+      { id: 'earlier', body: 'First', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'later', body: 'Second', createdAt: '2026-01-02T00:00:00Z' },
+    ]);
+    expect(calls).toHaveLength(2);
+    const first = JSON.parse(String(calls[0]!.init?.body)) as { variables: unknown };
+    const second = JSON.parse(String(calls[1]!.init?.body)) as { variables: unknown };
+    expect(first.variables).toEqual({ id: 'WET-198', cursor: null });
+    expect(second.variables).toEqual({ id: 'WET-198', cursor: 'cursor-1' });
   });
 
   it('loads the issue identifier, title, and description', async () => {
