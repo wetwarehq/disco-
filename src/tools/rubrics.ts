@@ -225,14 +225,22 @@ export async function resolveTarget(
   if (!target) throw new Error('empty target');
   const fetchFn = options.fetchFn ?? fetch;
 
-  if (ISSUE_ID.test(target.toUpperCase())) {
-    if (!options.linear) throw new Error('Linear unavailable');
-    const issue = await options.linear.issue(target.toUpperCase());
-    return {
-      kind: 'issue',
-      label: `${issue.identifier}: ${issue.title}`,
-      text: cappedTarget(`# ${issue.identifier} ${issue.title}\n\n${issue.description}`, MAX_TARGET_TEXT),
-    };
+  if (ISSUE_ID.test(target.toUpperCase()) && options.linear) {
+    try {
+      const issue = await options.linear.issue(target.toUpperCase());
+      if (
+        issue &&
+        typeof issue.identifier === 'string' &&
+        typeof issue.title === 'string' &&
+        typeof issue.description === 'string'
+      ) {
+        return {
+          kind: 'issue',
+          label: `${issue.identifier}: ${issue.title}`,
+          text: cappedTarget(`# ${issue.identifier} ${issue.title}\n\n${issue.description}`, MAX_TARGET_TEXT),
+        };
+      }
+    } catch {}
   }
 
   let url: URL | null = null;

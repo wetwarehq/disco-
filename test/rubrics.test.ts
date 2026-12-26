@@ -174,6 +174,16 @@ describe('resolveTarget', () => {
     await expect(resolveTarget('  ')).rejects.toThrow('empty target');
   });
 
+  it('falls back to text when an issue-like target cannot be resolved', async () => {
+    const throwing = { issue: vi.fn(async () => Promise.reject(new Error('Linear unavailable'))) };
+    const empty = { issue: vi.fn(async () => null) };
+    const expected = { kind: 'text', label: 'GPT-4', text: 'GPT-4' };
+
+    await expect(resolveTarget('GPT-4')).resolves.toEqual(expected);
+    await expect(resolveTarget('GPT-4', { linear: throwing as never })).resolves.toEqual(expected);
+    await expect(resolveTarget('GPT-4', { linear: empty as never })).resolves.toEqual(expected);
+  });
+
   it.each([
     '/files',
     '/commits',
