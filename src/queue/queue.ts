@@ -27,7 +27,7 @@ export class Queue {
   private ephemeralIds = new Set<string>();
   private dbSequence = new Map<number, number>();
   private nextSequence = 0;
-  private nextEphemeralRowid = -1;
+  private nextEphemeralRowid = -Date.now();
 
   constructor(path: string) {
     this.db = new Database(path);
@@ -46,7 +46,15 @@ export class Queue {
     const queued = this.db
       .prepare("SELECT rowid FROM jobs WHERE state = 'queued' ORDER BY rowid")
       .all() as { rowid: number }[];
-    for (const row of queued) this.dbSequence.set(row.rowid, ++this.nextSequence);
+    for (const row of queued) this.assignDbSequence(row.rowid);
+  }
+
+  private assignDbSequence(rowid: number): number {
+    const existing = this.dbSequence.get(rowid);
+    if (existing !== undefined) return existing;
+    const sequence = ++this.nextSequence;
+    this.dbSequence.set(rowid, sequence);
+    return sequence;
   }
 
   /** Returns false when the message was already enqueued (Discord redelivery). */
@@ -66,7 +74,7 @@ export class Queue {
     const r = this.db
       .prepare('INSERT OR IGNORE INTO jobs (id, lane, envelope) VALUES (?, ?, ?)')
       .run(e.id, laneOf(e), JSON.stringify(e));
-    if (r.changes === 1) this.dbSequence.set(Number(r.lastInsertRowid), ++this.nextSequence);
+    if (r.changes === 1) this.assignDbSequence(Number(r.lastInsertRowid));
     return r.changes === 1;
   }
 
@@ -93,11 +101,7 @@ export class Queue {
         .all() as { rowid: number; lane: string; envelope: string }[];
       for (const row of dbQueued) {
         if (busyLanes.has(row.lane)) continue;
-        let sequence = this.dbSequence.get(row.rowid);
-        if (sequence === undefined) {
-          sequence = ++this.nextSequence;
-          this.dbSequence.set(row.rowid, sequence);
-        }
+        const sequence = this.assignDbSequence(row.rowid);
         candidates.push({ kind: 'database', ...row, sequence });
       }
       for (const [rowid, entry] of this.ephemeral) {
@@ -146,6 +150,8 @@ export class Queue {
 
   done(rowid: number): void {
     if (rowid < 0) {
+      const entry = this.ephemeral.get(rowid);
+      if (entry) this.ephemeralIds.delete(entry.job.envelope.id);
       this.ephemeral.delete(rowid);
       return;
     }
@@ -154,6 +160,8 @@ export class Queue {
 
   fail(rowid: number, error: string): void {
     if (rowid < 0) {
+      const entry = this.ephemeral.get(rowid);
+      if (entry) this.ephemeralIds.delete(entry.job.envelope.id);
       this.ephemeral.delete(rowid);
       return;
     }

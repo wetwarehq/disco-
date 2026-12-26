@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { delegate, handoff, laneOf, MAX_HOPS, type Envelope } from '../src/envelope.js';
 import { Queue } from '../src/queue/queue.js';
 
@@ -70,16 +70,49 @@ describe('Queue', () => {
       expect(q.recover()).toEqual({ interrupted: [], resume: [] });
 
       const job = q.claim(1)!;
-      expect(job.rowid).toBe(-1);
+      expect(job.rowid).toBeLessThan(0);
       q.setResponse(job.rowid, 'answer');
       q.markSent(job.rowid, 1);
       expect(job).toMatchObject({ response: 'answer', sent: 1 });
       expect(q.claim(1)).toBeNull();
       q.done(job.rowid);
-      expect(q.enqueue(ephemeral)).toBe(false);
+      expect(q.enqueue(ephemeral)).toBe(true);
+      const redelivery = q.claim(1)!;
+      q.fail(redelivery.rowid, 'failure');
+      expect(q.enqueue(ephemeral)).toBe(true);
+      q.done(q.claim(1)!.rowid);
       expect(q.claim(1)).toBeNull();
       expect((db.prepare('SELECT count(*) AS n FROM jobs').get() as { n: number }).n).toBe(0);
     });
+  });
+
+  it('preserves FIFO across DB and ephemeral enqueues', () => {
+    const q = new Queue(':memory:');
+    q.enqueue(env('A', { channelId: 'c-a' }));
+    q.enqueue(env('E', { channelId: 'c-e', ephemeral: true }));
+    q.enqueue(env('B', { channelId: 'c-b' }));
+
+    for (const expected of ['A', 'E', 'B']) {
+      const job = q.claim(1)!;
+      expect(job.envelope.id).toBe(expected);
+      q.done(job.rowid);
+    }
+    expect(q.claim(1)).toBeNull();
+  });
+
+  it('uses timestamp rowids whose longest supported delivery nonce fits Discord', () => {
+    const now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const q = new Queue(':memory:');
+    try {
+      q.enqueue(env('ephemeral', { ephemeral: true }));
+      const rowid = q.claim(1)!.rowid;
+      expect(rowid).toBe(-now);
+      expect(`${rowid}-9999999999`).toHaveLength(25);
+    } finally {
+      q.close();
+      nowSpy.mockRestore();
+    }
   });
 
   it('serializes a lane shared by ephemeral and database jobs', () => {
@@ -88,7 +121,7 @@ describe('Queue', () => {
     q.enqueue(env('database'));
 
     const first = q.claim(4)!;
-    expect(first.rowid).toBe(-1);
+    expect(first.rowid).toBeLessThan(0);
     expect(q.claim(4)).toBeNull();
 
     q.done(first.rowid);

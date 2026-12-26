@@ -90,7 +90,7 @@ export class VoiceSession {
         await entersState(this.player, AudioPlayerStatus.Idle, 120_000);
       })
       .catch((error) => {
-        if (!ephemeral) this.onError(error);
+        this.onError(ephemeral ? new Error('voice playback failed') : error);
       });
     return this.speech;
   }
