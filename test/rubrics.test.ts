@@ -221,6 +221,8 @@ describe('resolveTarget', () => {
     expect(resolved.text).toContain('# A pull request\n\n');
     expect(resolved.text.match(/B/g)?.length).toBe(6_000);
     expect(resolved.text.match(/D/g)?.length).toBe(16_000);
+    expect(resolved.text).toContain('[truncated: showing 6000 of 30000 characters; later changes are not included]');
+    expect(resolved.text).toContain('[truncated: showing 16000 of 17000 characters; later changes are not included]');
     expect(calls.map((call) => call.url)).toEqual([
       'https://api.github.com/repos/org/repo/pulls/27',
       'https://api.github.com/repos/org/repo/pulls/27',
@@ -230,6 +232,14 @@ describe('resolveTarget', () => {
       expect(new Headers(call.init?.headers).get('user-agent')).toBe('disco');
       expect(call.init?.signal).toBeDefined();
     }
+  });
+
+  it('marks truncation of the total target text', async () => {
+    const target = 'x'.repeat(30_000);
+    const resolved = await resolveTarget(target);
+
+    expect(resolved.text.startsWith('x'.repeat(24_000))).toBe(true);
+    expect(resolved.text).toContain('[truncated: showing 24000 of 30000 characters; later changes are not included]');
   });
 
   it('fetches repository README content without sending an unset token', async () => {

@@ -183,6 +183,13 @@ function capped(value: string, max: number): string {
   return value.slice(0, max).toWellFormed();
 }
 
+function cappedTarget(value: string, max: number): string {
+  const text = value.toWellFormed();
+  if (text.length <= max) return text;
+  const shown = text.slice(0, max).toWellFormed();
+  return `${shown}\n[truncated: showing ${shown.length} of ${text.length} characters; later changes are not included]`;
+}
+
 function githubHeaders(token: string | undefined, accept: string): Record<string, string> {
   return {
     Accept: accept,
@@ -224,7 +231,7 @@ export async function resolveTarget(
     return {
       kind: 'issue',
       label: `${issue.identifier}: ${issue.title}`,
-      text: capped(`# ${issue.identifier} ${issue.title}\n\n${issue.description}`, MAX_TARGET_TEXT),
+      text: cappedTarget(`# ${issue.identifier} ${issue.title}\n\n${issue.description}`, MAX_TARGET_TEXT),
     };
   }
 
@@ -244,12 +251,12 @@ export async function resolveTarget(
       const details: unknown = await detailsResponse.json();
       if (!isRecord(details)) throw new Error('GitHub returned invalid pull request data');
       const title = typeof details.title === 'string' ? details.title : '';
-      const body = typeof details.body === 'string' ? capped(details.body, 6_000) : '';
-      const diff = capped(await diffResponse.text(), MAX_PULL_DIFF);
+      const body = typeof details.body === 'string' ? cappedTarget(details.body, 6_000) : '';
+      const diff = cappedTarget(await diffResponse.text(), MAX_PULL_DIFF);
       return {
         kind: 'pr',
         label: `${owner}/${repo}#${number}`,
-        text: capped(`# ${title}\n\n${body}\n\n${diff}`, MAX_TARGET_TEXT),
+        text: cappedTarget(`# ${title}\n\n${body}\n\n${diff}`, MAX_TARGET_TEXT),
       };
     }
 
@@ -265,12 +272,12 @@ export async function resolveTarget(
       return {
         kind: 'repo',
         label: `${owner}/${repo}`,
-        text: capped(await readme.text(), MAX_TARGET_TEXT),
+        text: cappedTarget(await readme.text(), MAX_TARGET_TEXT),
       };
     }
   }
 
-  return { kind: 'text', label: capped(target, 60), text: capped(target, MAX_TARGET_TEXT) };
+  return { kind: 'text', label: capped(target, 60), text: cappedTarget(target, MAX_TARGET_TEXT) };
 }
 
 function roundScore(value: number): number {
