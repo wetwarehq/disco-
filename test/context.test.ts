@@ -89,6 +89,26 @@ describe('specbase', () => {
     expect((await loadSpecbase(reader, 'o/r')).rows).toHaveLength(2);
   });
 
+  it('uses README as a router only when both router files are missing', async () => {
+    const calls: string[] = [];
+    const reader = new GitHubReader('t', gh({ 'README.md': 'readme router' }, calls));
+
+    expect((await loadSpecbase(reader, 'o/r')).router).toBe('readme router');
+    expect(calls).toEqual(['ooc/r.og', 'docs/read-repository.md', 'SPEC.md', 'README.md']);
+  });
+
+  it.each([
+    ['docs/read-repository.md', 'router text'],
+    ['SPEC.md', 'spec text'],
+  ])('does not request README when %s exists', async (path, contents) => {
+    const calls: string[] = [];
+    const reader = new GitHubReader('t', gh({ [path]: contents }, calls));
+
+    expect((await loadSpecbase(reader, 'o/r')).router).toBe(contents);
+    expect(calls).toHaveLength(3);
+    expect(calls).not.toContain('README.md');
+  });
+
   it('serves fresh values and coalesces stale refreshes without blocking', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'disco-specbase-cache-'));
     const calls: string[] = [];

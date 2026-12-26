@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { chunk } from '../src/discord/chunk.js';
 import type { Envelope } from '../src/envelope.js';
 import { loadFleet, parseFleet, type Runtime, type TaskModels } from '../src/fleet/config.js';
-import { ContextGate } from '../src/fleet/worker.js';
+import { ContextGate, specbaseRefreshMs } from '../src/fleet/worker.js';
 import { effortOf } from '../src/router/effort.js';
 import { route } from '../src/router/rules.js';
 
@@ -49,6 +49,11 @@ const modelFleet = (over: {
   });
 
 describe('route', () => {
+  it('refreshes specbases less often when GitHub is unauthenticated', () => {
+    expect(specbaseRefreshMs('token')).toBe(10 * 60_000);
+    expect(specbaseRefreshMs()).toBe(60 * 60_000);
+  });
+
   it('binds channel to specbases and workdir, thread to session', () => {
     const r = route(env({ channelId: 't9', threadId: 't9' }), fleet, false)!;
     expect(r.specbases).toEqual(['o/r']);
