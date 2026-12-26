@@ -236,6 +236,34 @@ describe('/ask permissions', () => {
     });
     expect(onMessage).not.toHaveBeenCalled();
   });
+
+  it('marks a DM slash /ask envelope ephemeral', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const interaction = {
+      commandName: 'ask',
+      id: 'dm-ask',
+      guildId: null,
+      channelId: 'dm-channel',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: () => true },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Answer privately', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ChatInputCommandInteraction;
+    const handleChatInput = (
+      client as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput.bind(client);
+
+    await handleChatInput(interaction);
+
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ guildId: null, text: 'Answer privately', ephemeral: true }),
+      true,
+    );
+  });
 });
 
 describe('/issue and /comment', () => {
