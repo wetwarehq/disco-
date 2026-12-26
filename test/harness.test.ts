@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agyCommand, agyModel, parseAgy } from '../src/agent/agy.js';
 import { piCommand } from '../src/agent/pi.js';
-import { HARNESSES, runHarness, type HarnessName } from '../src/agent/harness.js';
+import { cleanEphemeralDirs, HARNESSES, runHarness, type HarnessName } from '../src/agent/harness.js';
 import type { AgentRun } from '../src/agent/run.js';
 import { parseFleet, type Runtime } from '../src/fleet/config.js';
 import { route } from '../src/router/rules.js';
@@ -238,6 +238,28 @@ describe('agyCommand', () => {
 describe('ephemeral runHarness', () => {
   const runnerFor = (name: HarnessName, runner: (rt: Runtime, run: AgentRun) => Promise<string>) =>
     name === 'pi' ? { pi: runner } : { agy: runner };
+
+  it('removes orphaned ephemeral directories and ignores a missing temp directory', () => {
+    const cleanupRoot = mkdtempSync(join(tmpdir(), 'disco-clean-eph-'));
+    const tempDir = join(cleanupRoot, 'tmp');
+    const staleDir = join(tempDir, 'eph-stale');
+    const staleFile = join(tempDir, 'eph-file');
+    const keptDir = join(tempDir, 'other');
+    mkdirSync(staleDir, { recursive: true });
+    mkdirSync(keptDir, { recursive: true });
+    writeFileSync(staleFile, 'stale');
+
+    try {
+      cleanEphemeralDirs(cleanupRoot);
+      cleanEphemeralDirs(join(cleanupRoot, 'missing'));
+
+      expect(existsSync(staleDir)).toBe(false);
+      expect(existsSync(staleFile)).toBe(false);
+      expect(existsSync(keptDir)).toBe(true);
+    } finally {
+      rmSync(cleanupRoot, { recursive: true, force: true });
+    }
+  });
 
   it.each(['pi', 'agy'] as const)('creates private temporary paths and removes them after %s succeeds', async (name) => {
     let paths: string[] = [];

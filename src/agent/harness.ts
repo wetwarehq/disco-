@@ -1,5 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
 import { runAgy } from './agy.js';
 import { runPi } from './pi.js';
@@ -8,6 +8,20 @@ import type { AgentRun } from './run.js';
 export type HarnessName = 'pi' | 'agy';
 export const HARNESSES: readonly HarnessName[] = ['pi', 'agy'];
 type HarnessRunner = (rt: Runtime, run: AgentRun) => Promise<string>;
+
+export function cleanEphemeralDirs(dataDir: string): void {
+  const tempDir = resolve(dataDir, 'tmp');
+  let entries: string[];
+  try {
+    entries = readdirSync(tempDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.startsWith('eph-')) rmSync(join(tempDir, entry), { recursive: true, force: true });
+  }
+}
 
 export async function withFallback(
   attempt: (model: string) => Promise<string>,
