@@ -56,8 +56,10 @@ export function buildPrompt(e: Envelope, p: PromptParts): Prompt {
   ]
     .filter(Boolean)
     .join('\n\n');
-  const turnContextBody = [selected, e.voice ? VOICE_NOTE : '', ...(p.turnContext ?? [])].filter(Boolean).join('\n\n');
-  const turnContext = capTurnContext(turnContextBody);
+  const rest = [e.voice ? VOICE_NOTE : '', ...(p.turnContext ?? [])];
+  const selectedBudget = Math.max(0, TURN_CONTEXT_MAX_BYTES - Buffer.byteLength(rest.join('\n\n'), 'utf8') - 64);
+  const cappedSelected = capTurnContext(selected, selectedBudget);
+  const turnContext = [cappedSelected, ...rest].filter(Boolean).join('\n\n');
   const message = `[${e.userName}] ${e.text.replace(/<(\/?)turn-context/gi, '&lt;$1turn-context')}`;
   const files = e.attachments
     .map((a) => `- ${a.name.replace(/<(\/?)turn-context/gi, '&lt;$1turn-context')}: ${a.url}`)
@@ -73,13 +75,13 @@ export function buildPrompt(e: Envelope, p: PromptParts): Prompt {
   return { system, user };
 }
 
-function capTurnContext(value: string): string {
-  if (Buffer.byteLength(value, 'utf8') <= TURN_CONTEXT_MAX_BYTES) return value;
+function capTurnContext(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value;
   const characters: string[] = [];
   let bytes = 0;
   for (const character of value) {
     const characterBytes = Buffer.byteLength(character, 'utf8');
-    if (bytes + characterBytes > TURN_CONTEXT_MAX_BYTES) break;
+    if (bytes + characterBytes > maxBytes) break;
     characters.push(character);
     bytes += characterBytes;
   }
