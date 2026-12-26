@@ -54,6 +54,30 @@ Configure `integrations.github.eventsChannelId` and set `GITHUB_WEBHOOK_SECRET` 
 
 `deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
 
+## Central webhook
+
+Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is separate from `HTTP_TOKEN`; store it in the sealed keystore, not a plaintext environment file. When `HOOK_TOKEN` is unset, `/hook` returns 404. `GET /cli` serves the secret-free shell client.
+
+| Command | Arguments |
+| --- | --- |
+| `ask` | `text`, optional `session` and `bot` |
+| `research` | `subject`, optional `depth` (`quick` or `deep`) and Linear `issue` |
+| `issue` | `title`, optional `description` |
+| `comment` | Linear `issue` and `text` |
+| `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
+| `image` | `prompt`, optional `style` |
+| `video` | `prompt`, optional `style` |
+
+Requests use `{"cmd":"ask","args":{"text":"..."}}` and `Authorization: Bearer $DISCO_HOOK_TOKEN`. Add an optional top-level `channel` to echo successful non-build results into Discord. Text replies default to JSON; `Accept: text/plain` returns the primary reply, report, or link. Image and video requests can use `Accept: application/octet-stream` to receive the attachment bytes with a filename and content type. Echo delivery failures are reported as `echo: "failed"` without failing the command. `HOOK_TOKEN` is host-only and is not passed to Pi, agy, or their sandboxes.
+
+Install the CLI:
+
+```bash
+curl -fsSL https://disco.getwetware.xyz/cli -o ~/.local/bin/disco && chmod +x ~/.local/bin/disco
+```
+
+Set `DISCO_HOOK_TOKEN`, then run commands such as `disco ask "what is WET-198?"`, `disco research "agentic model routing" --depth quick`, or `disco image "a blue bird" --out bird.png`. Use `--channel ID` to echo the result and `--json` for JSON output on text commands. Image and video commands save the returned file, using the server filename unless `--out` is provided. Run `disco help` for the full usage.
+
 ## Discord Activities
 
 When `APPS_PUBLISH_TOKEN` is set, the daemon publishes a changed `./public-app/` directory after an agent run if it contains a root `index.html`. The app is uploaded as static files; the agent contract requires local dependencies and forbids CDN or other external URLs. `APPS_URL` defaults to `https://apps.getwetware.xyz`. Use the same token value for the daemon's `APPS_PUBLISH_TOKEN` and the Worker secret `PUBLISH_TOKEN`; publishing is disabled when the daemon token is unset.

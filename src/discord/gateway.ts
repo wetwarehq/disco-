@@ -27,6 +27,7 @@ import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
 import { imageCommand, registerCommands, rollCommand, slashEnvelope, stripMentions, videoCommand } from './commands.js';
+import { researchFileName } from './research-file.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 const MAX_VIDEO_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -53,17 +54,6 @@ function errorCode(error: unknown): string | number | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
   const code = error.code;
   return typeof code === 'string' || typeof code === 'number' ? code : undefined;
-}
-
-function researchFileName(subject: string): string {
-  const slug =
-    subject
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 60)
-      .replace(/-+$/g, '') || 'report';
-  return `research-${slug}.md`;
 }
 
 function canStartResearchThread(interaction: ChatInputCommandInteraction): boolean {
@@ -858,11 +848,31 @@ export class BotClient {
   private async sendChannelMessage(channelId: string, content: string): Promise<void> {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-    await channel.send({ content, allowedMentions: { parse: [] } });
+    for (const part of chunk(content, DISCORD_LIMIT)) {
+      await channel.send({ content: part, allowedMentions: { parse: [] } });
+    }
   }
 
   notify(channelId: string, content: string): Promise<void> {
     return this.sendChannelMessage(channelId, content);
+  }
+
+  async notifyFile(
+    channelId: string,
+    content: string,
+    file: { attachment: Buffer; name: string },
+  ): Promise<void> {
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+    const parts = chunk(content, DISCORD_LIMIT);
+    await channel.send({
+      content: parts[0] ?? '',
+      files: [file],
+      allowedMentions: { parse: [] },
+    });
+    for (const part of parts.slice(1)) {
+      await channel.send({ content: part, allowedMentions: { parse: [] } });
+    }
   }
 
   private async runImageRequest(

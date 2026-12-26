@@ -107,6 +107,7 @@ export interface Runtime {
   linearWebhookSecret?: string;
   openrouterApiKey?: string;
   alphaxivApiKey?: string;
+  hookToken?: string;
   klingApiKey?: string;
   openartToken?: string;
   openartBin?: string;
@@ -328,6 +329,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     linearWebhookSecret: env.LINEAR_WEBHOOK_SECRET,
     openrouterApiKey: env.OPENROUTER_API_KEY,
     alphaxivApiKey: env.ALPHAXIV_API_KEY,
+    hookToken: env.HOOK_TOKEN,
     klingApiKey: env.KLING_API_KEY,
     openartToken: env.OPENART_TOKEN,
     openartBin: env.OPENART_BIN || 'openart',

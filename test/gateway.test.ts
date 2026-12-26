@@ -660,6 +660,21 @@ describe('Linear notification delivery', () => {
 
     expect(send).toHaveBeenCalledWith({ content: '@everyone', allowedMentions: { parse: [] } });
   });
+
+  it('sends file notifications with mentions disabled', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const send = vi.fn(async () => {});
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue({ isSendable: () => true, send } as never);
+    const file = { attachment: Buffer.from('report'), name: 'research-report.md' };
+
+    await client.notifyFile('channel-1', '**Research (hook):** topic', file);
+
+    expect(send).toHaveBeenCalledWith({
+      content: '**Research (hook):** topic',
+      files: [file],
+      allowedMentions: { parse: [] },
+    });
+  });
 });
 
 describe('persona helpers', () => {
