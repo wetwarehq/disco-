@@ -446,10 +446,11 @@ describe('/research', () => {
     expect(startThread).toHaveBeenCalledWith({ name: 'frontier-topic-research-🧵', autoArchiveDuration: 1440 });
   });
 
-  it('falls back to reply chunks when thread attachment permission is missing', async () => {
+  it('falls back to reply chunks without naming when thread attachment permission is missing', async () => {
     const report = 'x'.repeat(DISCORD_LIMIT + 1);
     const runResearch = vi.fn(async () => report);
-    client = makeClient(runResearch);
+    const nameThread = vi.fn(async () => 'frontier-topic-🧵');
+    client = makeClient(runResearch, null, nameThread);
     const { interaction, mocks } = makeInteraction('frontier topic', null);
     const startThread = vi.fn(async () => ({ send: vi.fn(async (_options: unknown) => {}) }));
     mocks.guildId = 'guild-id';
@@ -465,7 +466,9 @@ describe('/research', () => {
     expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.CreatePublicThreads);
     expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessagesInThreads);
     expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    expect(mocks.appPermissions.has).toHaveBeenCalledTimes(3);
     expect(startThread).not.toHaveBeenCalled();
+    expect(nameThread).not.toHaveBeenCalled();
     expect(mocks.editReply).toHaveBeenCalledWith({
       content: chunks[0],
       allowedMentions: { parse: [] },

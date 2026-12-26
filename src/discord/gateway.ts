@@ -707,13 +707,14 @@ export class BotClient {
     }
 
     await interaction.deferReply();
+    const canStartThread = canStartResearchThread(interaction);
     let researchResult: { subject: string; report: string; chunks: string[]; namePromise: Promise<string> };
     const requestedDepth = interaction.options.getString('depth');
     const depth = requestedDepth === 'quick' || requestedDepth === 'deep' ? requestedDepth : 'deep';
     try {
       if (!this.research) throw new Error('research unavailable');
       const subject = interaction.options.getString('subject', true).trim();
-      const namePromise = this.nameThread
+      const namePromise = canStartThread && this.nameThread
         ? this.nameThread(subject)
         : Promise.resolve(fallbackThreadName(subject));
       void namePromise.catch(() => {});
@@ -741,7 +742,7 @@ export class BotClient {
     };
     let sendLinearStatus = (content: string) =>
       interaction.followUp({ content, allowedMentions: { parse: [] } });
-    if (!canStartResearchThread(interaction)) {
+    if (!canStartThread) {
       await sendReplyChunks();
     } else {
       try {
