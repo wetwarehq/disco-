@@ -351,11 +351,33 @@ describe('/research', () => {
     expect(comment).toHaveBeenCalledWith('WET-198', `${report}\n\n— requested by alice via Discord`);
     expect(discordMessages.map((message) => message.content)).toEqual([
       ...chunks,
-      'Commented on **WET-198**: <https://linear.app/comment/1>',
+      'Posted to **WET-198**: <https://linear.app/comment/1>',
     ]);
+    expect(mocks.editReply.mock.invocationCallOrder[0]).toBeLessThan(comment.mock.invocationCallOrder[0]);
     expect(discordMessages.every((message) => message.content.length <= 2000)).toBe(true);
     expect(discordMessages.every((message) => Boolean(message.allowedMentions))).toBe(true);
     expect(mocks.editReply).toHaveBeenCalledWith({ content: chunks[0], allowedMentions: { parse: [] } });
+  });
+
+  it('delivers the report when a Linear comment fails', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const report = '### research::frontier (2026-12-26)\n\nThe finished report.';
+    const runResearch = vi.fn(async () => report);
+    const comment = vi.fn(async () => {
+      throw new Error('Linear unavailable');
+    });
+    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
+    const { interaction, mocks } = makeInteraction('frontier topic', 'WET-198');
+
+    await handle(client, interaction);
+
+    expect(mocks.editReply).toHaveBeenCalledWith({ content: report, allowedMentions: { parse: [] } });
+    expect(mocks.followUp).toHaveBeenCalledWith({
+      content: 'Linear comment failed.',
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.editReply.mock.invocationCallOrder[0]).toBeLessThan(mocks.followUp.mock.invocationCallOrder[0]);
+    expect(log.mock.calls.flat().join(' ')).toContain('Linear unavailable');
   });
 
   it('returns a generic failure and does not log thrown secret text', async () => {

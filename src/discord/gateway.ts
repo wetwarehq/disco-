@@ -605,32 +605,40 @@ export class BotClient {
     }
 
     await interaction.deferReply();
+    let report: string;
+    let chunks: string[];
     try {
       if (!this.research) throw new Error('research unavailable');
       const subject = interaction.options.getString('subject', true).trim();
-      const report = await this.research(subject);
-      const comment =
-        issue && this.linear
-          ? await this.linear.client.comment(
-              issue,
-              `${report}\n\n— requested by ${interaction.user.username} via Discord`,
-            )
-          : null;
-      const chunks = chunk(report, DISCORD_LIMIT);
+      report = await this.research(subject);
+      chunks = chunk(report, DISCORD_LIMIT);
       if (chunks.length === 0) throw new Error('empty research response');
-      await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
-      for (const part of chunks.slice(1)) {
-        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
-      }
-      if (comment && issue) {
-        await interaction.followUp({
-          content: `Commented on **${issue}**: <${comment.url}>`,
-          allowedMentions: { parse: [] },
-        });
-      }
     } catch {
       log('research failed', { bot: this.bot.name, command: 'research' });
       await interaction.editReply({ content: 'Research failed.', allowedMentions: { parse: [] } });
+      return;
+    }
+
+    await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
+    for (const part of chunks.slice(1)) {
+      await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+    }
+    if (issue && this.linear) {
+      let comment: { url: string };
+      try {
+        comment = await this.linear.client.comment(
+          issue,
+          `${report}\n\n— requested by ${interaction.user.username} via Discord`,
+        );
+      } catch (error) {
+        log('research Linear comment failed', { bot: this.bot.name, issue, error: errorMessage(error) });
+        await interaction.followUp({ content: 'Linear comment failed.', allowedMentions: { parse: [] } });
+        return;
+      }
+      await interaction.followUp({
+        content: `Posted to **${issue}**: <${comment.url}>`,
+        allowedMentions: { parse: [] },
+      });
     }
   }
 
