@@ -107,6 +107,7 @@ export interface Runtime {
   httpHost: string;
   appsUrl: string;
   appsToken?: string;
+  keystoreFile: string;
   setupCodeFile: string;
   secretsFile: string;
   classifierModel?: string;
@@ -251,6 +252,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     httpHost: env.HTTP_HOST || '127.0.0.1',
     appsUrl: env.APPS_URL?.replace(/\/+$/, '') || 'https://apps.getwetware.xyz',
     appsToken: env.APPS_PUBLISH_TOKEN,
+    keystoreFile: env.KEYSTORE_FILE || join(dataDir, 'keystore.sealed'),
     setupCodeFile: env.SETUP_CODE_FILE ?? join(dataDir, 'setup-code'),
     secretsFile: env.SECRETS_FILE ?? join(dataDir, 'secrets.env'),
     classifierModel: env.CLASSIFIER_MODEL,

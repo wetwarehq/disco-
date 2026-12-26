@@ -94,7 +94,25 @@ When `HTTP_TOKEN` is configured, `GET /setup` serves a TLS-protected form for `V
 sudo -u disco -H env HOME=/opt/disco DATA_DIR=/var/lib/disco pnpm exec tsx scripts/setup-code.ts
 ```
 
-The command prints the code and setup URL. Submit the code and secrets at that URL; the code is single-use, and five incorrect attempts invalidate it. The code file stores only its hash, expiry, and failed-attempt count. Submitted values are trimmed and saved with mode `0600` to `${DATA_DIR}/secrets.env`; the deployed systemd unit loads this optional file on restart, so restart `disco` after saving. `SETUP_CODE_FILE` and `SECRETS_FILE` can override the default paths.
+The command prints the code and setup URL. Submit the code and secrets at that URL; the code is single-use, and five incorrect attempts invalidate it. The code file stores only its hash, expiry, and failed-attempt count. Submitted values are sealed into `keystore.sealed` when that store exists; otherwise they are trimmed and saved with mode `0600` to `${DATA_DIR}/secrets.env`, which the deployed systemd unit loads on restart. `SETUP_CODE_FILE` and `SECRETS_FILE` can override the plaintext fallback paths.
+
+## Keystore
+
+The sealed keystore protects secrets in copies or backups of the data and configuration directories, including values saved by `/setup`; it does not protect against root on the host and does not use a TPM. Without a `keystore.sealed` file, the legacy plaintext environment files continue to work.
+
+For migration, create the key as root so it remains root-owned and readable only by root, initialize the store, import both plaintext files, then transfer the store to the service user:
+
+```sh
+sudo install -d -m 0700 /etc/credstore
+sudo node dist/keystore/cli.js init --key /etc/credstore/disco.keystore.key --store /var/lib/disco/keystore.sealed
+sudo node dist/keystore/cli.js import --store /var/lib/disco/keystore.sealed /etc/disco/env /var/lib/disco/secrets.env
+sudo chown disco:disco /var/lib/disco/keystore.sealed
+sudo chmod 0600 /var/lib/disco/keystore.sealed
+sudo systemctl restart disco
+journalctl -u disco -n 50 --no-pager  # verify "keystore loaded"
+```
+
+After confirming the log, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
 ## Voice
 

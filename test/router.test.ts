@@ -448,6 +448,7 @@ describe('piCommand', () => {
     process.env.DISCORD_TOKEN_X = 'secret';
     const c = piCommand({
       dataDir, setupCodeFile: join(dataDir, 'setup-code'), secretsFile: join(dataDir, 'secrets.env'),
+      keystoreFile: join(dataDir, 'keystore.sealed'),
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
       httpPort: 8787, httpHost: '127.0.0.1', openrouterApiKey: 'k',
@@ -459,6 +460,7 @@ describe('piCommand', () => {
   it('wraps Pi in docker when a sandbox image is set', () => {
     const c = piCommand({
       dataDir, setupCodeFile: join(dataDir, 'setup-code'), secretsFile: join(dataDir, 'secrets.env'),
+      keystoreFile: join(dataDir, 'keystore.sealed'),
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
       httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi',
@@ -472,6 +474,7 @@ describe('piCommand', () => {
     const workPath = join(dataDir, 'tmp', 'frontend-work');
     const c = piCommand({
       dataDir, setupCodeFile: join(dataDir, 'setup-code'), secretsFile: join(dataDir, 'secrets.env'),
+      keystoreFile: join(dataDir, 'keystore.sealed'),
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
       httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi',

@@ -11,6 +11,7 @@ import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
+import { applyKeystore } from './keystore/store.js';
 import { Queue, type Job } from './queue/queue.js';
 import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
@@ -18,6 +19,7 @@ import { makeImage, type ImageInput } from './tools/image.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 
+applyKeystore(process.env);
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
@@ -320,7 +322,12 @@ if (rt.httpToken) {
     token: rt.httpToken,
     fleet,
     answer,
-    setup: { codeFile: rt.setupCodeFile, secretsFile: rt.secretsFile, allowed: SETUP_KEYS },
+    setup: {
+      codeFile: rt.setupCodeFile,
+      secretsFile: rt.secretsFile,
+      keystoreFile: rt.keystoreFile,
+      allowed: SETUP_KEYS,
+    },
   });
   httpServer.listen(rt.httpPort, rt.httpHost, () => log('http online', { host: rt.httpHost, port: rt.httpPort }));
 }

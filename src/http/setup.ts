@@ -1,7 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, dirname, join } from 'node:path';
+import { sealInto } from '../keystore/store.js';
 
 export const SETUP_KEYS = ['VERCEL_TOKEN', 'DISCORD_CLIENT_SECRET_DISCO'] as const;
 
@@ -10,6 +11,7 @@ type SetupKey = (typeof SETUP_KEYS)[number];
 export interface SetupDeps {
   codeFile: string;
   secretsFile: string;
+  keystoreFile?: string;
   allowed: readonly string[];
   now?: () => number;
 }
@@ -239,7 +241,11 @@ export async function handleSetupRequest(req: IncomingMessage, res: ServerRespon
       const value = raw.trim();
       if (value) values.set(key, value);
     }
-    mergeSecrets(deps.secretsFile, values);
+    if (deps.keystoreFile && existsSync(deps.keystoreFile)) {
+      sealInto(deps.keystoreFile, Object.fromEntries(values));
+    } else {
+      mergeSecrets(deps.secretsFile, values);
+    }
     removeCodeFile(deps.codeFile);
     sendHtml(res, 200, messageHtml(`Saved: ${[...values.keys()].join(', ')}`));
   } catch (error) {
