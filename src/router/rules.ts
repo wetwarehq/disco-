@@ -1,6 +1,7 @@
 import type { Envelope } from '../envelope.js';
 import type { HarnessName } from '../agent/harness.js';
 import type { BotConfig, FleetConfig, PersonaConfig } from '../fleet/config.js';
+import { capEffort, effortOf, type Effort } from './effort.js';
 import { taskOf, type Task } from './task.js';
 
 export interface Route {
@@ -9,6 +10,7 @@ export interface Route {
   harness: HarnessName;
   task: Task;
   model: string;
+  effort: Effort;
   fallback?: string;
   specbases: string[];
   /** Folder name for the working tree. */
@@ -32,6 +34,10 @@ export function route(e: Envelope, fleet: FleetConfig, mentioned: boolean): Rout
   const task = persona?.task ?? taskOf(e.text);
   const pinnedModel = binding?.model ?? persona?.model ?? bot.model;
   const model = pinnedModel ?? bot.models?.[task] ?? fleet.defaults.models?.[task] ?? fleet.defaults.model;
+  const pinnedEffort = [binding?.effort, persona?.effort, bot.effort, fleet.defaults.effort].find(
+    (value): value is Effort => value !== undefined && value !== 'auto',
+  );
+  const effort = capEffort(pinnedEffort ?? effortOf(e, task), fleet.defaults.maxEffort ?? 'max');
   const configuredFallback =
     pinnedModel === undefined ? bot.fallbacks?.[task] ?? fleet.defaults.fallbacks?.[task] : undefined;
   return {
@@ -40,6 +46,7 @@ export function route(e: Envelope, fleet: FleetConfig, mentioned: boolean): Rout
     harness: persona?.harness ?? binding?.harness ?? bot.harness ?? fleet.defaults.harness ?? 'pi',
     task,
     model,
+    effort,
     fallback: configuredFallback === model ? undefined : configuredFallback,
     specbases: persona?.specbases ?? binding?.specbases ?? fleet.defaults.specbases,
     workdir: safe(`${bot.name}-${binding?.workdir ?? e.parentChannelId}`),

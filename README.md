@@ -25,6 +25,12 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
 - **Context.** For each bound specbase the daemon reads `ooc/<repo>.og`, `docs/read-repository.md` (or `SPEC.md`). The router and index rows form a stable prompt prefix; only the nodes that match the message are added. Open Linear issues are added only when the message names one or shares title words. If keywords match nothing and `CLASSIFIER_MODEL` is set, that model picks the nodes.
 - **Prompt safety.** Discord text is only ever the user turn. The selected harness receives the model API key, not Discord, GitHub, or Linear credentials.
 
+## Reasoning effort
+
+Effort starts from the task: conversation uses `low`, engineering and representation use `medium`, and planning and simulation use `high`. Voice turns always use `low`. Explicit requests to think hard, go deep, be rigorous, or prove something select `max`; quick or brief requests select `low`. Requests over 600 characters, code fences, and stack traces add one level up to `xhigh`; conversation also bumps over 280 characters or at least two question marks. Automatic bumps never reach `max`.
+
+Set `effort` on a channel, persona, bot, or in `defaults`; the first non-`auto` value wins in that order. `auto` uses the per-turn rules. `defaults.maxEffort` caps the selected effort and defaults to `max`. Pi receives the selected value as `--thinking`; agy maps `off` and `minimal` to `low`.
+
 ## Agent harness
 
 - Set `harness` to `pi` or `agy` in `defaults`, a bot, or a channel binding; precedence is channel, then bot, then defaults, then `pi`.

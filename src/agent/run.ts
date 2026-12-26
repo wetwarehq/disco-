@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { Effort } from '../router/effort.js';
 
 export interface Command {
   cmd: string;
@@ -13,6 +14,7 @@ export interface AgentRun {
   workPath?: string;
   session: string;
   model: string;
+  effort?: Effort;
   prompt: { system: string; user: string };
   signal?: AbortSignal;
 }

@@ -26,6 +26,7 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
     '--continue',
     '--no-approve',
     '--append-system-prompt', `${sessionPath}/system.md`,
+    ...(run.effort !== undefined ? ['--thinking', run.effort] : []),
     '--', run.prompt.user,
   ];
   const env: NodeJS.ProcessEnv = {
