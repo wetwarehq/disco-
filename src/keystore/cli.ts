@@ -43,7 +43,9 @@ function parseEnvFile(content: string, filename: string, values: Record<string, 
     const name = line.slice(0, separator).trim();
     if (!SECRET_NAME.test(name)) throw new Error(`invalid secret name on line ${index + 1} in ${filename}`);
     let value = line.slice(separator + 1).trim();
-    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.slice(1, -1).replace(/\\\\|\\["$`]/g, (escaped) => (escaped === '\\\\' ? '\\' : escaped.slice(1)));
+    } else if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
       value = value.slice(1, -1);
     }
     values[name] = value;

@@ -105,13 +105,16 @@ describe('keystore store and CLI', () => {
     const envPath = join(directory, 'secrets.env');
     writeFileSync(
       envPath,
-      '# comment\n\nPLAIN=value\nDOUBLE=\"quoted=value\"\nSINGLE=\'another=value\'\nUNQUOTED=a=b=c\n',
+      '# comment\n\nPLAIN=value\nDOUBLE=\"quoted=value\"\nSINGLE=\'another=value\'\nUNQUOTED=a=b=c\nA=\"x\\\\y\\"z\"\nB=\'x\\\\y\'\nC=\"keep\\q dollar\\$ tick\\`\"\n',
     );
     expect(parseEnvFiles([envPath])).toEqual({
       PLAIN: 'value',
       DOUBLE: 'quoted=value',
       SINGLE: 'another=value',
       UNQUOTED: 'a=b=c',
+      A: 'x\\y"z',
+      B: 'x\\\\y',
+      C: 'keep\\q dollar$ tick`',
     });
   });
 
