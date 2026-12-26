@@ -227,6 +227,10 @@ if [ "$command" = image ] || [ "$command" = video ]; then
         exit 1
         ;;
     esac
+    if [ -z "$out" ] && [ -e "$saved_path" ]; then
+      printf 'disco: %s exists\n' "$saved_path" >&2
+      exit 1
+    fi
   fi
   mv "$response_file" "$saved_path"
   printf '%s\n' "$saved_path"

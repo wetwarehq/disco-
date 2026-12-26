@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Envelope } from '../envelope.js';
 import type { FleetConfig } from '../fleet/config.js';
@@ -93,6 +93,11 @@ function imageMime(extension: string): string {
   const normalized = extension.toLowerCase();
   if (!/^[a-z0-9]{1,8}$/.test(normalized)) throw new HttpError(502, 'image failed');
   return normalized === 'jpg' ? 'image/jpeg' : `image/${normalized}`;
+}
+
+function mediaFilename(cmd: 'image' | 'video', extension: string): string {
+  const timestamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.\d{3}Z$/, '');
+  return `disco-${cmd}-${timestamp}-${randomBytes(2).toString('hex')}.${extension}`;
 }
 
 function echoText(deps: HookDeps, channelId: string, content: string): Promise<void> {
@@ -272,6 +277,7 @@ async function runCommand(
     }
     const extension = result.extension.toLowerCase();
     const mime = imageMime(extension);
+    const filename = mediaFilename('image', extension);
     return {
       status: 200,
       fields: {
@@ -282,13 +288,13 @@ async function runCommand(
         base64: result.bytes.toString('base64'),
       },
       primary: `Prompt: ${result.prompt} · Model: ${result.model}`,
-      media: { bytes: result.bytes, mime, filename: `disco-image.${extension}` },
+      media: { bytes: result.bytes, mime, filename },
       ...(channel
         ? {
             echo: (channelId: string) =>
               echoFile(deps, channelId, `Prompt: ${result.prompt} · Model: ${result.model}`, {
                 attachment: result.bytes,
-                name: `disco-image.${extension}`,
+                name: filename,
               }),
           }
         : {}),
@@ -306,6 +312,7 @@ async function runCommand(
     } catch (error) {
       return toolFailed(cmd, error);
     }
+    const filename = mediaFilename('video', 'mp4');
     return {
       status: 200,
       fields: {
@@ -316,13 +323,13 @@ async function runCommand(
         base64: result.bytes.toString('base64'),
       },
       primary: `Prompt: ${result.prompt} · Model: ${result.model}`,
-      media: { bytes: result.bytes, mime: 'video/mp4', filename: 'disco-video.mp4' },
+      media: { bytes: result.bytes, mime: 'video/mp4', filename },
       ...(channel
         ? {
             echo: (channelId: string) =>
               echoFile(deps, channelId, `Prompt: ${result.prompt} · Model: ${result.model}`, {
                 attachment: result.bytes,
-                name: 'disco-video.mp4',
+                name: filename,
               }),
           }
         : {}),

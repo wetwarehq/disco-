@@ -26,7 +26,7 @@ async function listen() {
     if (body.cmd === 'image') {
       res.writeHead(200, {
         'content-type': 'image/png',
-        'content-disposition': 'attachment; filename="disco-image.png"',
+        'content-disposition': 'attachment; filename="disco-image-20261226-203638-ab12.png"',
       });
       res.end(Buffer.from([0, 1, 2, 255]));
       return;
@@ -118,7 +118,13 @@ describe.skipIf(!available)('bin/disco', () => {
 
     const serverNamed = await runCli(url, tempDir, ['image', 'server name']);
     expect(serverNamed.code).toBe(0);
-    expect(serverNamed.stdout.trim()).toBe('disco-image.png');
-    expect(readFileSync(join(tempDir, 'disco-image.png'))).toEqual(Buffer.from([0, 1, 2, 255]));
+    const serverFilename = 'disco-image-20261226-203638-ab12.png';
+    expect(serverNamed.stdout.trim()).toBe(serverFilename);
+    expect(readFileSync(join(tempDir, serverFilename))).toEqual(Buffer.from([0, 1, 2, 255]));
+
+    const repeated = await runCli(url, tempDir, ['image', 'another bird']);
+    expect(repeated.code).toBe(1);
+    expect(repeated.stderr).toBe(`disco: ${serverFilename} exists\n`);
+    expect(readFileSync(join(tempDir, serverFilename))).toEqual(Buffer.from([0, 1, 2, 255]));
   });
 });

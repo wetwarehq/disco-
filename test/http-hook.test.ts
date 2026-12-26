@@ -437,12 +437,13 @@ describe('POST /hook', () => {
     );
     expect(binary.status).toBe(200);
     expect(binary.headers.get('content-type')).toContain('image/png');
-    expect(binary.headers.get('content-disposition')).toBe('attachment; filename="disco-image.png"');
+    const imageFilename = binary.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1];
+    expect(imageFilename).toMatch(/^disco-image-\d{8}-\d{6}-[0-9a-f]{4}\.png$/);
     expect(binary.headers.get('x-disco-echo')).toBe('sent');
     expect(Buffer.from(await binary.arrayBuffer())).toEqual(bytes);
     expect(notifyFile).toHaveBeenCalledWith(defaultChannel, 'Prompt: generated image prompt · Model: openart/image', {
       attachment: bytes,
-      name: 'disco-image.png',
+      name: imageFilename,
     });
     expect(image).toHaveBeenLastCalledWith({ text: 'blue bird', style: 'anime' });
   });
@@ -474,7 +475,9 @@ describe('POST /hook', () => {
     const binary = await postHook(url, { cmd: 'video', args: { prompt: 'fox' } }, { accept: 'application/octet-stream' });
     expect(binary.status).toBe(200);
     expect(binary.headers.get('content-type')).toContain('video/mp4');
-    expect(binary.headers.get('content-disposition')).toBe('attachment; filename="disco-video.mp4"');
+    expect(binary.headers.get('content-disposition')).toMatch(
+      /attachment; filename="disco-video-\d{8}-\d{6}-[0-9a-f]{4}\.mp4"/,
+    );
     expect(Buffer.from(await binary.arrayBuffer())).toEqual(bytes);
   });
 
