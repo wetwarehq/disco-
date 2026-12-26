@@ -14,6 +14,7 @@ const runtime = (over: Partial<Runtime> = {}): Runtime => ({
   dataDir,
   setupCodeFile: join(dataDir, 'setup-code'),
   secretsFile: join(dataDir, 'secrets.env'),
+  keystoreFile: join(dataDir, 'keystore.sealed'),
   appsUrl: 'https://apps.getwetware.xyz',
   piBin: 'pi',
   agyBin: '/home/ubuntu/.local/bin/agy',

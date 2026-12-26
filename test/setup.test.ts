@@ -7,16 +7,21 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadRuntime } from '../src/fleet/config.js';
 import { createHttpServer } from '../src/http/server.js';
 import { issueCode, SETUP_KEYS, type SetupDeps } from '../src/http/setup.js';
+import { generateKeys } from '../src/keystore/seal.js';
+import { createEmptyStore, openStore } from '../src/keystore/store.js';
 
 const servers: Server[] = [];
 const tempDirs: string[] = [];
 
-function setupFiles(now: () => number = () => 1001): { deps: SetupDeps; codeFile: string; secretsFile: string } {
+function setupFiles(
+  now: () => number = () => 1001,
+): { deps: SetupDeps; codeFile: string; secretsFile: string; keystoreFile: string } {
   const directory = mkdtempSync(join(tmpdir(), 'disco-setup-'));
   tempDirs.push(directory);
   const codeFile = join(directory, 'setup-code');
   const secretsFile = join(directory, 'secrets.env');
-  return { deps: { codeFile, secretsFile, allowed: SETUP_KEYS, now }, codeFile, secretsFile };
+  const keystoreFile = join(directory, 'keystore.sealed');
+  return { deps: { codeFile, secretsFile, keystoreFile, allowed: SETUP_KEYS, now }, codeFile, secretsFile, keystoreFile };
 }
 
 async function listen(setup?: SetupDeps): Promise<string> {
@@ -78,12 +83,15 @@ describe('setup page', () => {
     const defaults = loadRuntime({ DATA_DIR: '/srv/disco' });
     expect(defaults.setupCodeFile).toBe('/srv/disco/setup-code');
     expect(defaults.secretsFile).toBe('/srv/disco/secrets.env');
+    expect(defaults.keystoreFile).toBe('/srv/disco/keystore.sealed');
+    expect(loadRuntime({ DATA_DIR: '/srv/disco', KEYSTORE_FILE: '' }).keystoreFile).toBe('/srv/disco/keystore.sealed');
     expect(defaults.openartBin).toBe('openart');
     expect(defaults.openartHome).toBe('/srv/disco/openart');
     const configured = loadRuntime({
       DATA_DIR: '/srv/disco',
       SETUP_CODE_FILE: '/run/disco/code',
       SECRETS_FILE: '/run/disco/secrets',
+      KEYSTORE_FILE: '/run/disco/keystore',
       KLING_API_KEY: 'kling-test-key',
       OPENART_TOKEN: 'openart-test-token',
       OPENART_BIN: '/opt/openart',
@@ -91,6 +99,7 @@ describe('setup page', () => {
     });
     expect(configured.setupCodeFile).toBe('/run/disco/code');
     expect(configured.secretsFile).toBe('/run/disco/secrets');
+    expect(configured.keystoreFile).toBe('/run/disco/keystore');
     expect(configured.klingApiKey).toBe('kling-test-key');
     expect(configured.openartToken).toBe('openart-test-token');
     expect(configured.openartBin).toBe('/opt/openart');
@@ -140,6 +149,33 @@ describe('setup page', () => {
       `VERCEL_TOKEN=${vercelToken}\nDISCORD_CLIENT_SECRET_DISCO=${discordSecret}\n`,
     );
     expect(statSync(secretsFile).mode & 0o777).toBe(0o600);
+    expect(existsSync(codeFile)).toBe(false);
+  });
+
+  it('seals submitted setup values when a keystore already exists', async () => {
+    const { deps, codeFile, secretsFile, keystoreFile } = setupFiles();
+    const keys = generateKeys();
+    createEmptyStore(keystoreFile, keys.publicKey);
+    const code = issueCode(codeFile, 60_000, 1000);
+    const url = await listen(deps);
+    const vercelToken = 'sealed-vercel-secret';
+    const discordSecret = 'sealed-discord-secret';
+    const response = await submit(url, {
+      code,
+      VERCEL_TOKEN: vercelToken,
+      DISCORD_CLIENT_SECRET_DISCO: discordSecret,
+    });
+    const html = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(html).toContain('Saved: VERCEL_TOKEN, DISCORD_CLIENT_SECRET_DISCO');
+    expect(html).not.toContain(vercelToken);
+    expect(html).not.toContain(discordSecret);
+    expect(existsSync(secretsFile)).toBe(false);
+    expect(openStore(keystoreFile, keys.privateKey)).toEqual({
+      VERCEL_TOKEN: vercelToken,
+      DISCORD_CLIENT_SECRET_DISCO: discordSecret,
+    });
     expect(existsSync(codeFile)).toBe(false);
   });
 
