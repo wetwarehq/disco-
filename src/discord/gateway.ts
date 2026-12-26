@@ -681,12 +681,15 @@ export class BotClient {
       channel = null;
     }
     if (channel?.isDMBased()) return true;
+    const sendPermission = channel?.isThread()
+      ? PermissionFlagsBits.SendMessagesInThreads
+      : PermissionFlagsBits.SendMessages;
     const permissions =
       channel && this.client.user && 'permissionsFor' in channel
         ? channel.permissionsFor(this.client.user)
         : null;
     if (
-      permissions?.has(PermissionFlagsBits.SendMessages) &&
+      permissions?.has(sendPermission) &&
       permissions.has(PermissionFlagsBits.AttachFiles)
     ) {
       return true;

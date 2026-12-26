@@ -306,6 +306,7 @@ describe('media permissions', () => {
     const permissions = { has: vi.fn((permission: bigint) => permission !== PermissionFlagsBits.AttachFiles) };
     const channel = {
       isDMBased: () => false,
+      isThread: () => false,
       permissionsFor: vi.fn(() => permissions),
     };
     vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
@@ -357,6 +358,55 @@ describe('media permissions', () => {
 
     await expect(canGenerateMedia('dm-channel', reply)).resolves.toBe(true);
     expect(reply).not.toHaveBeenCalled();
+  });
+
+  it('allows media work in writable threads', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const permissions = { has: vi.fn(() => true) };
+    const channel = {
+      isDMBased: () => false,
+      isThread: () => true,
+      permissionsFor: vi.fn(() => permissions),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const canGenerateMedia = (
+      client as unknown as {
+        canGenerateMedia: (channelId: string, reply: (content: string, ephemeral?: boolean) => Promise<unknown>) => Promise<boolean>;
+      }
+    ).canGenerateMedia.bind(client);
+
+    await expect(canGenerateMedia('thread-channel', reply)).resolves.toBe(true);
+
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessagesInThreads);
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    expect(reply).not.toHaveBeenCalled();
+  });
+
+  it('blocks media work in threads without SendMessagesInThreads', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const permissions = {
+      has: vi.fn((permission: bigint) => permission !== PermissionFlagsBits.SendMessagesInThreads),
+    };
+    const channel = {
+      isDMBased: () => false,
+      isThread: () => true,
+      permissionsFor: vi.fn(() => permissions),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const canGenerateMedia = (
+      client as unknown as {
+        canGenerateMedia: (channelId: string, reply: (content: string, ephemeral?: boolean) => Promise<unknown>) => Promise<boolean>;
+      }
+    ).canGenerateMedia.bind(client);
+
+    await expect(canGenerateMedia('thread-channel', reply)).resolves.toBe(false);
+
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessagesInThreads);
+    expect(reply).toHaveBeenCalledWith('I need Attach Files permission here', true);
   });
 });
 
