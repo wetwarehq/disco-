@@ -6,6 +6,9 @@ usage() {
 Usage:
   disco ask "text" [--session S]
   disco research "subject" [--depth quick|deep] [--issue WET-1]
+  disco explain "target"
+  disco check "target"
+  disco confirm "claim" [--depth quick|deep]
   disco rubric NAME "target"
   disco rubrics
   disco issue "title" [--description D]
@@ -64,7 +67,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --depth)
-      [ "$command" = research ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --depth requires quick or deep for research' >&2; exit 2; }
+      { [ "$command" = research ] || [ "$command" = confirm ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --depth requires quick or deep for research or confirm' >&2; exit 2; }
       depth=$2
       shift 2
       ;;
@@ -105,7 +108,7 @@ done
 
 expected_count=1
 case "$command" in
-  ask|research|issue|image|video) expected_count=1 ;;
+  ask|research|explain|check|confirm|issue|image|video) expected_count=1 ;;
   rubric|comment|build) expected_count=2 ;;
   rubrics) expected_count=0 ;;
   *) printf 'disco: unknown command: %s\n' "$command" >&2; usage >&2; exit 2 ;;
@@ -152,6 +155,13 @@ case "$command" in
     append_arg subject "$positional_one"
     [ -z "$depth" ] || append_arg depth "$depth"
     [ -z "$issue" ] || append_arg issue "$issue"
+    ;;
+  explain|check)
+    append_arg target "$positional_one"
+    ;;
+  confirm)
+    append_arg claim "$positional_one"
+    [ -z "$depth" ] || append_arg depth "$depth"
     ;;
   rubric)
     append_arg name "$positional_one"

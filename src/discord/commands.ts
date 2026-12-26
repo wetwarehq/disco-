@@ -71,6 +71,31 @@ export const COMMANDS = [
         ),
     ),
   new SlashCommandBuilder()
+    .setName('explain')
+    .setDescription('Explain a target in plain language')
+    .addStringOption((option) =>
+      option.setName('target').setDescription('Text, Linear issue ID, GitHub PR or repository URL').setRequired(true).setMaxLength(2000),
+    ),
+  new SlashCommandBuilder()
+    .setName('confirm')
+    .setDescription('Check a claim against research sources')
+    .addStringOption((option) => option.setName('claim').setDescription('Claim to check').setRequired(true).setMaxLength(1000))
+    .addStringOption((option) =>
+      option
+        .setName('depth')
+        .setDescription('quick (default) or deep')
+        .addChoices(
+          { name: 'quick', value: 'quick' },
+          { name: 'deep', value: 'deep' },
+        ),
+    ),
+  new SlashCommandBuilder()
+    .setName('check')
+    .setDescription('Check a target for concrete defects')
+    .addStringOption((option) =>
+      option.setName('target').setDescription('Text, Linear issue ID, GitHub PR or repository URL').setRequired(true).setMaxLength(2000),
+    ),
+  new SlashCommandBuilder()
     .setName('build')
     .setDescription('Build a repository change and open a pull request')
     .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo').setRequired(true))

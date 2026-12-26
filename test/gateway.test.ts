@@ -295,6 +295,7 @@ describe('/research', () => {
       null,
       runResearch,
       null,
+      null,
       nameThread,
     );
 
@@ -1287,5 +1288,124 @@ describe('rubric callsigns', () => {
     bot.client.emit(Events.MessageCreate, makeMessage(':)', 'smiley').message as never);
     await flush();
     expect(onMessage).toHaveBeenCalledOnce();
+  });
+});
+
+describe('/explain, /check and /confirm', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const makeClient = (analyze: {
+    explain: (target: string) => Promise<string>;
+    check: (target: string) => Promise<string>;
+    confirm: (claim: string, options?: { depth?: 'quick' | 'deep' }) => Promise<string>;
+  } | null) =>
+    new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      analyze,
+    );
+
+  const makeInteraction = (commandName: 'explain' | 'check' | 'confirm') => {
+    const mocks = {
+      commandName,
+      options: {
+        getString: (name: string) =>
+          name === 'claim' ? 'a claim' : name === 'target' ? 'a target' : null,
+      },
+      reply: vi.fn(async (_options: unknown) => {}),
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async (_options: unknown) => {}),
+      followUp: vi.fn(async (_options: unknown) => {}),
+    };
+    return { interaction: mocks as unknown as ChatInputCommandInteraction, mocks };
+  };
+
+  const handle = (target: BotClient, interaction: ChatInputCommandInteraction) =>
+    (
+      target as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput(interaction);
+
+  const cases = [
+    { command: 'explain', failure: 'Explain failed.' },
+    { command: 'check', failure: 'Check failed.' },
+    { command: 'confirm', failure: 'Confirm failed.' },
+  ] as const;
+
+  it.each(cases)('chunks the $command result into safe replies', async ({ command }) => {
+    const output = 'x'.repeat(DISCORD_LIMIT + 1);
+    const analyze = {
+      explain: vi.fn(async () => output),
+      check: vi.fn(async () => output),
+      confirm: vi.fn(async () => output),
+    };
+    client = makeClient(analyze);
+    const { interaction, mocks } = makeInteraction(command);
+
+    await handle(client, interaction);
+
+    const chunks = chunk(output, DISCORD_LIMIT);
+    expect(mocks.deferReply).toHaveBeenCalledOnce();
+    expect(mocks.editReply).toHaveBeenCalledWith({ content: chunks[0], allowedMentions: { parse: [] } });
+    expect(mocks.followUp).toHaveBeenCalledWith({ content: chunks[1], allowedMentions: { parse: [] } });
+    if (command === 'explain') expect(analyze.explain).toHaveBeenCalledWith('a target');
+    if (command === 'check') expect(analyze.check).toHaveBeenCalledWith('a target');
+    if (command === 'confirm') expect(analyze.confirm).toHaveBeenCalledWith('a claim', { depth: 'quick' });
+  });
+
+  it.each(cases)('hides upstream failures for $command', async ({ command, failure }) => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = new Error('private upstream details');
+    const analyze = {
+      explain: vi.fn(async () => {
+        throw error;
+      }),
+      check: vi.fn(async () => {
+        throw error;
+      }),
+      confirm: vi.fn(async () => {
+        throw error;
+      }),
+    };
+    client = makeClient(analyze);
+    const { interaction, mocks } = makeInteraction(command);
+
+    await handle(client, interaction);
+
+    expect(mocks.editReply).toHaveBeenCalledWith({ content: failure, allowedMentions: { parse: [] } });
+    expect(JSON.stringify(mocks.editReply.mock.calls)).not.toContain('private upstream details');
+  });
+
+  it('reports when analysis tools are not configured', async () => {
+    client = makeClient(null);
+    const { interaction, mocks } = makeInteraction('explain');
+
+    await handle(client, interaction);
+
+    expect(mocks.reply).toHaveBeenCalledWith({
+      content: "/explain isn't configured.",
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.deferReply).not.toHaveBeenCalled();
   });
 });

@@ -11,6 +11,7 @@ import type { ImageInput, ImageResult } from '../src/tools/image.js';
 import type { ResearchOptions } from '../src/tools/research.js';
 import type { VideoInput, VideoResult } from '../src/tools/video.js';
 import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
+import type { AnalyzeRunners } from '../src/tools/analyze.js';
 
 const hookToken = 'test-hook-token';
 const httpToken = 'test-http-token';
@@ -33,6 +34,7 @@ function makeHookDeps(overrides: Partial<HookDeps> = {}): HookDeps {
   return {
     token: hookToken,
     research: null,
+    analyze: null,
     linear: null,
     builds: null,
     image: null,
@@ -596,5 +598,114 @@ describe('rubric hook commands', () => {
     const response = await postHook(url, { cmd: 'rubrics' });
     expect(await response.json()).toMatchObject({ ok: true, cmd: 'rubrics', rubrics: definitions });
     expect(listRubrics).toHaveBeenCalledOnce();
+  });
+});
+
+describe('analysis hook commands', () => {
+  it('runs explain, check and confirm and echoes their primary outputs', async () => {
+    const analyze: AnalyzeRunners = {
+      explain: vi.fn(async (target) => `explanation: ${target}`),
+      check: vi.fn(async (target) => `check: ${target}`),
+      confirm: vi.fn(async (claim, options) => `${options?.depth}: ${claim}`),
+    };
+    const notify = vi.fn(async () => {});
+    const { url } = await listen({ hook: { analyze, notify } });
+
+    const explanation = await postHook(url, {
+      cmd: 'explain',
+      args: { target: 'GitHub PR' },
+      channel: defaultChannel,
+    });
+    expect(explanation.status).toBe(200);
+    expect(await explanation.json()).toEqual({
+      ok: true,
+      cmd: 'explain',
+      output: 'explanation: GitHub PR',
+      echo: 'sent',
+    });
+
+    const checked = await postHook(url, { cmd: 'check', args: { target: 'README' } });
+    expect(checked.status).toBe(200);
+    expect(await checked.json()).toEqual({ ok: true, cmd: 'check', output: 'check: README' });
+
+    const confirmed = await postHook(url, {
+      cmd: 'confirm',
+      args: { claim: 'A claim', depth: 'deep' },
+      channel: defaultChannel,
+    });
+    expect(confirmed.status).toBe(200);
+    expect(await confirmed.json()).toEqual({
+      ok: true,
+      cmd: 'confirm',
+      output: 'deep: A claim',
+      echo: 'sent',
+    });
+    expect(analyze.explain).toHaveBeenCalledWith('GitHub PR');
+    expect(analyze.check).toHaveBeenCalledWith('README');
+    expect(analyze.confirm).toHaveBeenCalledWith('A claim', { depth: 'deep' });
+    expect(notify).toHaveBeenNthCalledWith(1, defaultChannel, 'explanation: GitHub PR');
+    expect(notify).toHaveBeenNthCalledWith(2, defaultChannel, 'deep: A claim');
+
+    const quick = await postHook(url, { cmd: 'confirm', args: { claim: 'Quick claim' } });
+    expect(quick.status).toBe(200);
+    expect(await quick.json()).toEqual({ ok: true, cmd: 'confirm', output: 'quick: Quick claim' });
+    expect(analyze.confirm).toHaveBeenCalledWith('Quick claim', { depth: 'quick' });
+  });
+
+  it.each([
+    [{ cmd: 'explain', args: { target: ' ' } }],
+    [{ cmd: 'check', args: { target: 'x'.repeat(2001) } }],
+    [{ cmd: 'confirm', args: { claim: '' } }],
+    [{ cmd: 'confirm', args: { claim: 'claim', depth: 'medium' } }],
+  ])('rejects invalid analysis arguments with 400', async (body) => {
+    const { url } = await listen({ hook: { analyze: { explain: vi.fn(), check: vi.fn(), confirm: vi.fn() } } });
+    const response = await postHook(url, body);
+    expect(response.status).toBe(400);
+  });
+
+  it('returns generic failures without upstream text and 503 when unconfigured', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const analyze: AnalyzeRunners = {
+      explain: vi.fn(async () => {
+        throw new Error('private upstream failure');
+      }),
+      check: vi.fn(async () => 'checked'),
+      confirm: vi.fn(async () => 'confirmed'),
+    };
+    const configured = await listen({ hook: { analyze } });
+    const failed = await postHook(configured.url, { cmd: 'explain', args: { target: 'x' } });
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toEqual({ error: 'explain failed' });
+    expect(log).toHaveBeenCalledWith('http /hook explain failed:', 'private upstream failure');
+
+    const unconfigured = await listen();
+    const unavailable = await postHook(unconfigured.url, { cmd: 'check', args: { target: 'x' } });
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ error: 'check unavailable' });
+  });
+
+  it('returns 409 for concurrent confirm requests', async () => {
+    let release!: () => void;
+    let markStarted!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    const analyze: AnalyzeRunners = {
+      explain: vi.fn(async () => 'explained'),
+      check: vi.fn(async () => 'checked'),
+      confirm: vi.fn(async () => {
+        markStarted();
+        await pending;
+        return 'confirmed';
+      }),
+    };
+    const { url } = await listen({ hook: { analyze } });
+    const first = postHook(url, { cmd: 'confirm', args: { claim: 'first' } });
+    await started;
+    const second = await postHook(url, { cmd: 'confirm', args: { claim: 'second' } });
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({ error: 'busy' });
+    release();
+    expect((await first).status).toBe(200);
+    expect(analyze.confirm).toHaveBeenCalledOnce();
   });
 });

@@ -16,6 +16,12 @@ import { applyKeystore } from './keystore/store.js';
 import { Queue, type Job } from './queue/queue.js';
 import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
+import {
+  check as analyzeCheck,
+  confirm as analyzeConfirm,
+  explain as analyzeExplain,
+  type AnalyzeRunners,
+} from './tools/analyze.js';
 import { makeImage, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
@@ -38,6 +44,34 @@ const researchRunner = rt.openrouterApiKey
         model: fleet.defaults.models?.planning ?? fleet.defaults.model,
         alphaxivApiKey: rt.alphaxivApiKey,
       }, options)
+  : null;
+const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
+  ? {
+      explain: (target) =>
+        analyzeExplain(target, {
+          apiKey: rt.openrouterApiKey!,
+          model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
+          ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
+          ...(linearClient ? { linear: linearClient } : {}),
+        }),
+      check: (target) =>
+        analyzeCheck(target, {
+          apiKey: rt.openrouterApiKey!,
+          model: fleet.defaults.models?.engineering ?? fleet.defaults.model,
+          ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
+          ...(linearClient ? { linear: linearClient } : {}),
+        }),
+      confirm: (claim, options) =>
+        analyzeConfirm(
+          claim,
+          {
+            apiKey: rt.openrouterApiKey!,
+            model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+            ...(rt.alphaxivApiKey ? { alphaxivApiKey: rt.alphaxivApiKey } : {}),
+          },
+          options,
+        ),
+    }
   : null;
 const nameThreadRunner = rt.openrouterApiKey
   ? (subject: string) =>
@@ -191,6 +225,7 @@ const bots = new Map(
       githubBuilds,
       researchRunner,
       b.name === firstBotName ? rubricAccess : null,
+      analyzeRunners,
       nameThreadRunner,
     );
     return [b.name, bot] as const;
@@ -434,6 +469,7 @@ if (rt.httpToken || rt.hookToken) {
     hook: {
       token: rt.hookToken,
       research: researchRunner,
+      analyze: analyzeRunners,
       linear: linearClient,
       builds: githubBuilds,
       image: imageRunner,

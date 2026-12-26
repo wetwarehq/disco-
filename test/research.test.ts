@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadRuntime } from '../src/fleet/config.js';
 import { RESEARCH_PROMPT } from '../src/tools/research-prompt.js';
-import { discoverAlphaxiv, parseAtom, research, researchTerms } from '../src/tools/research.js';
+import { discoverAlphaxiv, gatherSources, parseAtom, research, researchTerms } from '../src/tools/research.js';
 
 const ALPHAXIV_URL = 'https://api.alphaxiv.org/mcp/v1';
 
@@ -198,6 +198,18 @@ describe('discoverAlphaxiv', () => {
 });
 
 describe('research', () => {
+  it('gathers the arXiv fallback sources without code text', async () => {
+    const fetchFn = (async () =>
+      new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')))) as typeof fetch;
+
+    await expect(
+      gatherSources('Neural systems', { apiKey: 'openrouter-key', model: 'planning-model', fetchFn }, 'quick'),
+    ).resolves.toEqual({
+      sources: '[arXiv 2401.12345] A paper (2024-01-02)\nAn abstract.',
+      hasCodeText: false,
+    });
+  });
+
   it('strips the default planning model prefix and retries arXiv with OR', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     let arxivCalls = 0;

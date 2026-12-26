@@ -22,6 +22,9 @@ describe('COMMANDS', () => {
       'issue',
       'comment',
       'research',
+      'explain',
+      'confirm',
+      'check',
       'build',
     ]);
     const ask = COMMANDS[0]!;
@@ -83,6 +86,23 @@ describe('COMMANDS', () => {
       },
     ]);
     expect(COMMANDS[9]!.options).toMatchObject([
+      { name: 'target', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
+    ]);
+    expect(COMMANDS[10]!.options).toMatchObject([
+      { name: 'claim', type: ApplicationCommandOptionType.String, required: true, max_length: 1000 },
+      {
+        name: 'depth',
+        type: ApplicationCommandOptionType.String,
+        choices: [
+          { name: 'quick', value: 'quick' },
+          { name: 'deep', value: 'deep' },
+        ],
+      },
+    ]);
+    expect(COMMANDS[11]!.options).toMatchObject([
+      { name: 'target', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
+    ]);
+    expect(COMMANDS[12]!.options).toMatchObject([
       { name: 'repo', type: ApplicationCommandOptionType.String, required: true },
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
     ]);
@@ -99,7 +119,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(10);
+    expect(registrar.create).toHaveBeenCalledTimes(13);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -109,7 +129,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(10);
+    expect(create).toHaveBeenCalledTimes(13);
     expect(log).toHaveBeenCalledTimes(1);
   });
 });
