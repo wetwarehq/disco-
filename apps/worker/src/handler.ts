@@ -1,11 +1,18 @@
 export interface R2ObjectLike {
   body: ReadableStream<Uint8Array> | null;
+  size: number;
 }
+
+export type R2Range =
+  | { offset: number; length?: number }
+  | { offset?: number; length: number }
+  | { suffix: number };
 
 export type R2Value = ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | string | null;
 
 export interface R2Like {
-  get(key: string): Promise<R2ObjectLike | null>;
+  get(key: string, options?: { range?: R2Range }): Promise<R2ObjectLike | null>;
+  head(key: string): Promise<Pick<R2ObjectLike, 'size'> | null>;
   put(
     key: string,
     value: R2Value,
@@ -78,6 +85,37 @@ function withoutBody(response: Response): Response {
 
 function validId(value: string): boolean {
   return APP_ID.test(value);
+}
+
+function parseRange(value: string, size: number): { range: R2Range; start: number; end: number } | null {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(value.trim());
+  if (!match) return null;
+  const [, startText, endText] = match;
+  if (!startText) {
+    if (!endText) return null;
+    const suffix = Number(endText);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0 || size <= 0) return null;
+    const start = Math.max(0, size - suffix);
+    return { range: { suffix }, start, end: size - 1 };
+  }
+  const start = Number(startText);
+  const requestedEnd = endText ? Number(endText) : size - 1;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(requestedEnd) || start >= size || requestedEnd < start) {
+    return null;
+  }
+  const end = Math.min(requestedEnd, size - 1);
+  return { range: { offset: start, length: end - start + 1 }, start, end };
+}
+
+function rangeNotSatisfiable(size: number): Response {
+  return new Response(null, {
+    status: 416,
+    headers: {
+      'accept-ranges': 'bytes',
+      'content-range': `bytes */${size}`,
+      'content-length': '0',
+    },
+  });
 }
 
 function decodePathSegments(raw: string[], allowTrailingSlash: boolean): string[] | null {
@@ -231,7 +269,7 @@ async function serveShell(request: Request, env: Env): Promise<Response> {
   return new Response(html, { status: asset.status, headers });
 }
 
-async function serveApp(env: Env, pathname: string): Promise<Response> {
+async function serveApp(request: Request, env: Env, pathname: string): Promise<Response> {
   const raw = pathname.slice('/a/'.length).split('/');
   if (!raw[0]) return json({ error: 'invalid app id' }, 400);
   let id: string;
@@ -245,14 +283,32 @@ async function serveApp(env: Env, pathname: string): Promise<Response> {
   if (!segments) return json({ error: 'invalid app path' }, 400);
   const isDirectory = raw.length === 1 || raw.at(-1) === '';
   const filePath = segments.length === 0 ? 'index.html' : `${segments.join('/')}${isDirectory ? '/index.html' : ''}`;
-  const object = await env.BUCKET.get(`apps/${id}/${filePath}`);
+  const key = `apps/${id}/${filePath}`;
+  const rangeHeader = request.headers.get('range');
+  let rangeResult: ReturnType<typeof parseRange> = null;
+  let object: R2ObjectLike | null;
+  if (rangeHeader !== null) {
+    const metadata = await env.BUCKET.head(key);
+    if (!metadata) return json({ error: 'not found' }, 404);
+    rangeResult = parseRange(rangeHeader, metadata.size);
+    if (!rangeResult) return rangeNotSatisfiable(metadata.size);
+    object = await env.BUCKET.get(key, { range: rangeResult.range });
+  } else {
+    object = await env.BUCKET.get(key);
+  }
   if (!object?.body) return json({ error: 'not found' }, 404);
   const extension = filePath.split('.').at(-1)?.toLowerCase() ?? '';
   const headers = new Headers({
     'content-type': CONTENT_TYPES[extension] ?? 'application/octet-stream',
     'x-content-type-options': 'nosniff',
     'cache-control': extension === 'html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+    'accept-ranges': 'bytes',
+    'content-length': String(rangeResult ? rangeResult.end - rangeResult.start + 1 : object.size),
   });
+  if (rangeResult) {
+    headers.set('content-range', `bytes ${rangeResult.start}-${rangeResult.end}/${object.size}`);
+    return new Response(object.body, { status: 206, headers });
+  }
   return new Response(object.body, { headers });
 }
 
@@ -268,7 +324,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     } else if (pathname.startsWith('/a/')) {
       response =
         request.method === 'GET' || request.method === 'HEAD'
-          ? await serveApp(env, pathname)
+          ? await serveApp(request, env, pathname)
           : methodNotAllowed('GET, HEAD');
     } else if (pathname.startsWith('/api/apps/')) {
       response =
