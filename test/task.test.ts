@@ -21,6 +21,14 @@ describe('taskOf', () => {
     expect(taskOf('landing page roadmap')).toBe('simulation');
   });
 
+  it('ignores code filenames in simulation and representation terms', () => {
+    expect(taskOf('fix the bug in app.ts')).toBe('engineering');
+    expect(taskOf('edit index.html')).toBe('simulation');
+    expect(taskOf('edit styles.css')).toBe('simulation');
+    expect(taskOf('build an app')).toBe('simulation');
+    expect(taskOf('publish to ./public-app')).toBe('simulation');
+  });
+
   it('routes planning requests before engineering cues', () => {
     expect(taskOf('plan the rollout for WET-198')).toBe('planning');
     expect(taskOf("what's the architecture for the voice stack?")).toBe('planning');
