@@ -125,7 +125,7 @@ export async function research(subject: string, deps: ResearchDeps): Promise<str
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${deps.apiKey}` },
     body: JSON.stringify({
-      model: deps.model,
+      model: deps.model.replace(/^openrouter\//, ''),
       messages: [
         { role: 'system', content: RESEARCH_PROMPT },
         { role: 'user', content: userContent },

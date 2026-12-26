@@ -52,7 +52,7 @@ describe('parseAtom', () => {
 });
 
 describe('research', () => {
-  it('retries arXiv with OR after an empty AND result and sends the exact prompt and web plugin', async () => {
+  it('strips the default planning model prefix and retries arXiv with OR', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     let arxivCalls = 0;
     let chatBody: Record<string, unknown> | undefined;
@@ -69,7 +69,7 @@ describe('research', () => {
 
     const result = await research('Quantum error correction', {
       apiKey: 'openrouter-secret',
-      model: 'openrouter/planning-model',
+      model: 'openrouter/~google/gemini-neon-latest',
       fetchFn,
       now: () => new Date('2026-12-26T12:00:00.000Z'),
     });
@@ -84,7 +84,7 @@ describe('research', () => {
     expect(new URL(searches[0]!.url).searchParams.get('sortBy')).toBe('relevance');
     expect(new URL(searches[0]!.url).searchParams.get('max_results')).toBe('25');
     expect(chatBody).toMatchObject({
-      model: 'openrouter/planning-model',
+      model: '~google/gemini-neon-latest',
       messages: [
         { role: 'system', content: RESEARCH_PROMPT },
         {
