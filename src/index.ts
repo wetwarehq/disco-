@@ -34,6 +34,7 @@ const researchRunner = rt.openrouterApiKey
       research(subject, {
         apiKey: rt.openrouterApiKey!,
         model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+        alphaxivApiKey: rt.alphaxivApiKey,
       })
   : null;
 const stop = new AbortController();

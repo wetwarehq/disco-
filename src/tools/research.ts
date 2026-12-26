@@ -3,9 +3,12 @@ import { RESEARCH_PROMPT } from './research-prompt.js';
 
 const ARXIV_URL = 'https://export.arxiv.org/api/query';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const ALPHAXIV_URL = 'https://api.alphaxiv.org/mcp/v1';
 const REQUEST_TIMEOUT_MS = 180_000;
 const MAX_PAPERS = 12;
 const MAX_SUMMARY_LENGTH = 1200;
+const ALPHAXIV_TIMEOUT_MS = 60_000;
+const MAX_ALPHAXIV_TEXT_LENGTH = 12_000;
 
 export interface ArxivPaper {
   id: string;
@@ -17,6 +20,7 @@ export interface ArxivPaper {
 export interface ResearchDeps {
   apiKey: string;
   model: string;
+  alphaxivApiKey?: string;
   fetchFn?: Fetch;
   now?: () => Date;
 }
@@ -111,17 +115,104 @@ function sourceList(papers: ArxivPaper[]): string {
     .join('\n\n');
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function cleanAlphaxivText(value: string): string {
+  const cleaned = value.replace(/https?:\/\/[^\s<>"'`)\]]+/gi, (matched) => {
+    const punctuation = /[.,!?;:]+$/.exec(matched)?.[0] ?? '';
+    const candidate = punctuation ? matched.slice(0, -punctuation.length) : matched;
+    try {
+      const url = new URL(candidate);
+      if (!/(^|\.)alphaxiv\.org$/i.test(url.hostname)) return matched;
+      for (const key of [...url.searchParams.keys()]) {
+        if (/^utm_/i.test(key)) url.searchParams.delete(key);
+      }
+      return `${url.origin}${url.pathname}${url.search}${url.hash}${punctuation}`;
+    } catch {
+      return matched;
+    }
+  });
+  return cleaned.trim().slice(0, MAX_ALPHAXIV_TEXT_LENGTH);
+}
+
+function parseAlphaxivResponse(payload: unknown): string | null {
+  if (!isRecord(payload) || 'error' in payload || !isRecord(payload.result)) return null;
+  const result = payload.result;
+  if (result.isError === true || !Array.isArray(result.content)) return null;
+  const text = result.content
+    .filter((item): item is Record<string, unknown> => isRecord(item))
+    .filter((item) => item.type === 'text' && typeof item.text === 'string')
+    .map((item) => item.text as string)
+    .join('\n');
+  const cleaned = cleanAlphaxivText(text);
+  return cleaned || null;
+}
+
+export async function discoverAlphaxiv(fetchFn: Fetch, apiKey: string, subject: string): Promise<string | null> {
+  try {
+    const trimmedSubject = subject.trim();
+    const response = await fetchFn(ALPHAXIV_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'discover_papers',
+          arguments: {
+            keywords: [trimmedSubject.slice(0, 200)],
+            question: trimmedSubject,
+            difficulty: 5,
+            prioritize: 'recency',
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(ALPHAXIV_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const body = await response.text();
+    let payload: unknown;
+    if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+      const dataLine = body.split(/\r?\n/).filter((line) => line.startsWith('data:')).at(-1);
+      if (!dataLine) return null;
+      payload = JSON.parse(dataLine.slice('data:'.length).trimStart()) as unknown;
+    } else {
+      payload = JSON.parse(body) as unknown;
+    }
+    return parseAlphaxivResponse(payload);
+  } catch {
+    return null;
+  }
+}
+
 export async function research(subject: string, deps: ResearchDeps): Promise<string> {
   const fetchFn = deps.fetchFn ?? fetch;
   const terms = researchTerms(subject);
-  let papers: ArxivPaper[] = [];
-  if (terms.length > 0) {
-    papers = await searchArxiv(fetchFn, terms, 'AND');
-    if (papers.length === 0) papers = await searchArxiv(fetchFn, terms, 'OR');
-  }
+  const arxivPromise = (async () => {
+    let papers: ArxivPaper[] = [];
+    if (terms.length > 0) {
+      papers = await searchArxiv(fetchFn, terms, 'AND');
+      if (papers.length === 0) papers = await searchArxiv(fetchFn, terms, 'OR');
+    }
+    return papers;
+  })();
+  const alphaxivPromise = deps.alphaxivApiKey
+    ? discoverAlphaxiv(fetchFn, deps.alphaxivApiKey, subject)
+    : Promise.resolve(null);
+  const [papers, alphaxivText] = await Promise.all([arxivPromise, alphaxivPromise]);
 
   const date = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
-  const userContent = `SUBJECT: ${subject}\nDATE: ${date}\n\nSOURCES:\n${sourceList(papers)}`;
+  const sources = alphaxivText
+    ? `## alphaXiv discover_papers\n${alphaxivText}\n\n## arXiv\n${sourceList(papers)}`
+    : sourceList(papers);
+  const userContent = `SUBJECT: ${subject}\nDATE: ${date}\n\nSOURCES:\n${sources}`;
   const response = await fetchFn(OPENROUTER_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${deps.apiKey}` },
@@ -129,7 +220,7 @@ export async function research(subject: string, deps: ResearchDeps): Promise<str
       model: deps.model.replace(/^openrouter\//, ''),
       messages: [
         { role: 'system', content: RESEARCH_PROMPT },
-        { role: 'user', content: userContent },
+        { role: 'user', content: userContent.toWellFormed() },
       ],
       plugins: [{ id: 'web', max_results: 8 }],
     }),

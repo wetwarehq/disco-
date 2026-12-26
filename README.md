@@ -143,12 +143,15 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/issue title description?` | Create an issue in `defaults.linearTeam`. |
 | `/comment issue text` | Add a comment to a Linear issue. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
+| `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
 
 `/issue` and `/comment` require `defaults.linearTeam` and `LINEAR_API_KEY`. The key is used only by the daemon and is not passed to Pi or agy.
 
 `/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel.
+
+With `ALPHAXIV_API_KEY` set, `/research` sources also include alphaXiv `discover_papers` (arXiv, bioRxiv, medRxiv); it fails soft to arXiv only.
 
 Video generation uses `defaults.video` when configured; its defaults are Claude Opus for the producer, `["openart/muse-video-2", "openrouter/meta/muse-video-2"]` for photoreal, `["openart/happywan", "openrouter/alibaba/happywan"]` for pseudoreal, and `["openart/kling-4-5-preview", "kling/kling-4.5-preview"]` for anime. Providers are tried in array order, so direct providers are fallbacks. Image generation uses `defaults.image` and OpenArt models only: Muse Image 2, Wan 2.7 Image and Kling Image 4 are the photoreal, pseudoreal and anime defaults. The producer needs `OPENROUTER_API_KEY`; image generation also requires OpenArt CLI credentials, while video can use its configured direct-provider fallback. Set `OPENART_TOKEN` and optionally `OPENART_BIN` (default `openart`) to use OpenArt; otherwise the CLI may use OAuth credentials at `$OPENART_HOME/.openart/cli-credentials.json`. `OPENART_HOME` defaults to `${DATA_DIR}/openart`, isolating CLI credentials from a systemd service's protected home directory. The server needs the OpenArt CLI installed: `curl -fsSL https://raw.githubusercontent.com/OpenArt-AI/cli/main/install.sh | sh`. Video allows two fleet-wide generations, one in flight per user and a 60-second cooldown after completion. Image generation has a separate per-user guard and 30-second cooldown. Videos up to 10 MiB are attached directly; larger results are published as a mobile-friendly app when app publishing is enabled.
 
