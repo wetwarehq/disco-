@@ -244,7 +244,7 @@ export async function resolveTarget(
       const details: unknown = await detailsResponse.json();
       if (!isRecord(details)) throw new Error('GitHub returned invalid pull request data');
       const title = typeof details.title === 'string' ? details.title : '';
-      const body = typeof details.body === 'string' ? details.body : '';
+      const body = typeof details.body === 'string' ? capped(details.body, 6_000) : '';
       const diff = capped(await diffResponse.text(), MAX_PULL_DIFF);
       return {
         kind: 'pr',

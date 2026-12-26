@@ -180,7 +180,7 @@ describe('resolveTarget', () => {
       calls.push({ url: String(input), init });
       return new Headers(init?.headers).get('accept') === 'application/vnd.github.diff'
         ? new Response('D'.repeat(17_000))
-        : Response.json({ title: 'A pull request', body: 'PR description.' });
+        : Response.json({ title: 'A pull request', body: 'B'.repeat(30_000) });
     }) as typeof fetch;
 
     const resolved = await resolveTarget('https://github.com/org/repo/pull/27', {
@@ -190,7 +190,8 @@ describe('resolveTarget', () => {
 
     expect(resolved.kind).toBe('pr');
     expect(resolved.label).toBe('org/repo#27');
-    expect(resolved.text).toContain('# A pull request\n\nPR description.');
+    expect(resolved.text).toContain('# A pull request\n\n');
+    expect(resolved.text.match(/B/g)?.length).toBe(6_000);
     expect(resolved.text.match(/D/g)?.length).toBe(16_000);
     expect(calls.map((call) => call.url)).toEqual([
       'https://api.github.com/repos/org/repo/pulls/27',
