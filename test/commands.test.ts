@@ -72,6 +72,15 @@ describe('COMMANDS', () => {
     expect(COMMANDS[8]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 500 },
       { name: 'issue', type: ApplicationCommandOptionType.String },
+      {
+        name: 'depth',
+        type: ApplicationCommandOptionType.String,
+        description: 'quick: abstracts only; deep (default): read top papers',
+        choices: [
+          { name: 'quick', value: 'quick' },
+          { name: 'deep', value: 'deep' },
+        ],
+      },
     ]);
     expect(COMMANDS[9]!.options).toMatchObject([
       { name: 'repo', type: ApplicationCommandOptionType.String, required: true },

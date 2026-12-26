@@ -60,7 +60,16 @@ export const COMMANDS = [
     .addStringOption((option) =>
       option.setName('subject').setDescription('What to research').setRequired(true).setMaxLength(500),
     )
-    .addStringOption((option) => option.setName('issue').setDescription('Optionally add the report to a Linear issue')),
+    .addStringOption((option) => option.setName('issue').setDescription('Optionally add the report to a Linear issue'))
+    .addStringOption((option) =>
+      option
+        .setName('depth')
+        .setDescription('quick: abstracts only; deep (default): read top papers')
+        .addChoices(
+          { name: 'quick', value: 'quick' },
+          { name: 'deep', value: 'deep' },
+        ),
+    ),
   new SlashCommandBuilder()
     .setName('build')
     .setDescription('Build a repository change and open a pull request')
