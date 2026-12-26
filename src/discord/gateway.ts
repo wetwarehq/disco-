@@ -28,6 +28,7 @@ import { VoiceSession } from '../voice/session.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
 import { imageCommand, registerCommands, rollCommand, slashEnvelope, stripMentions, videoCommand } from './commands.js';
 import { researchFileName } from './research-file.js';
+import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
@@ -147,6 +148,7 @@ export class BotClient {
       run: (name: string, target: string) => Promise<RubricResult | null>;
       list: () => Promise<RubricDef[]>;
     } | null = null,
+    private nameThread: ((subject: string) => Promise<string>) | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -705,22 +707,27 @@ export class BotClient {
     }
 
     await interaction.deferReply();
-    let subject: string;
-    let report: string;
-    let chunks: string[];
+    const canStartThread = canStartResearchThread(interaction);
+    let researchResult: { subject: string; report: string; chunks: string[]; namePromise: Promise<string> };
     const requestedDepth = interaction.options.getString('depth');
     const depth = requestedDepth === 'quick' || requestedDepth === 'deep' ? requestedDepth : 'deep';
     try {
       if (!this.research) throw new Error('research unavailable');
-      subject = interaction.options.getString('subject', true).trim();
-      report = await this.research(subject, { depth });
-      chunks = chunk(report, DISCORD_LIMIT);
+      const subject = interaction.options.getString('subject', true).trim();
+      const namePromise = canStartThread && this.nameThread
+        ? this.nameThread(subject)
+        : Promise.resolve(fallbackThreadName(subject));
+      void namePromise.catch(() => {});
+      const report = await this.research(subject, { depth });
+      const chunks = chunk(report, DISCORD_LIMIT);
       if (chunks.length === 0) throw new Error('empty research response');
+      researchResult = { subject, report, chunks, namePromise };
     } catch {
       log('research failed', { bot: this.bot.name, command: 'research' });
       await interaction.editReply({ content: 'Research failed.', allowedMentions: { parse: [] } });
       return;
     }
+    const { subject, report, chunks, namePromise } = researchResult;
 
     const sendReplyChunks = async () => {
       await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
@@ -735,7 +742,7 @@ export class BotClient {
     };
     let sendLinearStatus = (content: string) =>
       interaction.followUp({ content, allowedMentions: { parse: [] } });
-    if (!canStartResearchThread(interaction)) {
+    if (!canStartThread) {
       await sendReplyChunks();
     } else {
       try {
@@ -744,8 +751,14 @@ export class BotClient {
           allowedMentions: { parse: [] },
         });
         const message = await interaction.fetchReply();
+        let threadName = fallbackThreadName(subject);
+        try {
+          threadName = await namePromise;
+        } catch {
+          threadName = fallbackThreadName(subject);
+        }
         const thread = await message.startThread({
-          name: subject.slice(0, 90) || 'research',
+          name: threadName.slice(0, 100),
           autoArchiveDuration: 1440,
         });
         try {
