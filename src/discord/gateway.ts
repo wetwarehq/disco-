@@ -22,6 +22,7 @@ import type { RollInput } from '../tools/roll.js';
 import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import type { ResearchOptions } from '../tools/research.js';
+import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
@@ -147,6 +148,7 @@ export class BotClient {
       run: (name: string, target: string) => Promise<RubricResult | null>;
       list: () => Promise<RubricDef[]>;
     } | null = null,
+    private analyze: AnalyzeRunners | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -457,6 +459,15 @@ export class BotClient {
   }
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (
+      interaction.commandName === 'explain' ||
+      interaction.commandName === 'check' ||
+      interaction.commandName === 'confirm'
+    ) {
+      await this.handleAnalyzeCommand(interaction);
+      return;
+    }
+
     if (interaction.commandName === 'research') {
       await this.handleResearchCommand(interaction);
       return;
@@ -827,6 +838,43 @@ export class BotClient {
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
+  }
+
+  private async handleAnalyzeCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const command = interaction.commandName;
+    if (!this.analyze) {
+      await interaction.reply({
+        content: `/${command} isn't configured.`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const input =
+      command === 'confirm'
+        ? interaction.options.getString('claim', true)
+        : interaction.options.getString('target', true);
+    const depth = command === 'confirm' && interaction.options.getString('depth') === 'deep' ? 'deep' : 'quick';
+    await interaction.deferReply();
+    try {
+      const output =
+        command === 'explain'
+          ? await this.analyze.explain(input)
+          : command === 'check'
+            ? await this.analyze.check(input)
+            : await this.analyze.confirm(input, { depth });
+      const chunks = chunk(output, DISCORD_LIMIT);
+      if (chunks.length === 0) throw new Error('empty analysis response');
+      await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
+      for (const part of chunks.slice(1)) {
+        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+      }
+    } catch (error) {
+      const label = command[0]!.toUpperCase() + command.slice(1);
+      log(`${command} failed`, { bot: this.bot.name, error: errorMessage(error) });
+      await interaction.editReply({ content: `${label} failed.`, allowedMentions: { parse: [] } });
+    }
   }
 
   private async runVideoRequest(

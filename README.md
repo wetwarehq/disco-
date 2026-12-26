@@ -170,6 +170,11 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/comment issue text` | Add a comment to a Linear issue. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
+| `/explain target` | Explain text, a Linear issue, a GitHub pull request, or a repository README. |
+| `/check target` | Check a target for concrete engineering defects. |
+| `/confirm claim depth?` | Check a claim against arXiv, alphaXiv, and web sources (quick by default). |
+
+These analysis commands are also available through the CLI (`disco explain "target"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
 

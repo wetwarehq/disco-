@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Envelope } from '../envelope.js';
 import type { FleetConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
+import type { AnalyzeRunners } from '../tools/analyze.js';
 import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
@@ -23,6 +24,7 @@ type HookFile = { attachment: Buffer; name: string };
 export interface HookDeps {
   token?: string;
   research: HookResearch | null;
+  analyze: AnalyzeRunners | null;
   linear: HookLinear | null;
   builds: HookBuilds | null;
   image: HookImage | null;
@@ -187,6 +189,47 @@ async function runCommand(
               }),
           }
         : {}),
+    };
+  }
+
+  if (cmd === 'explain' || cmd === 'check') {
+    const target = requiredString(args, 'target', 2000);
+    const analyze = deps.analyze;
+    if (!analyze) toolUnavailable(cmd);
+    let output: string;
+    try {
+      output = cmd === 'explain' ? await analyze.explain(target) : await analyze.check(target);
+    } catch (error) {
+      return toolFailed(cmd, error);
+    }
+    return {
+      status: 200,
+      fields: { output },
+      primary: output,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output) } : {}),
+    };
+  }
+
+  if (cmd === 'confirm') {
+    const claim = requiredString(args, 'claim', 1000);
+    const rawDepth = args.depth;
+    if (rawDepth !== undefined && rawDepth !== 'quick' && rawDepth !== 'deep') {
+      throw new HttpError(400, 'depth must be quick or deep');
+    }
+    const analyze = deps.analyze;
+    if (!analyze) toolUnavailable(cmd);
+    const depth = rawDepth === 'deep' ? 'deep' : 'quick';
+    let output: string;
+    try {
+      output = await analyze.confirm(claim, { depth });
+    } catch (error) {
+      return toolFailed(cmd, error);
+    }
+    return {
+      status: 200,
+      fields: { output },
+      primary: output,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output) } : {}),
     };
   }
 
@@ -434,10 +477,26 @@ export async function handleHookRequest(
   }
 
   const { cmd, args, channel } = hookBody(await readJson(req, MAX_BODY));
-  if (!['ask', 'research', 'rubric', 'rubrics', 'issue', 'comment', 'build', 'image', 'video'].includes(cmd)) {
+  if (
+    ![
+      'ask',
+      'research',
+      'explain',
+      'check',
+      'confirm',
+      'rubric',
+      'rubrics',
+      'issue',
+      'comment',
+      'build',
+      'image',
+      'video',
+    ].includes(cmd)
+  ) {
     throw new HttpError(400, 'unknown command');
   }
-  const exclusive = cmd === 'research' || cmd === 'rubric' || cmd === 'image' || cmd === 'video';
+  const exclusive =
+    cmd === 'research' || cmd === 'confirm' || cmd === 'rubric' || cmd === 'image' || cmd === 'video';
   const key = `hook:${cmd}`;
   if (exclusive && busy.has(key)) {
     sendJson(res, 409, { error: 'busy' });

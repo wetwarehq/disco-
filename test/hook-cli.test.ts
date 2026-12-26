@@ -144,4 +144,18 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(listed.code).toBe(0);
     expect(requests[1]?.body).toEqual({ cmd: 'rubrics', args: {} });
   });
+
+  it('sends explain, check and confirm arguments to the hook', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-analyze-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+
+    expect((await runCli(url, tempDir, ['explain', 'a GitHub PR'])).code).toBe(0);
+    expect((await runCli(url, tempDir, ['check', 'a Linear issue'])).code).toBe(0);
+    expect((await runCli(url, tempDir, ['confirm', 'a claim', '--depth', 'deep'])).code).toBe(0);
+
+    expect(requests[0]?.body).toEqual({ cmd: 'explain', args: { target: 'a GitHub PR' } });
+    expect(requests[1]?.body).toEqual({ cmd: 'check', args: { target: 'a Linear issue' } });
+    expect(requests[2]?.body).toEqual({ cmd: 'confirm', args: { claim: 'a claim', depth: 'deep' } });
+  });
 });

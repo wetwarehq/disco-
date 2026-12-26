@@ -249,9 +249,12 @@ async function getAlphaxivPaperReports(fetchFn: Fetch, apiKey: string, text: str
   );
 }
 
-export async function research(subject: string, deps: ResearchDeps, options: ResearchOptions = {}): Promise<string> {
+export async function gatherSources(
+  subject: string,
+  deps: ResearchDeps,
+  depth: NonNullable<ResearchOptions['depth']>,
+): Promise<{ sources: string; hasCodeText: boolean }> {
   const fetchFn = deps.fetchFn ?? fetch;
-  const depth = options.depth ?? 'deep';
   const terms = researchTerms(subject);
   const arxivPromise = (async () => {
     let papers: ArxivPaper[] = [];
@@ -283,6 +286,14 @@ export async function research(subject: string, deps: ResearchDeps, options: Res
     ? `## alphaXiv discover_papers\n${alphaxiv.text}${reportSection}\n\n## arXiv\n${sourceList(papers)}`
     : sourceList(papers);
   const hasCodeText = depth === 'deep' && alphaxiv.reports.some((paper) => paper.code);
+  return { sources, hasCodeText };
+}
+
+export async function research(subject: string, deps: ResearchDeps, options: ResearchOptions = {}): Promise<string> {
+  const fetchFn = deps.fetchFn ?? fetch;
+  const depth = options.depth ?? 'deep';
+  const { sources, hasCodeText } = await gatherSources(subject, deps, depth);
+  const date = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
   const userContent =
     `SUBJECT: ${subject}\nDATE: ${date}\n\nSOURCES:\n${sources}` +
     (hasCodeText
