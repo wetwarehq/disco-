@@ -6,6 +6,7 @@ import { runHarness, withFallback } from './agent/harness.js';
 import { isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
+import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
@@ -71,6 +72,13 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
           options,
         ),
     }
+  : null;
+const nameThreadRunner = rt.openrouterApiKey
+  ? (subject: string) =>
+      threadName(subject, {
+        apiKey: rt.openrouterApiKey!,
+        model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
+      })
   : null;
 const rubricRegistry = linearClient
   ? new RubricRegistry({ linear: linearClient, issue: rt.rubricsIssue })
@@ -218,6 +226,7 @@ const bots = new Map(
       researchRunner,
       b.name === firstBotName ? rubricAccess : null,
       analyzeRunners,
+      nameThreadRunner,
     );
     return [b.name, bot] as const;
   }),

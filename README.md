@@ -146,6 +146,17 @@ journalctl -u disco -n 50 --no-pager  # verify "keystore loaded"
 
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
+### Master key
+
+The separate X25519/ML-KEM-1024 master key seals individual secrets into armored `DISCO SEALED v1` blocks. The armor contains encrypted data and is safe to post publicly, including in Linear; the master private key defaults to `/etc/credstore/disco.master.key` and must never leave the server. `MASTER_KEY_FILE` can override its path.
+
+```sh
+sudo node dist/keystore/cli.js master-init
+sudo node dist/keystore/cli.js master-pub
+sudo DATA_DIR=/var/lib/disco node dist/keystore/cli.js seal OPENROUTER_API_KEY --from-store --store-key /etc/credstore/disco.keystore.key
+sudo DATA_DIR=/var/lib/disco node dist/keystore/cli.js unseal --into-store < sealed-block.txt
+```
+
 ## Voice
 
 Join a voice channel, then send `@bot join` in any channel the bot can read. The bot joins your channel, transcribes each utterance (it ends after 0.9 s of silence), runs it through the same queue and context as a text message, reads the reply aloud, and posts it in the voice channel's chat. `@bot leave` disconnects it; it also leaves when the last person does.
@@ -175,6 +186,8 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/confirm claim depth?` | Check a claim against arXiv, alphaXiv, and web sources (quick by default). |
 
 These analysis commands are also available through the CLI (`disco explain "target"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
+
+Research threads use three kebab-case slug words followed by one emoji, for example `swarms-from-ensemble-🐝`.
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
 
