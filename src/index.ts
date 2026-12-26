@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { cleanEphemeralDirs, runHarness, withFallback } from './agent/harness.js';
-import { isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
+import { ephemeralFrontendResponse, isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { threadName } from './discord/thread-name.js';
@@ -253,6 +253,8 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
 async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model, effort: r.effort });
   if (e.ephemeral) {
+    const frontendResponse = ephemeralFrontendResponse(r.task);
+    if (frontendResponse) return { text: frontendResponse };
     const prompt = await gate.prompt(e, r, { delegate: false });
     const text = await withFallback(
       (model) =>
