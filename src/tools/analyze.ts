@@ -37,6 +37,11 @@ interface ChatResponse {
   choices?: { message?: { content?: string | null } }[];
 }
 
+interface ExplainTarget {
+  target: RubricTarget;
+  resolverCapped: boolean;
+}
+
 async function chat(system: string, user: string, options: ChatOptions): Promise<string> {
   const fetchFn = options.fetchFn ?? fetch;
   const response = await fetchFn(OPENROUTER_URL, {
@@ -97,25 +102,29 @@ function errorMessage(error: unknown, bearer?: string): string {
   return bearer ? message.replaceAll(bearer, '[REDACTED]') : message;
 }
 
-async function resolveExplainUrl(url: string, deps: AnalyzeDeps): Promise<RubricTarget> {
+async function resolveExplainUrl(url: string, deps: AnalyzeDeps): Promise<ExplainTarget> {
   const xStatus = parseXStatusUrl(url);
   if (xStatus && deps.xBearerToken) {
-    return fetchXPost(url, deps.xBearerToken, deps.fetchFn);
+    return { target: await fetchXPost(url, deps.xBearerToken, deps.fetchFn), resolverCapped: false };
   }
   let parsed: URL | null = null;
   try {
     parsed = new URL(url);
   } catch {}
   if (parsed && isGitHubTargetUrl(parsed)) {
-    return resolveTarget(url, {
+    const target = await resolveTarget(url, {
       ...(deps.githubToken ? { githubToken: deps.githubToken } : {}),
       ...(deps.linear ? { linear: deps.linear } : {}),
       ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
     });
+    return {
+      target,
+      resolverCapped: ['pr', 'repo', 'issue', 'text'].includes(target.kind),
+    };
   }
   const rawUrl = githubBlobRawUrl(url) ?? url;
   const page = await fetchPublicText(rawUrl, deps.fetchFn ? { fetchImpl: deps.fetchFn } : {});
-  return { kind: 'page', label: page.label, text: page.text };
+  return { target: { kind: 'page', label: page.label, text: page.text }, resolverCapped: false };
 }
 
 async function resolveExplainIssue(input: string, deps: AnalyzeDeps): Promise<RubricTarget | null> {
@@ -133,7 +142,7 @@ async function resolveExplainIssue(input: string, deps: AnalyzeDeps): Promise<Ru
       return {
         kind: 'issue',
         label: `${issue.identifier}: ${issue.title}`,
-        text: cappedTarget(`# ${issue.identifier} ${issue.title}\n\n${issue.description}`, MAX_EXPLAIN_TARGET_TEXT),
+        text: `# ${issue.identifier} ${issue.title}\n\n${issue.description}`,
       };
     }
   } catch {}
@@ -143,10 +152,13 @@ async function resolveExplainIssue(input: string, deps: AnalyzeDeps): Promise<Ru
 export async function explain(input: string, deps: AnalyzeDeps): Promise<string> {
   const url = extractUrl(input);
   let target: RubricTarget | null = null;
+  let resolverCapped = false;
   let failedUrl = false;
   if (url) {
     try {
-      target = await resolveExplainUrl(url, deps);
+      const resolved = await resolveExplainUrl(url, deps);
+      target = resolved.target;
+      resolverCapped = resolved.resolverCapped;
     } catch (error) {
       failedUrl = true;
       console.error(errorMessage(error, deps.xBearerToken));
@@ -154,11 +166,11 @@ export async function explain(input: string, deps: AnalyzeDeps): Promise<string>
   } else {
     target = await resolveExplainIssue(input, deps);
   }
+  const resolverTargetAlreadyCapped =
+    resolverCapped && ['pr', 'repo', 'issue', 'text'].includes(target?.kind ?? '');
   const user = target
     ? `REQUEST: ${input}\n\nTARGET (${target.kind}: ${target.label}):\n${
-        /\n\[truncated: showing \d+ of \d+ characters; later changes are not included\]$/.test(target.text)
-          ? target.text
-          : cappedTarget(target.text, MAX_EXPLAIN_TARGET_TEXT)
+        resolverTargetAlreadyCapped ? target.text : cappedTarget(target.text, MAX_EXPLAIN_TARGET_TEXT)
       }`
     : `REQUEST: ${input}${failedUrl ? `\n\n${EXPLAIN_FETCH_FALLBACK}` : ''}`;
   return chat(EXPLAIN_PROMPT, user, { ...deps, web: !target });
