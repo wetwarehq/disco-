@@ -16,6 +16,14 @@ const CREATE_COMMENT = `mutation($input: CommentCreateInput!) {
   commentCreate(input: $input) { success comment { url } }
 }`;
 
+const ISSUE_COMMENTS = `query($id: String!) {
+  issue(id: $id) { comments(first: 100) { nodes { id body createdAt } } }
+}`;
+
+const GET_ISSUE = `query($id: String!) {
+  issue(id: $id) { identifier title description }
+}`;
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
@@ -96,5 +104,35 @@ export class LinearClient {
     const url = stringField(record(result.comment)?.url);
     if (!url) throw new Error('Linear returned an invalid comment');
     return { url };
+  }
+
+  async issueComments(identifier: string): Promise<{ id: string; body: string; createdAt: string }[]> {
+    const data = await request(this.fetchFn, this.apiKey, ISSUE_COMMENTS, { id: identifier });
+    const issue = record(data.issue);
+    const nodes = record(issue?.comments)?.nodes;
+    if (!Array.isArray(nodes)) throw new Error('Linear issue comments not found');
+    return nodes
+      .flatMap((node) => {
+        const comment = record(node);
+        const id = stringField(comment?.id);
+        const body = typeof comment?.body === 'string' ? comment.body : null;
+        const createdAt = stringField(comment?.createdAt);
+        return id && body !== null && createdAt ? [{ id, body, createdAt }] : [];
+      })
+      .sort((left, right) => {
+        const leftDate = Date.parse(left.createdAt);
+        const rightDate = Date.parse(right.createdAt);
+        return (Number.isFinite(leftDate) ? leftDate : 0) - (Number.isFinite(rightDate) ? rightDate : 0);
+      });
+  }
+
+  async issue(identifier: string): Promise<{ identifier: string; title: string; description: string }> {
+    const data = await request(this.fetchFn, this.apiKey, GET_ISSUE, { id: identifier });
+    const issue = record(data.issue);
+    const resultIdentifier = stringField(issue?.identifier);
+    const title = stringField(issue?.title);
+    const description = typeof issue?.description === 'string' ? issue.description : '';
+    if (!resultIdentifier || !title) throw new Error('Linear issue not found');
+    return { identifier: resultIdentifier, title, description };
   }
 }

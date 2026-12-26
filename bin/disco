@@ -6,6 +6,8 @@ usage() {
 Usage:
   disco ask "text" [--session S]
   disco research "subject" [--depth quick|deep] [--issue WET-1]
+  disco rubric NAME "target"
+  disco rubrics
   disco issue "title" [--description D]
   disco comment WET-1 "text"
   disco build owner/repo "task"
@@ -104,7 +106,8 @@ done
 expected_count=1
 case "$command" in
   ask|research|issue|image|video) expected_count=1 ;;
-  comment|build) expected_count=2 ;;
+  rubric|comment|build) expected_count=2 ;;
+  rubrics) expected_count=0 ;;
   *) printf 'disco: unknown command: %s\n' "$command" >&2; usage >&2; exit 2 ;;
 esac
 [ "$positional_count" -eq "$expected_count" ] || { usage >&2; exit 2; }
@@ -150,6 +153,11 @@ case "$command" in
     [ -z "$depth" ] || append_arg depth "$depth"
     [ -z "$issue" ] || append_arg issue "$issue"
     ;;
+  rubric)
+    append_arg name "$positional_one"
+    append_arg target "$positional_two"
+    ;;
+  rubrics) ;;
   issue)
     append_arg title "$positional_one"
     [ -z "$description" ] || append_arg description "$description"

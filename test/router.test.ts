@@ -702,7 +702,7 @@ describe('piCommand', () => {
       keystoreFile: join(dataDir, 'keystore.sealed'),
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
-      httpPort: 8787, httpHost: '127.0.0.1', openrouterApiKey: 'k',
+      httpPort: 8787, httpHost: '127.0.0.1', openrouterApiKey: 'k', rubricsIssue: 'WET-198',
       ttsUrlVoice: 'conversational_a', ...speech,
     }, run);
     expect(Object.keys(c.env).sort()).toEqual(['HOME', 'OPENROUTER_API_KEY', 'PATH']);
@@ -714,7 +714,7 @@ describe('piCommand', () => {
       keystoreFile: join(dataDir, 'keystore.sealed'),
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
-      httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi',
+      httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi', rubricsIssue: 'WET-198',
       ttsUrlVoice: 'conversational_a', ...speech,
     }, run);
     expect(c.cmd).toBe('docker');
@@ -728,7 +728,7 @@ describe('piCommand', () => {
       keystoreFile: join(dataDir, 'keystore.sealed'),
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
-      httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi',
+      httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi', rubricsIssue: 'WET-198',
       ttsUrlVoice: 'conversational_a', ...speech,
     }, { ...run, workPath });
     expect(c.cwd).toBe(workPath);

@@ -92,4 +92,52 @@ describe('LinearClient', () => {
     const unknownIssue = new LinearClient('key', responder([{ data: { issue: null } }]));
     await expect(unknownIssue.comment('WET-404', 'A comment')).rejects.toThrow('Linear issue not found');
   });
+
+  it('loads issue comments sorted by creation time', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const client = new LinearClient(
+      'key',
+      responder(
+        [
+          {
+            data: {
+              issue: {
+                comments: {
+                  nodes: [
+                    { id: 'later', body: 'Second', createdAt: '2026-01-02T00:00:00Z' },
+                    { id: 'earlier', body: 'First', createdAt: '2026-01-01T00:00:00Z' },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+        calls,
+      ),
+    );
+
+    await expect(client.issueComments('WET-198')).resolves.toEqual([
+      { id: 'earlier', body: 'First', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'later', body: 'Second', createdAt: '2026-01-02T00:00:00Z' },
+    ]);
+    const query = JSON.parse(String(calls[0]!.init?.body)) as { query: string; variables: unknown };
+    expect(query.query).toContain('comments(first: 100) { nodes { id body createdAt } }');
+    expect(query.variables).toEqual({ id: 'WET-198' });
+  });
+
+  it('loads the issue identifier, title, and description', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const client = new LinearClient(
+      'key',
+      responder([{ data: { issue: { identifier: 'WET-189', title: 'Core work', description: 'Core criteria.' } } }], calls),
+    );
+    await expect(client.issue('WET-189')).resolves.toEqual({
+      identifier: 'WET-189',
+      title: 'Core work',
+      description: 'Core criteria.',
+    });
+    const query = JSON.parse(String(calls[0]!.init?.body)) as { query: string; variables: unknown };
+    expect(query.query).toContain('issue(id: $id) { identifier title description }');
+    expect(query.variables).toEqual({ id: 'WET-189' });
+  });
 });

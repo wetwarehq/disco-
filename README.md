@@ -62,6 +62,8 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | --- | --- |
 | `ask` | `text`, optional `session` and `bot` |
 | `research` | `subject`, optional `depth` (`quick` or `deep`) and Linear `issue` |
+| `rubric` | rubric `name` and a text, Linear issue ID, GitHub PR, or repository URL |
+| `rubrics` | list configured rubric callsigns |
 | `issue` | `title`, optional `description` |
 | `comment` | Linear `issue` and `text` |
 | `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
@@ -76,7 +78,7 @@ Install the CLI:
 curl -fsSL https://disco.getwetware.xyz/cli -o ~/.local/bin/disco && chmod +x ~/.local/bin/disco
 ```
 
-Set `DISCO_HOOK_TOKEN`, then run commands such as `disco ask "what is WET-198?"`, `disco research "agentic model routing" --depth quick`, or `disco image "a blue bird" --out bird.png`. Use `--channel ID` to echo the result and `--json` for JSON output on text commands. Image and video commands save the returned file, using the server filename unless `--out` is provided. Run `disco help` for the full usage.
+Set `DISCO_HOOK_TOKEN`, then run commands such as `disco ask "what is WET-198?"`, `disco research "agentic model routing" --depth quick`, `disco rubric from-core "https://github.com/wetwarehq/disco-/pull/27"`, or `disco image "a blue bird" --out bird.png`. In Discord, use `:from-core <target>` to score a target or `:rubrics` to list callsigns. Use `--channel ID` to echo the result and `--json` for JSON output on text commands. Image and video commands save the returned file, using the server filename unless `--out` is provided. Run `disco help` for the full usage.
 
 ## Discord Activities
 

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
+import { Events, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
 import { chunk, DISCORD_LIMIT } from '../src/discord/chunk.js';
 import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { VideoResult } from '../src/tools/video.js';
+import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
 
@@ -1101,5 +1102,146 @@ describe('deliverVideo', () => {
 
     expect(setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
     expect(events).toEqual(['publish', `set:channel-1:${app.id}`, 'message', 'launch']);
+  });
+});
+
+describe('rubric callsigns', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const result: RubricResult = {
+    name: 'from-core',
+    returns: 'RETURNS score [0,1]',
+    target: { kind: 'text', label: 'target' },
+    overall: 0.75,
+    scores: [{ id: 'WET-189', title: 'Core work', score: 0.75, reason: 'Advances core work.' }],
+    weakest: { id: 'WET-189', title: 'Core work', score: 0.75, reason: 'Advances core work.' },
+  };
+  const definitions: RubricDef[] = [{ name: 'from-core', returns: 'RETURNS score', criteria: ['WET-189'] }];
+  const access = {
+    run: vi.fn(async () => result),
+    list: vi.fn(async () => definitions),
+  };
+  const makeMessage = (content: string, userId = 'user-1') => {
+    const status = { edit: vi.fn(async () => {}) };
+    const reply = vi.fn(async () => status);
+    const channel = { isSendable: () => true, isThread: () => false, send: vi.fn() };
+    return {
+      message: {
+        id: 'message-1',
+        author: { bot: false, id: userId, username: 'alice' },
+        system: false,
+        content,
+        cleanContent: content,
+        channel,
+        channelId: 'channel-1',
+        guildId: null,
+        mentions: { has: () => false },
+        attachments: new Map(),
+        reply,
+      },
+      reply,
+      status,
+    };
+  };
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const makeClient = (onMessage = vi.fn()) => {
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      onMessage,
+      null,
+      vi.fn(),
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      access,
+    );
+    return { bot: client, onMessage };
+  };
+
+  it('scores :from-core targets and edits the status reply', async () => {
+    const { bot } = makeClient();
+    const sent = makeMessage(':from-core x');
+    bot.client.emit(Events.MessageCreate, sent.message as never);
+    await flush();
+    expect(access.run).toHaveBeenCalledWith('from-core', 'x');
+    expect(sent.reply).toHaveBeenCalledWith({
+      content: 'Scoring against :from-core…',
+      allowedMentions: { parse: [] },
+    });
+    expect(sent.status.edit).toHaveBeenCalledWith({
+      content: expect.stringContaining('### :from-core — 0.75'),
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('lists rubrics, gives usage for a missing target, and falls through unknown callsigns', async () => {
+    const { bot, onMessage } = makeClient();
+    const listed = makeMessage(':rubrics');
+    bot.client.emit(Events.MessageCreate, listed.message as never);
+    await flush();
+    expect(listed.reply).toHaveBeenCalledWith({
+      content: 'Rubrics: :from-core',
+      allowedMentions: { parse: [] },
+    });
+    const usage = makeMessage(':from-core');
+    bot.client.emit(Events.MessageCreate, usage.message as never);
+    await flush();
+    expect(usage.reply).toHaveBeenCalledWith({
+      content: 'Usage: :from-core <text | Linear ID | GitHub PR/repo URL>',
+      allowedMentions: { parse: [] },
+    });
+    const unknown = makeMessage(':foo x');
+    bot.client.emit(Events.MessageCreate, unknown.message as never);
+    await flush();
+    expect(onMessage).toHaveBeenCalledOnce();
+  });
+
+  it('prevents concurrent scoring per user and hides scoring failures', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    let release!: (value: RubricResult) => void;
+    access.run.mockImplementation(
+      () => new Promise<RubricResult>((resolve) => (release = resolve)),
+    );
+    const { bot } = makeClient();
+    const first = makeMessage(':from-core x');
+    bot.client.emit(Events.MessageCreate, first.message as never);
+    await flush();
+    const second = makeMessage(':from-core y');
+    bot.client.emit(Events.MessageCreate, second.message as never);
+    await flush();
+    expect(second.reply).toHaveBeenCalledWith({
+      content: 'Already scoring one rubric for you.',
+      allowedMentions: { parse: [] },
+    });
+    release(result);
+    await flush();
+
+    access.run.mockRejectedValueOnce(new Error('upstream details'));
+    const failed = makeMessage(':from-core z', 'user-2');
+    bot.client.emit(Events.MessageCreate, failed.message as never);
+    await flush();
+    expect(failed.status.edit).toHaveBeenCalledWith({
+      content: 'Rubric scoring failed.',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('lets smileys fall through to normal message routing', async () => {
+    const { bot, onMessage } = makeClient();
+    bot.client.emit(Events.MessageCreate, makeMessage(':)', 'smiley').message as never);
+    await flush();
+    expect(onMessage).toHaveBeenCalledOnce();
   });
 });

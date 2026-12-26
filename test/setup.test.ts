@@ -85,6 +85,7 @@ describe('setup page', () => {
 
   it('loads setup storage paths relative to DATA_DIR with environment overrides', () => {
     const defaults = loadRuntime({ DATA_DIR: '/srv/disco' });
+    expect(defaults.rubricsIssue).toBe('WET-198');
     expect(defaults.setupCodeFile).toBe('/srv/disco/setup-code');
     expect(defaults.secretsFile).toBe('/srv/disco/secrets.env');
     expect(defaults.keystoreFile).toBe('/srv/disco/keystore.sealed');
@@ -100,6 +101,7 @@ describe('setup page', () => {
       OPENART_TOKEN: 'openart-test-token',
       OPENART_BIN: '/opt/openart',
       OPENART_HOME: '/run/openart-home',
+      RUBRICS_ISSUE: 'WET-200',
     });
     expect(configured.setupCodeFile).toBe('/run/disco/code');
     expect(configured.secretsFile).toBe('/run/disco/secrets');
@@ -108,6 +110,7 @@ describe('setup page', () => {
     expect(configured.openartToken).toBe('openart-test-token');
     expect(configured.openartBin).toBe('/opt/openart');
     expect(configured.openartHome).toBe('/run/openart-home');
+    expect(configured.rubricsIssue).toBe('WET-200');
   });
 
   it('serves a self-contained form with security headers', async () => {
