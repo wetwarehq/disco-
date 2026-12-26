@@ -49,6 +49,17 @@ describe('parseAtom', () => {
     expect(papers.some((paper) => paper.id === '2401.00001')).toBe(false);
     expect(papers[1]!.summary).toHaveLength(1200);
   });
+
+  it('preserves legacy category paths and strips only trailing versions', () => {
+    const papers = parseAtom(
+      atom(
+        entry('hep-th/9901001v2', '2026-12-26', 'Legacy paper', 'Summary.'),
+        entry('2612.40933v1', '2026-12-26', 'Recent paper', 'Summary.'),
+      ),
+    );
+
+    expect(papers.map((paper) => paper.id)).toEqual(['hep-th/9901001', '2612.40933']);
+  });
 });
 
 describe('research', () => {

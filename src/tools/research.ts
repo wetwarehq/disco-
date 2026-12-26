@@ -72,7 +72,8 @@ export function parseAtom(xml: string): ArxivPaper[] {
     const title = atomField(entry, 'title');
     const publishedValue = atomField(entry, 'published');
     if (!rawId || !title || !publishedValue) continue;
-    const id = rawId.replace(/\/+$/, '').split('/').at(-1)?.replace(/v\d+$/i, '');
+    const idPath = rawId.includes('/abs/') ? rawId.slice(rawId.lastIndexOf('/abs/') + 5) : rawId;
+    const id = idPath.replace(/\/+$/, '').replace(/v\d+$/i, '');
     if (!id) continue;
     papers.push({
       id,
