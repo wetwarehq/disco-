@@ -120,9 +120,14 @@ describe('agyCommand', () => {
     }
   });
 
-  it('maps off effort to agy none', () => {
+  it('maps off effort to agy low', () => {
     const command = agyCommand(runtime(), run({ effort: 'off' }), 120_000);
-    expect(command.args.slice(0, 2)).toEqual(['--effort', 'none']);
+    expect(command.args.slice(0, 2)).toEqual(['--effort', 'low']);
+  });
+
+  it('maps minimal effort to agy low', () => {
+    const command = agyCommand(runtime(), run({ effort: 'minimal' }), 120_000);
+    expect(command.args.slice(0, 2)).toEqual(['--effort', 'low']);
   });
 
   it('preserves an existing telemetry settings file', () => {

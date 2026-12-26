@@ -29,7 +29,7 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
 
 Effort starts from the task: conversation uses `low`, engineering and representation use `medium`, and planning and simulation use `high`. Voice turns always use `low`. Explicit requests to think hard, go deep, be rigorous, or prove something select `max`; quick or brief requests select `low`. Requests over 600 characters, code fences, and stack traces add one level up to `xhigh`; conversation also bumps over 280 characters or at least two question marks. Automatic bumps never reach `max`.
 
-Set `effort` on a channel, persona, bot, or in `defaults`; the first non-`auto` value wins in that order. `auto` uses the per-turn rules. `defaults.maxEffort` caps the selected effort and defaults to `max`. Pi receives the selected value as `--thinking`; agy maps `off` to `none` and `minimal` to `low`.
+Set `effort` on a channel, persona, bot, or in `defaults`; the first non-`auto` value wins in that order. `auto` uses the per-turn rules. `defaults.maxEffort` caps the selected effort and defaults to `max`. Pi receives the selected value as `--thinking`; agy maps `off` and `minimal` to `low`.
 
 ## Agent harness
 
