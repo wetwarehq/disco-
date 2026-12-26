@@ -548,6 +548,35 @@ describe('research', () => {
     expect(userMessage).not.toContain('## alphaXiv paper reports');
   });
 
+  it('sends well-formed text when the alphaXiv discovery cap splits a surrogate pair', async () => {
+    let openRouterBody = '';
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      if (url === ALPHAXIV_URL) {
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { content: [{ type: 'text', text: `${'x'.repeat(11_999)}𝑞` }] },
+        });
+      }
+      openRouterBody = String(init?.body);
+      return jsonResponse({ choices: [{ message: { content: 'Research report' } }] });
+    }) as typeof fetch;
+
+    await research('Neural systems', {
+      apiKey: 'openrouter-key',
+      model: 'planning-model',
+      alphaxivApiKey: 'alphaxiv-key',
+      fetchFn,
+    });
+
+    expect(/\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f])/i.test(openRouterBody)).toBe(false);
+    expect(JSON.parse(openRouterBody).messages[1].content).toContain('\uFFFD');
+  });
+
   it('falls back to the byte-identical arXiv-only sources and returns the report when alphaXiv fails', async () => {
     const failures: { name: string; fetch: () => Promise<Response> }[] = [
       {
