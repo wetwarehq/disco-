@@ -275,11 +275,75 @@ function stripHtmlBlocks(html: string): string {
   return output.join('');
 }
 
+function stripHtmlTags(html: string, replacement = ' '): string {
+  const output: string[] = [];
+  let copyStart = 0;
+  let scan = 0;
+  while (scan < html.length) {
+    const opening = html.indexOf('<', scan);
+    if (opening < 0) break;
+    const closing = html.indexOf('>', opening + 1);
+    if (closing < 0) {
+      output.push(html.slice(copyStart, opening));
+      return output.join('');
+    }
+    output.push(html.slice(copyStart, opening), replacement);
+    copyStart = closing + 1;
+    scan = copyStart;
+  }
+  output.push(html.slice(copyStart));
+  return output.join('');
+}
+
+function extractTitle(html: string): string {
+  const lower = html.toLowerCase();
+  let lowerOffset = 0;
+  let originalOffset = 0;
+  const originalIndex = (index: number): number => {
+    while (lowerOffset < index) {
+      const codePoint = html.codePointAt(originalOffset);
+      if (codePoint === undefined) return html.length;
+      const character = String.fromCodePoint(codePoint);
+      const nextLowerOffset = lowerOffset + character.toLowerCase().length;
+      if (nextLowerOffset > index) return originalOffset;
+      lowerOffset = nextLowerOffset;
+      originalOffset += character.length;
+    }
+    return originalOffset;
+  };
+
+  let opening = lower.indexOf('<title');
+  while (opening >= 0) {
+    const boundary = lower[opening + 6];
+    if (boundary === undefined || !/[a-z0-9_]/.test(boundary)) break;
+    opening = lower.indexOf('<title', opening + 1);
+  }
+  if (opening < 0) return '';
+  const openingEnd = lower.indexOf('>', opening + 6);
+  if (openingEnd < 0) return '';
+
+  let closing = lower.indexOf('</title', openingEnd + 1);
+  while (closing >= 0) {
+    let closingEnd = closing + 7;
+    const boundary = lower[closingEnd];
+    if (boundary !== undefined && /[a-z0-9_]/.test(boundary)) {
+      closing = lower.indexOf('</title', closing + 1);
+      continue;
+    }
+    while (closingEnd < lower.length && /\s/.test(lower[closingEnd]!)) closingEnd += 1;
+    if (lower[closingEnd] === '>') {
+      return html.slice(originalIndex(openingEnd + 1), originalIndex(closing));
+    }
+    closing = lower.indexOf('</title', closing + 1);
+  }
+  return '';
+}
+
 function htmlText(html: string, fallbackLabel: string): { label: string; text: string } {
-  const titleMarkup = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)?.[1] ?? '';
-  const label = collapseWhitespace(decodeEntities(titleMarkup.replace(/<[^>]*>/g, ''))) || fallbackLabel;
+  const titleMarkup = extractTitle(html);
+  const label = collapseWhitespace(decodeEntities(stripHtmlTags(titleMarkup, ''))) || fallbackLabel;
   const text = collapseWhitespace(decodeEntities(
-    stripHtmlBlocks(html).replace(/<[^>]*>/g, ' '),
+    stripHtmlTags(stripHtmlBlocks(html)),
   ));
   return { label, text };
 }
