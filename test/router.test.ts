@@ -488,6 +488,64 @@ The runtime repo guidance.
     expect(unmatched.user).not.toContain('Runtime specs:');
   });
 
+  it('caps huge runtime specs while preserving protected notes and the system prompt', async () => {
+    const configured = parseFleet({
+      integrations: { specOwners: ['wetwarehq'] },
+      bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [{ channelId: 'c1', specbases: [], always: true }] }],
+      defaults: { specbases: [] },
+    });
+    const longGuidance = 'Runtime guidance for this repository. '.repeat(TURN_CONTEXT_MAX_BYTES);
+    const og = `::meta
+title: runtime
+::end
+
+::index
+# id | type | scope | conf | keywords
+runtime | stage | all | 1.00 | greeting
+::end
+
+::node [id=runtime type=stage confidence=1.00]
+::full
+${longGuidance}
+::end
+::end
+`;
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/users/wetwarehq/repos?')) {
+        return new Response(JSON.stringify([{ name: 'runtime-repo', archived: false }]), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const path = url.split('/contents/')[1];
+      if (path === 'ooc/runtime-repo.og') return new Response(og);
+      if (path === 'docs/read-repository.md') return new Response('Runtime repository router.');
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+    const gate = new ContextGate(
+      { dataDir: mkdtempSync(join(tmpdir(), 'disco-runtime-specs-large-')), githubToken: 'token' } as Runtime,
+      configured,
+      fetchFn,
+    );
+    const matchedEnvelope = env({ text: 'runtime-repo greeting', voice: true });
+    const matched = await gate.prompt(matchedEnvelope, route(matchedEnvelope, configured, true)!, {
+      turnContext: ['Protected sandbox note.'],
+    });
+    const unmatchedEnvelope = env({ text: 'plain request', voice: true });
+    const unmatched = await gate.prompt(unmatchedEnvelope, route(unmatchedEnvelope, configured, true)!, {
+      turnContext: ['Protected sandbox note.'],
+    });
+    const bodyStart = matched.user.indexOf('<turn-context>\n') + '<turn-context>\n'.length;
+    const closingTag = matched.user.indexOf('\n</turn-context>', bodyStart);
+    const body = matched.user.slice(bodyStart, closingTag);
+
+    expect(matched.system).toBe(unmatched.system);
+    expect(body).toContain('[turn context truncated]');
+    expect(body).toContain(VOICE_NOTE);
+    expect(body).toContain('Protected sandbox note.');
+    expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(TURN_CONTEXT_MAX_BYTES);
+  });
+
   it('omits the coordinator section for persona and voice jobs', async () => {
     const configured = parseFleet({
       integrations: { specOwners: [] },

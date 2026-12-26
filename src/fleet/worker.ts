@@ -80,7 +80,8 @@ export class ContextGate {
       routeIndexes: staticBases.map(routeIndex),
       nodes,
       issues,
-      turnContext: [...(opts.turnContext ?? []), ...(runtimeContext ? [runtimeContext] : [])],
+      budgetedContext: runtimeContext ? [runtimeContext] : [],
+      turnContext: opts.turnContext,
     });
   }
 }
