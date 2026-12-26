@@ -415,7 +415,7 @@ describe('prompt', () => {
     expect(FLEET_CONTRACT).toContain('Cap the pixel ratio at 2 and pause rendering while `document.hidden`.');
   });
 
-  it('omits the coordinator section for persona jobs and keeps it stable for voice turns', async () => {
+  it('omits the coordinator section for persona and voice jobs', async () => {
     const configured = parseFleet({
       bots: [
         {
@@ -447,7 +447,8 @@ describe('prompt', () => {
 
     const voiceEnvelope = env({ voice: true });
     const voicePrompt = await gate.prompt(voiceEnvelope, route(voiceEnvelope, configured, true)!, { delegate: true });
-    expect(voicePrompt.system).toBe(coordinator.system);
+    expect(voicePrompt.system).not.toContain('# Fleet personas');
+    expect(coordinator.system).toContain('# Fleet personas');
     expect(voicePrompt.user).toContain('# Voice');
     expect(voicePrompt.system).not.toContain('# Voice');
 

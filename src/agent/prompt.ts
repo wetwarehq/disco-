@@ -42,7 +42,7 @@ export interface Prompt {
  */
 export function buildPrompt(e: Envelope, p: PromptParts): Prompt {
   const fleetPersonas =
-    e.persona === undefined && p.personas?.length
+    e.persona === undefined && !e.voice && p.personas?.length
       ? `# Fleet personas\nYou coordinate these specialists. When a request has separable operations, delegate each one by ending your reply with one fenced block per operation, info string \`delegate <name>\`, containing a self-contained instruction (they do not see this conversation). Do the rest yourself. Max 4.\n${p.personas
           .map((persona) => `- **${persona.name}** (${persona.displayName ?? persona.name}): ${persona.role}`)
           .join('\n')}`
