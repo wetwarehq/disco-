@@ -15,7 +15,8 @@ const BASE_EFFORT: Record<Task, Effort> = {
 
 const UP_SWITCH =
   /\b(?:ultra|ultrathink|think (?:hard|harder|deeply)|max(?:imum)? effort|deep[- ]dive|rigorous(?:ly)?|prove)\b/i;
-const DOWN_SWITCH = /\b(?:quick(?:ly)?|brief(?:ly)?|tl;?dr|one[- ]liner?|short answer)\b/i;
+const DOWN_SWITCH =
+  /\b(?:quickly|quick (?:question|answer|take|one)|briefly|be brief|in brief|tl;?dr|one[- ]liner?|short answer)\b|^\s*quick\s*[:,]/i;
 const STACK_TRACE = /\n\s+at \S+|Traceback \(most recent call last\)/;
 
 export function effortOf(e: Pick<Envelope, 'text' | 'voice'>, task: Task): Effort {

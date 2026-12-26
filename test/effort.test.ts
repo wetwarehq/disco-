@@ -29,6 +29,15 @@ describe('effortOf', () => {
     expect(effortOf(envelope('quick: plan the architecture'), 'planning')).toBe('low');
   });
 
+  it('does not treat quick sort as a down-switch', () => {
+    expect(effortOf(envelope('Fix quick sort in main.ts'), 'engineering')).toBe('medium');
+  });
+
+  it('recognizes quick questions and brief requests as down-switches', () => {
+    expect(effortOf(envelope('quick question: what is WET-198'), 'conversation')).toBe('low');
+    expect(effortOf(envelope('briefly, what is X'), 'conversation')).toBe('low');
+  });
+
   it('bumps a long planning request to xhigh, never max by bump alone', () => {
     expect(effortOf(envelope('x'.repeat(800)), 'planning')).toBe('xhigh');
   });
