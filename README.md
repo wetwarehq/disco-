@@ -49,6 +49,8 @@ curl -s https://disco.getwetware.xyz/ask -H "Authorization: Bearer $HTTP_TOKEN" 
 
 Configure `integrations.linear.eventsChannelId` in `fleet.json` and set `LINEAR_WEBHOOK_SECRET` to Linear's webhook signing secret to receive supported issue and comment events at `POST /webhooks/linear`. The HTTP listener must be enabled with `HTTP_TOKEN`. Store `LINEAR_API_KEY` and `LINEAR_WEBHOOK_SECRET` in the sealed keystore, and remove their entries from plaintext environment files so they are not shadowed.
 
+Configure `integrations.github.eventsChannelId` and set `GITHUB_WEBHOOK_SECRET` to receive supported GitHub events at `POST /webhooks/github`; the HTTP listener also requires `HTTP_TOKEN`. `/build` is limited to `integrations.github.repos`, or `defaults.specbases` when that allowlist is omitted. It requires a sealed `GITHUB_TOKEN` and `FRONTEND_SANDBOX_IMAGE` (which falls back to `PI_SANDBOX_IMAGE`) and never runs an agent outside the sandbox. Use a fine-grained token scoped to the allowed public repositories with **Contents: Read and write**, **Pull requests: Read and write**, and **Metadata: Read-only**; do not grant **Workflows**. The token is used only by the daemon host for GitHub API and Git operations, never by Pi/agy or their sandbox. `GITHUB_TOKEN` can be entered through `/setup`; keep `GITHUB_WEBHOOK_SECRET` in the sealed keystore and remove both values from plaintext environment files so the sealed values are not shadowed.
+
 `deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
 
 ## Discord Activities
@@ -139,10 +141,13 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/image prompt style?` | Generate a photoreal, pseudoreal, or anime image. |
 | `/issue title description?` | Create an issue in `defaults.linearTeam`. |
 | `/comment issue text` | Add a comment to a Linear issue. |
+| `/build repo task` | Build a change in an allowed repository and open a pull request. |
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
 
 `/issue` and `/comment` require `defaults.linearTeam` and `LINEAR_API_KEY`. The key is used only by the daemon and is not passed to Pi or agy.
+
+`/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel.
 
 Video generation uses `defaults.video` when configured; its defaults are Claude Opus for the producer, `["openart/muse-video-2", "openrouter/meta/muse-video-2"]` for photoreal, `["openart/happywan", "openrouter/alibaba/happywan"]` for pseudoreal, and `["openart/kling-4-5-preview", "kling/kling-4.5-preview"]` for anime. Providers are tried in array order, so direct providers are fallbacks. Image generation uses `defaults.image` and OpenArt models only: Muse Image 2, Wan 2.7 Image and Kling Image 4 are the photoreal, pseudoreal and anime defaults. The producer needs `OPENROUTER_API_KEY`; image generation also requires OpenArt CLI credentials, while video can use its configured direct-provider fallback. Set `OPENART_TOKEN` and optionally `OPENART_BIN` (default `openart`) to use OpenArt; otherwise the CLI may use OAuth credentials at `$OPENART_HOME/.openart/cli-credentials.json`. `OPENART_HOME` defaults to `${DATA_DIR}/openart`, isolating CLI credentials from a systemd service's protected home directory. The server needs the OpenArt CLI installed: `curl -fsSL https://raw.githubusercontent.com/OpenArt-AI/cli/main/install.sh | sh`. Video allows two fleet-wide generations, one in flight per user and a 60-second cooldown after completion. Image generation has a separate per-user guard and 30-second cooldown. Videos up to 10 MiB are attached directly; larger results are published as a mobile-friendly app when app publishing is enabled.
 

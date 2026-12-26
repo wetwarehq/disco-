@@ -20,6 +20,10 @@
   "integrations": {
     "linear": {
       "eventsChannelId": "000000000000000000"
+    },
+    "github": {
+      "eventsChannelId": "000000000000000000",
+      "repos": ["wetwareorg/helix"]
     }
   },
   "bots": [

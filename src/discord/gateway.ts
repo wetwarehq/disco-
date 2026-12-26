@@ -20,6 +20,7 @@ import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
 import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
+import type { GitHubBuilds } from '../tools/build.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
@@ -123,6 +124,7 @@ export class BotClient {
     private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
     private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
     private linear: { client: Pick<LinearClient, 'createIssue' | 'comment'>; teamKey: string | null } | null = null,
+    private githubBuilds: Pick<GitHubBuilds, 'start'> | null = null,
     private research: ((subject: string) => Promise<string>) | null = null,
   ) {
     this.client = new Client({
@@ -366,6 +368,10 @@ export class BotClient {
       return;
     }
 
+    if (interaction.commandName === 'build') {
+      await this.handleBuildCommand(interaction);
+      return;
+    }
     if (interaction.commandName === 'issue' || interaction.commandName === 'comment') {
       await this.handleLinearCommand(interaction);
       return;
@@ -640,6 +646,54 @@ export class BotClient {
         allowedMentions: { parse: [] },
       });
     }
+  }
+
+  private async handleBuildCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const builds = this.githubBuilds;
+    if (!builds) {
+      await interaction.reply({
+        content: "GitHub builds aren't configured.",
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const repo = interaction.options.getString('repo', true).trim();
+    const task = interaction.options.getString('task', true);
+    const thread = interaction.channel?.isThread() ? interaction.channel : null;
+    const envelope: Envelope = {
+      id: `${this.bot.name}:build:${interaction.id}`,
+      bot: this.bot.name,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      parentChannelId: thread?.parentId ?? interaction.channelId,
+      threadId: thread?.id ?? null,
+      userId: interaction.user.id,
+      userName: interaction.user.username,
+      text: task,
+      attachments: [],
+      hops: 0,
+    };
+    const status = await builds.start(
+      { repo, task, username: interaction.user.username, channelId: interaction.channelId, envelope },
+      () =>
+        interaction.reply({
+          content: `Building on ${repo}…`,
+          allowedMentions: { parse: [] },
+        }),
+    );
+    if (status.status === 'started') return;
+    const content =
+      status.status === 'busy'
+        ? 'A build is already running.'
+        : status.status === 'unconfigured'
+          ? "GitHub builds aren't configured."
+          : `Allowed repos: ${status.allowed.join(', ') || '(none)'}`;
+    await interaction.reply({
+      content,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
   }
 
   private async runVideoRequest(

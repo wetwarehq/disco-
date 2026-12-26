@@ -16,6 +16,7 @@ import { Queue, type Job } from './queue/queue.js';
 import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
 import { makeImage, type ImageInput } from './tools/image.js';
+import { GitHubBuilds, runGit } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research } from './tools/research.js';
@@ -38,6 +39,43 @@ const researchRunner = rt.openrouterApiKey
 const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
+const firstBotName = fleet.bots[0]!.name;
+const githubBuilds = new GitHubBuilds({
+  runtime: rt,
+  fleet,
+  gate,
+  git: runGit,
+  fetchFn: fetch,
+  runAgent: (workPath, prompt, options) =>
+    withFallback(
+      (model) =>
+        runHarness(
+          { ...rt, githubToken: undefined, githubWebhookSecret: undefined, sandboxImage: rt.frontendSandboxImage! },
+          options.harness,
+          {
+            workdir: options.workdir,
+            workPath,
+            session: options.session,
+            model,
+            effort: options.effort,
+            prompt,
+            signal: stop.signal,
+          },
+        ),
+      options.model,
+      options.fallback,
+      stop.signal,
+      (error) =>
+        log('build model fallback', {
+          task: 'engineering',
+          from: options.model,
+          to: options.fallback,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+    ),
+  notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
+  log: (msg, extra) => log(msg, extra),
+});
 
 const speech = rt.openrouterApiKey
   ? {
@@ -120,6 +158,7 @@ const bots = new Map(
       publishVideo,
       (channelId, appId) => setChannelApp(rt, channelId, appId),
       linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
+      githubBuilds,
       researchRunner,
     );
     return [b.name, bot] as const;
@@ -337,6 +376,14 @@ const linearWebhook =
         notify: (content: string) => bots.get(fleet.bots[0]!.name)!.notify(linearEventsChannelId, content),
       }
     : undefined;
+const githubEventsChannelId = fleet.integrations?.github?.eventsChannelId;
+const githubWebhook =
+  rt.githubWebhookSecret && githubEventsChannelId
+    ? {
+        secret: rt.githubWebhookSecret,
+        notify: (content: string) => bots.get(firstBotName)!.notify(githubEventsChannelId, content),
+      }
+    : undefined;
 if (rt.httpToken) {
   httpServer = createHttpServer({
     token: rt.httpToken,
@@ -349,6 +396,7 @@ if (rt.httpToken) {
       allowed: SETUP_KEYS,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
+    ...(githubWebhook ? { githubWebhook } : {}),
   });
   httpServer.listen(rt.httpPort, rt.httpHost, () => log('http online', { host: rt.httpHost, port: rt.httpPort }));
 }

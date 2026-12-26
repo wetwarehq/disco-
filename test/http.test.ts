@@ -13,13 +13,21 @@ const fleet = parseFleet({
 });
 const token = 'test-http-token';
 const linearSecret = 'test-linear-webhook-secret';
+const githubSecret = 'test-github-webhook-secret';
 const servers: Server[] = [];
 
 async function listen(
   answer: (e: Envelope, r: Route) => Promise<AnswerResult> = async () => ({ text: 'stub reply' }),
   linearWebhook?: HttpDeps['linearWebhook'],
+  githubWebhook?: HttpDeps['githubWebhook'],
 ) {
-  const server = createHttpServer({ token, fleet, answer, ...(linearWebhook ? { linearWebhook } : {}) });
+  const server = createHttpServer({
+    token,
+    fleet,
+    answer,
+    ...(linearWebhook ? { linearWebhook } : {}),
+    ...(githubWebhook ? { githubWebhook } : {}),
+  });
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => reject(error);
     server.once('error', onError);
@@ -67,6 +75,40 @@ function postLinear(url: string, body: string, headers: Record<string, string> =
   });
 }
 
+function githubBody(event: string, action: string): string {
+  if (event === 'ping') return JSON.stringify({ zen: 'Keep it logically awesome.' });
+  return JSON.stringify({
+    action,
+    number: 12,
+    repository: { full_name: 'wetwareorg/helix' },
+    pull_request: {
+      number: 12,
+      title: 'Add a feature',
+      html_url: 'https://github.com/wetwareorg/helix/pull/12',
+      user: { login: 'alice' },
+    },
+  });
+}
+
+function postGitHub(
+  url: string,
+  event: string,
+  body: string,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  const signature = createHmac('sha256', githubSecret).update(body).digest('hex');
+  return fetch(`${url}/webhooks/github`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-github-event': event,
+      'x-hub-signature-256': `sha256=${signature}`,
+      ...headers,
+    },
+    body,
+  });
+}
+
 afterEach(async () => {
   await Promise.all(
     servers.splice(0).map(
@@ -88,6 +130,7 @@ describe('HTTP server', () => {
     expect(defaults.appsUrl).toBe('https://apps.getwetware.xyz');
     expect(defaults.appsToken).toBeUndefined();
     expect(defaults.linearWebhookSecret).toBeUndefined();
+    expect(defaults.githubWebhookSecret).toBeUndefined();
     const configured = loadRuntime({
       HTTP_TOKEN: 'test-token',
       HTTP_PORT: '9000',
@@ -95,6 +138,7 @@ describe('HTTP server', () => {
       APPS_URL: 'https://apps.example/',
       APPS_PUBLISH_TOKEN: 'apps-test-token',
       LINEAR_WEBHOOK_SECRET: 'linear-webhook-test',
+      GITHUB_WEBHOOK_SECRET: 'github-webhook-test',
     });
     expect(configured.httpToken).toBe('test-token');
     expect(configured.httpPort).toBe(9000);
@@ -102,6 +146,7 @@ describe('HTTP server', () => {
     expect(configured.appsUrl).toBe('https://apps.example');
     expect(configured.appsToken).toBe('apps-test-token');
     expect(configured.linearWebhookSecret).toBe('linear-webhook-test');
+    expect(configured.githubWebhookSecret).toBe('github-webhook-test');
   });
 
   it('serves unauthenticated health checks', async () => {
@@ -260,5 +305,57 @@ describe('HTTP server', () => {
     const configured = await listen(undefined, { secret: linearSecret, notify: async () => {} });
     const oversized = `{"webhookTimestamp":${Date.now()},"data":"${'x'.repeat(1024 * 1024)}"}`;
     expect((await postLinear(configured.url, oversized)).status).toBe(413);
+  });
+
+  it('authenticates GitHub webhooks and acknowledges ping without notifying', async () => {
+    let finishNotify!: () => void;
+    const notify = vi.fn(
+      (_content: string) =>
+        new Promise<void>((resolve) => {
+          finishNotify = resolve;
+        }),
+    );
+    const { url } = await listen(undefined, undefined, { secret: githubSecret, notify });
+    const body = githubBody('pull_request', 'opened');
+
+    const valid = await postGitHub(url, 'pull_request', body);
+    expect(valid.status).toBe(200);
+    await vi.waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        '**wetwareorg/helix#12** PR opened by alice: Add a feature <https://github.com/wetwareorg/helix/pull/12>',
+      ),
+    );
+    finishNotify();
+    expect((await postGitHub(url, 'pull_request', body, { 'x-hub-signature-256': 'sha256=invalid' })).status).toBe(
+      401,
+    );
+
+    const ping = await postGitHub(url, 'ping', githubBody('ping', 'ping'));
+    expect(ping.status).toBe(200);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates GitHub deliveries and hides an unconfigured webhook', async () => {
+    const notify = vi.fn(async (_content: string) => {});
+    const configured = await listen(undefined, undefined, { secret: githubSecret, notify });
+    const body = githubBody('pull_request', 'opened');
+    const headers = { 'x-github-delivery': 'delivery-1' };
+
+    expect((await postGitHub(configured.url, 'pull_request', body, headers)).status).toBe(200);
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect((await postGitHub(configured.url, 'pull_request', body, headers)).status).toBe(200);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    const unconfigured = await listen();
+    expect((await postGitHub(unconfigured.url, 'pull_request', body)).status).toBe(404);
+  });
+
+  it('rejects GitHub webhook bodies over 1 MiB', async () => {
+    const { url } = await listen(undefined, undefined, {
+      secret: githubSecret,
+      notify: vi.fn(async (_content: string) => {}),
+    });
+    const oversized = 'x'.repeat(1024 * 1024 + 1);
+    expect((await postGitHub(url, 'ping', oversized)).status).toBe(413);
   });
 });

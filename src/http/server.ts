@@ -2,13 +2,14 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Envelope } from '../envelope.js';
 import type { FleetConfig } from '../fleet/config.js';
+import { formatGitHubEvent } from '../integrations/github-events.js';
 import { formatLinearEvent } from '../integrations/linear-events.js';
 import { route, type Route } from '../router/rules.js';
 import { handleSetupRequest, type SetupDeps } from './setup.js';
 
 const MAX_BODY = 64 * 1024;
-const MAX_LINEAR_WEBHOOK_BODY = 1024 * 1024;
-const MAX_LINEAR_DELIVERIES = 1000;
+const MAX_WEBHOOK_BODY = 1024 * 1024;
+const MAX_WEBHOOK_DELIVERIES = 1000;
 
 export interface HttpDeps {
   token: string;
@@ -16,6 +17,7 @@ export interface HttpDeps {
   answer: (e: Envelope, r: Route) => Promise<AnswerResult>;
   setup?: SetupDeps;
   linearWebhook?: { secret: string; notify: (content: string) => Promise<void> };
+  githubWebhook?: { secret: string; notify: (content: string) => Promise<void> };
 }
 
 export interface AnswerResult {
@@ -124,7 +126,7 @@ function rememberDelivery(delivery: string, deliveries: Set<string>, order: stri
   if (deliveries.has(delivery)) return false;
   deliveries.add(delivery);
   order.push(delivery);
-  if (order.length > MAX_LINEAR_DELIVERIES) {
+  if (order.length > MAX_WEBHOOK_DELIVERIES) {
     const oldest = order.shift();
     if (oldest) deliveries.delete(oldest);
   }
@@ -142,7 +144,7 @@ async function handleLinearWebhook(
     sendJson(res, 405, { error: 'method not allowed' });
     return;
   }
-  const body = await readBody(req, MAX_LINEAR_WEBHOOK_BODY);
+  const body = await readBody(req, MAX_WEBHOOK_BODY);
   const signatureHeader = req.headers['linear-signature'];
   const signature = typeof signatureHeader === 'string' ? signatureHeader : undefined;
   if (!validLinearSignature(body, webhook.secret, signature)) {
@@ -174,6 +176,57 @@ async function handleLinearWebhook(
   }
 }
 
+function validGitHubSignature(body: Buffer, secret: string, signature: string | undefined): boolean {
+  if (!signature || !/^sha256=[0-9a-f]{64}$/i.test(signature)) return false;
+  const expected = createHmac('sha256', secret).update(body).digest();
+  const provided = Buffer.from(signature.slice('sha256='.length), 'hex');
+  return expected.length === provided.length && timingSafeEqual(expected, provided);
+}
+
+async function handleGitHubWebhook(
+  req: IncomingMessage,
+  res: ServerResponse,
+  webhook: NonNullable<HttpDeps['githubWebhook']>,
+  deliveries: Set<string>,
+  deliveryOrder: string[],
+): Promise<void> {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'method not allowed' });
+    return;
+  }
+  const body = await readBody(req, MAX_WEBHOOK_BODY);
+  const signatureHeader = req.headers['x-hub-signature-256'];
+  const signature = typeof signatureHeader === 'string' ? signatureHeader : undefined;
+  if (!validGitHubSignature(body, webhook.secret, signature)) {
+    throw new HttpError(401, 'unauthorized');
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body.toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'invalid JSON');
+  }
+
+  const deliveryHeader = req.headers['x-github-delivery'];
+  const delivery = typeof deliveryHeader === 'string' && deliveryHeader ? deliveryHeader : null;
+  if (delivery && !rememberDelivery(delivery, deliveries, deliveryOrder)) {
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  const eventHeader = req.headers['x-github-event'];
+  const event = typeof eventHeader === 'string' ? eventHeader : '';
+  const content = event === 'ping' ? null : formatGitHubEvent(event, payload);
+  sendJson(res, 200, { ok: true });
+  if (content) {
+    void Promise.resolve()
+      .then(() => webhook.notify(content))
+      .catch((error: unknown) => {
+        console.error('github webhook notify failed:', error instanceof Error ? error.message : String(error));
+      });
+  }
+}
+
 function authorized(req: IncomingMessage, token: string): boolean {
   const expected = Buffer.from(`Bearer ${token}`);
   const provided = Buffer.from(req.headers.authorization ?? '');
@@ -185,8 +238,10 @@ async function handle(
   res: ServerResponse,
   deps: HttpDeps,
   busy: Set<string>,
-  deliveries: Set<string>,
-  deliveryOrder: string[],
+  linearDeliveries: Set<string>,
+  linearDeliveryOrder: string[],
+  githubDeliveries: Set<string>,
+  githubDeliveryOrder: string[],
 ): Promise<void> {
   const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
   if (pathname === '/health' && req.method === 'GET') {
@@ -206,7 +261,15 @@ async function handle(
       sendJson(res, 404, { error: 'not found' });
       return;
     }
-    await handleLinearWebhook(req, res, deps.linearWebhook, deliveries, deliveryOrder);
+    await handleLinearWebhook(req, res, deps.linearWebhook, linearDeliveries, linearDeliveryOrder);
+    return;
+  }
+  if (pathname === '/webhooks/github') {
+    if (!deps.githubWebhook) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    await handleGitHubWebhook(req, res, deps.githubWebhook, githubDeliveries, githubDeliveryOrder);
     return;
   }
   if (pathname !== '/ask') {
@@ -249,10 +312,21 @@ async function handle(
 
 export function createHttpServer(deps: HttpDeps): Server {
   const busy = new Set<string>();
-  const deliveries = new Set<string>();
-  const deliveryOrder: string[] = [];
+  const linearDeliveries = new Set<string>();
+  const linearDeliveryOrder: string[] = [];
+  const githubDeliveries = new Set<string>();
+  const githubDeliveryOrder: string[] = [];
   return createServer((req, res) => {
-    void handle(req, res, deps, busy, deliveries, deliveryOrder).catch((error: unknown) => {
+    void handle(
+      req,
+      res,
+      deps,
+      busy,
+      linearDeliveries,
+      linearDeliveryOrder,
+      githubDeliveries,
+      githubDeliveryOrder,
+    ).catch((error: unknown) => {
       if (res.headersSent || res.destroyed) return;
       if (error instanceof HttpError) {
         sendJson(res, error.status, { error: error.message });

@@ -77,7 +77,10 @@ export interface BotConfig {
 
 export interface FleetConfig {
   bots: BotConfig[];
-  integrations?: { linear?: { eventsChannelId: string } };
+  integrations?: {
+    linear?: { eventsChannelId: string };
+    github?: { eventsChannelId?: string; repos?: string[] };
+  };
   defaults: {
     model: string;
     effort?: Effort | 'auto';
@@ -97,6 +100,7 @@ export interface FleetConfig {
 export interface Runtime {
   dataDir: string;
   githubToken?: string;
+  githubWebhookSecret?: string;
   linearApiKey?: string;
   linearWebhookSecret?: string;
   openrouterApiKey?: string;
@@ -145,7 +149,38 @@ export function parseFleet(raw: unknown): FleetConfig {
   if (eventsChannelId !== undefined && (typeof eventsChannelId !== 'string' || !/^\d+$/.test(eventsChannelId))) {
     throw new Error('fleet: "integrations.linear.eventsChannelId" must contain only digits');
   }
-  const integrations = eventsChannelId === undefined ? undefined : { linear: { eventsChannelId } };
+  const githubIntegration = r.integrations?.github;
+  if (
+    githubIntegration !== undefined &&
+    (!githubIntegration || typeof githubIntegration !== 'object' || Array.isArray(githubIntegration))
+  ) {
+    throw new Error('fleet: "integrations.github" must be an object');
+  }
+  const githubEventsChannelId = githubIntegration?.eventsChannelId;
+  if (
+    githubEventsChannelId !== undefined &&
+    (typeof githubEventsChannelId !== 'string' || !/^\d+$/.test(githubEventsChannelId))
+  ) {
+    throw new Error('fleet: "integrations.github.eventsChannelId" must contain only digits');
+  }
+  const githubRepos = githubIntegration?.repos;
+  if (githubRepos !== undefined && (!Array.isArray(githubRepos) || githubRepos.some((repo) => !isGitHubRepo(repo)))) {
+    throw new Error('fleet: "integrations.github.repos" must contain owner/repo values');
+  }
+  const integrations =
+    eventsChannelId === undefined && githubEventsChannelId === undefined && githubRepos === undefined
+      ? undefined
+      : {
+          ...(eventsChannelId !== undefined ? { linear: { eventsChannelId } } : {}),
+          ...(githubEventsChannelId !== undefined || githubRepos !== undefined
+            ? {
+                github: {
+                  ...(githubEventsChannelId !== undefined ? { eventsChannelId: githubEventsChannelId } : {}),
+                  ...(githubRepos !== undefined ? { repos: githubRepos } : {}),
+                },
+              }
+            : {}),
+        };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
       throw new Error(`fleet: invalid harness "${String(value)}"`);
@@ -245,6 +280,23 @@ export function loadFleet(path: string): FleetConfig {
   return parseFleet(JSON.parse(readFileSync(path, 'utf8')));
 }
 
+export function isGitHubRepo(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const parts = value.split('/');
+  if (parts.length !== 2) return false;
+  const [owner, repo] = parts;
+  return Boolean(
+    owner &&
+      owner.length <= 39 &&
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner) &&
+      repo &&
+      repo !== '.' &&
+      repo !== '..' &&
+      repo.length <= 100 &&
+      /^[A-Za-z0-9_.-]+$/.test(repo),
+  );
+}
+
 function validateProviderModels(value: unknown, prefix: RegExp, kind: string, allowArray = true): void {
   if (value === undefined) return;
   if (!allowArray && Array.isArray(value)) throw new Error(`fleet: invalid ${kind} model "${String(value)}"`);
@@ -259,6 +311,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
   return {
     dataDir,
     githubToken: env.GITHUB_TOKEN,
+    githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET,
     linearApiKey: env.LINEAR_API_KEY,
     linearWebhookSecret: env.LINEAR_WEBHOOK_SECRET,
     openrouterApiKey: env.OPENROUTER_API_KEY,
@@ -276,7 +329,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     secretsFile: env.SECRETS_FILE ?? join(dataDir, 'secrets.env'),
     classifierModel: env.CLASSIFIER_MODEL,
     sandboxImage: env.PI_SANDBOX_IMAGE,
-    frontendSandboxImage: env.FRONTEND_SANDBOX_IMAGE ?? env.PI_SANDBOX_IMAGE,
+    frontendSandboxImage: env.FRONTEND_SANDBOX_IMAGE || env.PI_SANDBOX_IMAGE,
     piBin: env.PI_BIN ?? 'pi',
     agyBin: env.AGY_BIN ?? 'agy',
     agyBaseUrl: env.AGY_BASE_URL ?? 'https://openrouter.ai/api',

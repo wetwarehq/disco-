@@ -61,6 +61,11 @@ export const COMMANDS = [
       option.setName('subject').setDescription('What to research').setRequired(true).setMaxLength(500),
     )
     .addStringOption((option) => option.setName('issue').setDescription('Optionally add the report to a Linear issue')),
+  new SlashCommandBuilder()
+    .setName('build')
+    .setDescription('Build a repository change and open a pull request')
+    .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo').setRequired(true))
+    .addStringOption((option) => option.setName('task').setDescription('Change to make').setRequired(true).setMaxLength(4000)),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
