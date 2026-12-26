@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
 import { spawnCommand, type AgentRun, type Command } from './run.js';
@@ -16,7 +16,10 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
   const session = resolve(rt.dataDir, 'sessions', run.session);
   mkdirSync(work, { recursive: true });
   mkdirSync(session, { recursive: true });
-  writeFileSync(join(session, 'system.md'), run.prompt.system);
+  const systemPath = join(session, 'system.md');
+  if (!existsSync(systemPath) || readFileSync(systemPath, 'utf8') !== run.prompt.system) {
+    writeFileSync(systemPath, run.prompt.system);
+  }
   const inBox = Boolean(rt.sandboxImage);
   const sessionPath = inBox ? '/session' : session;
   const piArgs = [

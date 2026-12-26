@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
 import { spawnCommand, type AgentRun, type Command } from './run.js';
@@ -16,7 +16,10 @@ export function agyCommand(rt: Runtime, run: AgentRun, timeoutMs: number): Comma
   mkdirSync(work, { recursive: true });
   mkdirSync(join(gemini, 'config'), { recursive: true });
   mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(join(gemini, 'config', 'AGENTS.md'), run.prompt.system);
+  const agentsPath = join(gemini, 'config', 'AGENTS.md');
+  if (!existsSync(agentsPath) || readFileSync(agentsPath, 'utf8') !== run.prompt.system) {
+    writeFileSync(agentsPath, run.prompt.system);
+  }
   const settingsPath = join(settingsDir, 'settings.json');
   if (!existsSync(settingsPath)) writeFileSync(settingsPath, JSON.stringify({ enableTelemetry: false }));
 

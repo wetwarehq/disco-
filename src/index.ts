@@ -138,7 +138,10 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       } catch (error) {
         log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
       }
-      const prompt = await gate.prompt(e, r, { delegate: opts.delegate });
+      const prompt = await gate.prompt(e, r, {
+        delegate: opts.delegate,
+        turnContext: ['This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.'],
+      });
       const text = await withFallback(
         (model) =>
           runHarness({ ...rt, sandboxImage: rt.frontendSandboxImage! }, r.harness, {
@@ -147,10 +150,7 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
             session: r.session,
             model,
             effort: r.effort,
-            prompt: {
-              ...prompt,
-              system: `${prompt.system}\n\nThis turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.`,
-            },
+            prompt,
             signal: stop.signal,
           }),
         r.model,

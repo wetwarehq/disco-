@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -44,6 +44,22 @@ describe('piCommand', () => {
 
   it('omits the thinking flag when effort is undefined', () => {
     expect(piCommand(runtime(), run()).args).not.toContain('--thinking');
+  });
+
+  it('does not rewrite an unchanged system prompt and updates it when changed', () => {
+    const input = run({ session: 'stable-system' });
+    piCommand(runtime(), input);
+    const systemPath = join(dataDir, 'sessions', input.session, 'system.md');
+    const oldTime = new Date('2001-01-01T00:00:00Z');
+    utimesSync(systemPath, oldTime, oldTime);
+    const unchangedMtime = statSync(systemPath).mtimeMs;
+
+    piCommand(runtime(), input);
+    expect(statSync(systemPath).mtimeMs).toBe(unchangedMtime);
+
+    piCommand(runtime(), { ...input, prompt: { ...input.prompt, system: 'UPDATED SYSTEM' } });
+    expect(readFileSync(systemPath, 'utf8')).toBe('UPDATED SYSTEM');
+    expect(statSync(systemPath).mtimeMs).not.toBe(unchangedMtime);
   });
 });
 
@@ -137,6 +153,22 @@ describe('agyCommand', () => {
     writeFileSync(settingsPath, '{"enableTelemetry":true}');
     agyCommand(runtime(), run({ session: 'existing' }), 120_000);
     expect(readFileSync(settingsPath, 'utf8')).toBe('{"enableTelemetry":true}');
+  });
+
+  it('does not rewrite an unchanged AGENTS.md and updates it when changed', () => {
+    const input = run({ session: 'stable-agents' });
+    const first = agyCommand(runtime(), input, 120_000);
+    const systemPath = join(first.env.HOME!, '.gemini', 'config', 'AGENTS.md');
+    const oldTime = new Date('2001-01-01T00:00:00Z');
+    utimesSync(systemPath, oldTime, oldTime);
+    const unchangedMtime = statSync(systemPath).mtimeMs;
+
+    agyCommand(runtime(), input, 120_000);
+    expect(statSync(systemPath).mtimeMs).toBe(unchangedMtime);
+
+    agyCommand(runtime(), { ...input, prompt: { ...input.prompt, system: 'UPDATED SYSTEM' } }, 120_000);
+    expect(readFileSync(systemPath, 'utf8')).toBe('UPDATED SYSTEM');
+    expect(statSync(systemPath).mtimeMs).not.toBe(unchangedMtime);
   });
 
   it('builds a sandbox command with agy as entrypoint and mounted session home', () => {
