@@ -233,7 +233,7 @@ export async function resolveTarget(
     url = new URL(target);
   } catch {}
   if (url?.protocol === 'https:' && url.hostname.toLowerCase() === 'github.com') {
-    const pull = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/.exec(url.pathname);
+    const pull = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/(?:files|commits|checks)(?:\/.*)?)?\/?$/.exec(url.pathname);
     if (pull) {
       const [, owner, repo, number] = pull;
       const apiUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/pulls/${number}`;
