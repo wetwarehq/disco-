@@ -70,7 +70,7 @@ export class ContextGate {
       if (rank(b.rows, e.text).length === 0 && this.rt.classifierModel && this.rt.openrouterApiKey) {
         ids = await classify(e.text, b.rows, { apiKey: this.rt.openrouterApiKey, model: this.rt.classifierModel, fetchFn: this.fetchFn });
       }
-      runtimeSections.push([routeIndex(b), ...selectNodes(b, e.text, ids)].filter(Boolean).join('\n\n'));
+      runtimeSections.push([...selectNodes(b, e.text, ids), routeIndex(b)].filter(Boolean).join('\n\n'));
     }
     const issues = this.linear ? await this.linear.issues().then((all) => formatIssues(selectIssues(all, e.text))).catch(() => '') : '';
     const runtimeContext = runtimeSections.length ? `Runtime specs:\n${runtimeSections.join('\n\n')}` : '';

@@ -545,6 +545,7 @@ The runtime guidance node.
 
     expect(matched.system).toBe(unmatched.system);
     expect(body).toContain('[turn context truncated]');
+    expect(body).toContain('The runtime guidance node.');
     expect(body).toContain(VOICE_NOTE);
     expect(body).toContain('Protected sandbox note.');
     expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(TURN_CONTEXT_MAX_BYTES);
