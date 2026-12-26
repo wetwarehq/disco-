@@ -407,6 +407,7 @@ if (rt.httpToken || rt.hookToken) {
       builds: githubBuilds,
       image: imageRunner,
       video: videoRunner,
+      canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),
       notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
       notifyFile: (channelId, content, file) => bots.get(firstBotName)!.notifyFile(channelId, content, file),
     },

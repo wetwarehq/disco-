@@ -857,6 +857,25 @@ export class BotClient {
     return this.sendChannelMessage(channelId, content);
   }
 
+  async canNotify(channelId: string): Promise<boolean> {
+    let channel;
+    try {
+      channel = await this.client.channels.fetch(channelId);
+    } catch {
+      return false;
+    }
+    if (!channel?.isSendable()) return false;
+    if (channel.isDMBased()) return true;
+    const sendPermission = channel.isThread()
+      ? PermissionFlagsBits.SendMessagesInThreads
+      : PermissionFlagsBits.SendMessages;
+    const permissions =
+      this.client.user && 'permissionsFor' in channel
+        ? channel.permissionsFor(this.client.user)
+        : null;
+    return permissions?.has(sendPermission) === true;
+  }
+
   async notifyFile(
     channelId: string,
     content: string,

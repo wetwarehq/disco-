@@ -961,6 +961,47 @@ describe('media permissions', () => {
   });
 });
 
+describe('canNotify', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { thread: false, permission: PermissionFlagsBits.SendMessages },
+    { thread: true, permission: PermissionFlagsBits.SendMessagesInThreads },
+  ])('checks the matching guild send permission for thread=$thread', async ({ thread, permission }) => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const permissions = { has: vi.fn((value: bigint) => value === permission) };
+    const channel = {
+      isSendable: () => true,
+      isDMBased: () => false,
+      isThread: () => thread,
+      permissionsFor: vi.fn(() => permissions),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+
+    await expect(client.canNotify('channel-1')).resolves.toBe(true);
+    expect(channel.permissionsFor).toHaveBeenCalledWith(client.client.user);
+    expect(permissions.has).toHaveBeenCalledWith(permission);
+  });
+
+  it('returns false for failed or non-sendable channel fetches and permits sendable DMs', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const fetch = vi.spyOn(client.client.channels, 'fetch');
+    fetch.mockRejectedValueOnce(new Error('channel unavailable'));
+    await expect(client.canNotify('missing')).resolves.toBe(false);
+    fetch.mockResolvedValueOnce({ isSendable: () => false } as never);
+    await expect(client.canNotify('not-sendable')).resolves.toBe(false);
+    fetch.mockResolvedValueOnce({ isSendable: () => true, isDMBased: () => true } as never);
+    await expect(client.canNotify('dm')).resolves.toBe(true);
+  });
+});
+
 describe('deliverAs', () => {
   let client: BotClient | undefined;
 

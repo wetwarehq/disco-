@@ -36,6 +36,7 @@ function makeHookDeps(overrides: Partial<HookDeps> = {}): HookDeps {
     builds: null,
     image: null,
     video: null,
+    canNotify: vi.fn(async () => true),
     notify: vi.fn(async () => {}),
     notifyFile: vi.fn(async () => {}),
     ...overrides,
@@ -355,8 +356,9 @@ describe('POST /hook', () => {
   it('maps build results and uses the default GitHub events channel', async () => {
     const request = { repo: 'org/repo', task: 'build task', username: 'hook', channelId: defaultChannel, envelope: {} as Envelope };
     const start = vi.fn(async (_input: BuildRequest, _acknowledge: () => Promise<unknown>) => ({ status: 'started' }) as BuildStartResult);
+    const canNotify = vi.fn(async () => true);
     const notify = vi.fn(async () => {});
-    const { url } = await listen({ hook: { builds: { start }, notify } });
+    const { url } = await listen({ hook: { builds: { start }, canNotify, notify } });
     const response = await postHook(url, { cmd: 'build', args: { repo: request.repo, task: request.task } });
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ ok: true, cmd: 'build', status: 'started', channel: defaultChannel });
@@ -369,6 +371,20 @@ describe('POST /hook', () => {
       envelope: { id: expect.stringMatching(/^hook:build:/), bot: 'disco', guildId: null, userId: 'hook', userName: 'hook' },
     });
     expect(notify).not.toHaveBeenCalled();
+    expect(canNotify).toHaveBeenCalledWith(defaultChannel);
+  });
+
+  it('rejects builds when the channel cannot be reached', async () => {
+    for (const canNotify of [null, vi.fn(async () => false)]) {
+      const start = vi.fn(async () => ({ status: 'started' }) as BuildStartResult);
+      const { url } = await listen({ hook: { builds: { start }, canNotify } });
+      await jsonError(
+        await postHook(url, { cmd: 'build', args: { repo: 'org/repo', task: 'task' } }),
+        400,
+        'channel not reachable',
+      );
+      expect(start).not.toHaveBeenCalled();
+    }
   });
 
   it('requires a channel for builds when no default is configured', async () => {

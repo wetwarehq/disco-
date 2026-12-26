@@ -25,6 +25,7 @@ export interface HookDeps {
   builds: HookBuilds | null;
   image: HookImage | null;
   video: HookVideo | null;
+  canNotify: ((channelId: string) => Promise<boolean>) | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
 }
@@ -231,6 +232,11 @@ async function runCommand(
     if (!channelId || !/^\d{17,20}$/.test(channelId)) {
       throw new HttpError(400, 'channel is required for build');
     }
+    let reachable = false;
+    try {
+      reachable = deps.canNotify ? await deps.canNotify(channelId) : false;
+    } catch {}
+    if (!reachable) throw new HookError(400, { error: 'channel not reachable' });
     if (!deps.builds) toolUnavailable(cmd);
     const bot = askDeps.fleet.bots[0]!.name;
     const envelope: Envelope = {
