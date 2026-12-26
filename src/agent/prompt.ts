@@ -28,6 +28,7 @@ export interface PromptParts {
   routeIndexes: string[];
   nodes: string[];
   issues: string;
+  budgetedContext?: string[];
   turnContext?: string[];
 }
 
@@ -53,6 +54,7 @@ export function buildPrompt(e: Envelope, p: PromptParts): Prompt {
   const selected = [
     p.nodes.length ? `# Selected specbase nodes\n${p.nodes.join('\n\n')}` : '',
     p.issues ? `# Relevant Linear issues\n${p.issues}` : '',
+    ...(p.budgetedContext ?? []),
   ]
     .filter(Boolean)
     .join('\n\n');

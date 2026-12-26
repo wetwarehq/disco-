@@ -18,6 +18,7 @@
     }
   },
   "integrations": {
+    "specOwners": ["wetwarehq", "wetwareorg"],
     "linear": {
       "eventsChannelId": "000000000000000000"
     },
