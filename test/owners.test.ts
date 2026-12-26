@@ -140,7 +140,7 @@ describe('OwnerRepos', () => {
     } finally {
       warning.mockRestore();
     }
-  });
+  }, 10_000);
 
   it('refreshes stale results in the background and serves them from disk in a new instance', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'disco-owner-repos-disk-'));

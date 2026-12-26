@@ -494,7 +494,10 @@ The runtime repo guidance.
       bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [{ channelId: 'c1', specbases: [], always: true }] }],
       defaults: { specbases: [] },
     });
-    const longGuidance = 'Runtime guidance for this repository. '.repeat(TURN_CONTEXT_MAX_BYTES);
+    const largeIndex = Array.from(
+      { length: 3000 },
+      (_, index) => `entry${index} | stage | all | 1.00 | ${'keyword'.repeat(10)}`,
+    ).join('\n');
     const og = `::meta
 title: runtime
 ::end
@@ -502,11 +505,12 @@ title: runtime
 ::index
 # id | type | scope | conf | keywords
 runtime | stage | all | 1.00 | greeting
+${largeIndex}
 ::end
 
 ::node [id=runtime type=stage confidence=1.00]
 ::full
-${longGuidance}
+The runtime guidance node.
 ::end
 ::end
 `;
