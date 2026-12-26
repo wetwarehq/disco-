@@ -54,6 +54,11 @@ export const COMMANDS = [
     .setDescription('Comment on a Linear issue')
     .addStringOption((option) => option.setName('issue').setDescription('Issue identifier, such as WET-198').setRequired(true))
     .addStringOption((option) => option.setName('text').setDescription('Comment text').setRequired(true).setMaxLength(4000)),
+  new SlashCommandBuilder()
+    .setName('build')
+    .setDescription('Build a repository change and open a pull request')
+    .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo').setRequired(true))
+    .addStringOption((option) => option.setName('task').setDescription('Change to make').setRequired(true).setMaxLength(4000)),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {

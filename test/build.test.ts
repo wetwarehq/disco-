@@ -1,0 +1,322 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Prompt } from '../src/agent/prompt.js';
+import type { Envelope } from '../src/envelope.js';
+import { parseFleet, type Runtime } from '../src/fleet/config.js';
+import {
+  GitHubBuilds,
+  type BuildAgentOptions,
+  type BuildDeps,
+  type BuildRequest,
+  type GitOptions,
+} from '../src/tools/build.js';
+
+const dirs: string[] = [];
+const token = 'test-github-token';
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'disco-build-'));
+  dirs.push(dir);
+  return dir;
+}
+
+function fleet() {
+  return parseFleet({
+    bots: [
+      {
+        name: 'disco',
+        tokenEnv: 'DISCORD_TOKEN',
+        role: 'builder',
+        models: { engineering: 'bot-engineering-model' },
+        channels: [{ channelId: 'channel-1', always: true }],
+      },
+    ],
+    defaults: {
+      specbases: ['wetwareorg/helix'],
+      models: { engineering: 'fleet-engineering-model' },
+      fallbacks: { engineering: 'engineering-fallback' },
+    },
+  });
+}
+
+function runtime(dataDir = tempDir(), over: Partial<Runtime> = {}): Runtime {
+  return {
+    dataDir,
+    githubToken: token,
+    frontendSandboxImage: 'disco-pi',
+    appsUrl: 'https://apps.example',
+    keystoreFile: join(dataDir, 'keystore.sealed'),
+    setupCodeFile: join(dataDir, 'setup-code'),
+    secretsFile: join(dataDir, 'secrets.env'),
+    httpPort: 8787,
+    httpHost: '127.0.0.1',
+    piBin: 'pi',
+    agyBin: 'agy',
+    agyBaseUrl: 'https://openrouter.ai/api',
+    sttModel: 'stt',
+    ttsModel: 'tts',
+    ttsVoice: 'Jessica',
+    ttsUrlVoice: 'conversational_a',
+    ...over,
+  };
+}
+
+function envelope(task: string): Envelope {
+  return {
+    id: 'discord-build',
+    bot: 'disco',
+    guildId: 'guild-1',
+    channelId: 'channel-1',
+    parentChannelId: 'channel-1',
+    threadId: null,
+    userId: 'user-1',
+    userName: 'alice',
+    text: task,
+    attachments: [],
+    hops: 0,
+  };
+}
+
+function request(over: Partial<BuildRequest> = {}): BuildRequest {
+  const task = over.task ?? 'Add health endpoint\nMore details';
+  return {
+    repo: 'wetwareorg/helix',
+    task,
+    username: 'alice',
+    channelId: 'channel-1',
+    envelope: envelope(task),
+    ...over,
+  };
+}
+
+function deps(over: Partial<BuildDeps> = {}): BuildDeps {
+  const dataDir = tempDir();
+  return {
+    runtime: runtime(dataDir),
+    fleet: fleet(),
+    gate: { prompt: vi.fn(async () => ({ system: 'system', user: 'user' })) },
+    git: vi.fn(async () => ''),
+    fetchFn: (async () => Response.json({ default_branch: 'main' })) as typeof fetch,
+    runAgent: vi.fn(async () => 'Agent summary'),
+    notify: vi.fn(async () => {}),
+    log: vi.fn(),
+    ...over,
+  };
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe('GitHubBuilds', () => {
+  it('rejects repositories outside the allowlist before cloning', async () => {
+    const d = deps();
+    const runner = new GitHubBuilds(d);
+    const acknowledge = vi.fn(async () => {});
+
+    await expect(runner.start(request({ repo: 'wetwareorg/other' }), acknowledge)).resolves.toEqual({
+      status: 'disallowed',
+      allowed: ['wetwareorg/helix'],
+    });
+    expect(d.git).not.toHaveBeenCalled();
+    expect(acknowledge).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['without token', { githubToken: undefined }],
+    ['without sandbox image', { frontendSandboxImage: undefined }],
+  ])('rejects an unconfigured build %s without cloning', async (_label, config) => {
+    const d = deps({ runtime: runtime(tempDir(), config) });
+    const runner = new GitHubBuilds(d);
+
+    await expect(runner.start(request(), vi.fn(async () => {}))).resolves.toEqual({ status: 'unconfigured' });
+    expect(d.git).not.toHaveBeenCalled();
+  });
+
+  it('does not push or open a PR when the agent has no changes', async () => {
+    const git = vi.fn(async (_args: string[], _opts: GitOptions) => '');
+    const fetchCalls: { url: string; init?: RequestInit }[] = [];
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      fetchCalls.push({ url: String(url), init });
+      return Response.json({ default_branch: 'main' });
+    }) as typeof fetch;
+    const d = deps({ git, fetchFn });
+    const runner = new GitHubBuilds(d);
+
+    await expect(runner.start(request(), vi.fn(async () => {}))).resolves.toEqual({ status: 'started' });
+    await vi.waitFor(() => expect(d.notify).toHaveBeenCalledWith('channel-1', 'No changes for Add health endpoint.'));
+    expect(git.mock.calls.some(([args]) => args.includes('push'))).toBe(false);
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  it('does not push when the agent stages over 200 files', async () => {
+    const git = vi.fn(async (args: string[]) =>
+      args.includes('diff') ? Array.from({ length: 201 }, (_, index) => `src/${index}.ts`).join('\n') : '',
+    );
+    const fetchFn = vi.fn(async () => Response.json({ default_branch: 'main' })) as typeof fetch;
+    const d = deps({ git, fetchFn });
+    const runner = new GitHubBuilds(d);
+
+    await runner.start(request(), vi.fn(async () => {}));
+    await vi.waitFor(() =>
+      expect(d.notify).toHaveBeenCalledWith('channel-1', 'Build changed too many files; not opened.'),
+    );
+    expect(git.mock.calls.some(([args]) => args.includes('push'))).toBe(false);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('clones, runs the sandbox agent, commits, pushes and opens a pull request safely', async () => {
+    const gitCalls: { args: string[]; opts: GitOptions }[] = [];
+    const git = vi.fn(async (args: string[], opts: GitOptions) => {
+      gitCalls.push({ args, opts });
+      if (args.includes('diff')) return 'src/health.ts\n';
+      return '';
+    });
+    const fetchCalls: { url: string; init?: RequestInit }[] = [];
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      fetchCalls.push({ url: String(url), init });
+      if (init?.method === 'POST') return Response.json({ html_url: 'https://github.com/wetwareorg/helix/pull/7' });
+      return Response.json({ default_branch: 'main' });
+    }) as typeof fetch;
+    const prompt: Prompt = { system: 'system', user: 'user' };
+    const runAgent = vi.fn(async () => 'Agent summary');
+    const gate = { prompt: vi.fn(async () => prompt) };
+    const d = deps({ git, fetchFn, runAgent, gate });
+    const runner = new GitHubBuilds(d);
+
+    await runner.start(request(), vi.fn(async () => {}));
+    await vi.waitFor(() =>
+      expect(d.notify).toHaveBeenCalledWith(
+        'channel-1',
+        'Opened https://github.com/wetwareorg/helix/pull/7 for alice: Add health endpoint',
+      ),
+    );
+
+    expect(gitCalls[0]!.args).toEqual([
+      'clone',
+      '--depth',
+      '1',
+      '--separate-git-dir',
+      expect.stringContaining('/builds/'),
+      'https://github.com/wetwareorg/helix.git',
+      expect.stringContaining('/tree'),
+    ]);
+    const cloneEnv = gitCalls[0]!.opts.env!;
+    expect(cloneEnv.GIT_CONFIG_KEY_0).toBe('http.https://github.com/.extraheader');
+    expect(cloneEnv.GITHUB_TOKEN).toBeUndefined();
+    expect(JSON.stringify(cloneEnv)).not.toContain(token);
+    expect(cloneEnv.GIT_CONFIG_VALUE_0).toBe(
+      `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`,
+    );
+
+    const postCloneCalls = gitCalls.slice(1);
+    expect(
+      postCloneCalls.map(({ args }) => args.find((arg) => ['add', 'diff', 'commit', 'push'].includes(arg))),
+    ).toEqual(['add', 'diff', 'commit', 'push']);
+    for (const { args } of postCloneCalls) {
+      expect(args.some((arg) => arg.startsWith('--git-dir='))).toBe(true);
+      expect(args.some((arg) => arg.startsWith('--work-tree='))).toBe(true);
+      expect(args).toContain('core.hooksPath=/dev/null');
+      expect(args).toContain('core.fsmonitor=false');
+      expect(args.join(' ')).not.toContain(token);
+    }
+    expect(gitCalls.find(({ args }) => args.includes('commit'))!.args).toContain('user.name=disco');
+    expect(gitCalls.find(({ args }) => args.includes('commit'))!.args).toContain('user.email=disco@getwetware.xyz');
+    const push = gitCalls.find(({ args }) => args.includes('push'))!;
+    expect(push.args.at(-1)).toMatch(/^HEAD:refs\/heads\/disco\/\d+-add-health-endpoint-more-details$/);
+    expect(push.opts.env?.GITHUB_TOKEN).toBeUndefined();
+    expect(JSON.stringify(push.opts.env)).not.toContain(token);
+    expect(push.opts.env?.GIT_CONFIG_VALUE_0).toBe(cloneEnv.GIT_CONFIG_VALUE_0);
+    for (const { args, opts } of postCloneCalls.filter(({ args }) => !args.includes('push'))) {
+      expect(JSON.stringify(opts.env)).not.toContain(token);
+      expect(JSON.stringify(opts.env)).not.toContain(Buffer.from(token).toString('base64'));
+      expect(JSON.stringify(opts.env)).not.toContain(Buffer.from(`x-access-token:${token}`).toString('base64'));
+    }
+
+    expect(gate.prompt).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Add health endpoint\nMore details' }),
+      expect.objectContaining({ specbases: ['wetwareorg/helix'] }),
+      { turnContext: [expect.stringContaining('fresh clone of wetwareorg/helix')] },
+    );
+    expect(runAgent).toHaveBeenCalledWith(
+      expect.stringContaining('/tree'),
+      prompt,
+      expect.objectContaining({
+        model: 'bot-engineering-model',
+        fallback: 'engineering-fallback',
+        session: expect.stringMatching(/^disco-build-/),
+      }),
+    );
+    expect(fetchCalls.map(({ url }) => url)).toEqual([
+      'https://api.github.com/repos/wetwareorg/helix',
+      'https://api.github.com/repos/wetwareorg/helix/pulls',
+    ]);
+    expect(fetchCalls[0]!.init?.headers).toMatchObject({ authorization: `Bearer ${token}` });
+    const prBody = JSON.parse(String(fetchCalls[1]!.init?.body)) as Record<string, string>;
+    expect(prBody).toMatchObject({
+      title: 'Add health endpoint',
+      head: push.args.at(-1)!.replace('HEAD:refs/heads/', ''),
+      base: 'main',
+      body: 'Add health endpoint\nMore details\n\n## Agent summary\nAgent summary\n\nOpened by disco from Discord for alice.',
+    });
+    expect(gitCalls.every(({ opts }) => opts.env?.GIT_TERMINAL_PROMPT === '0')).toBe(true);
+    expect(gitCalls.every(({ opts }) => opts.env?.GIT_CONFIG_NOSYSTEM === '1')).toBe(true);
+    expect(gitCalls.every(({ args }) => !args.join(' ').includes(Buffer.from(token).toString('base64')))).toBe(true);
+  });
+
+  it('cleans the clone and build session after an agent failure', async () => {
+    let workPath = '';
+    let session = '';
+    const runAgent = vi.fn(async (path: string, _prompt: Prompt, options: BuildAgentOptions) => {
+      workPath = path;
+      session = options.session;
+      throw new Error(
+        `agent failed ${token} ${Buffer.from(token).toString('base64')} ${Buffer.from(`x-access-token:${token}`).toString('base64')}`,
+      );
+    });
+    const d = deps({ runAgent });
+    const runner = new GitHubBuilds(d);
+
+    await runner.start(request(), vi.fn(async () => {}));
+    await vi.waitFor(() => expect(d.notify).toHaveBeenCalledWith('channel-1', 'Build failed.'));
+    await vi.waitFor(() => {
+      expect(existsSync(dirname(workPath))).toBe(false);
+      expect(existsSync(join(d.runtime.dataDir, 'sessions', session))).toBe(false);
+    });
+    const logged = JSON.stringify(vi.mocked(d.log!).mock.calls);
+    expect(logged).toContain('agent failed *** *** ***');
+    expect(logged).not.toContain(token);
+    expect(logged).not.toContain(Buffer.from(token).toString('base64'));
+    expect(logged).not.toContain(Buffer.from(`x-access-token:${token}`).toString('base64'));
+  });
+
+  it('rejects a second build while the first build is active', async () => {
+    let agentStarted!: () => void;
+    let resumeAgent!: () => void;
+    const started = new Promise<void>((resolve) => {
+      agentStarted = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      resumeAgent = resolve;
+    });
+    const runAgent = vi.fn(async () => {
+      agentStarted();
+      await blocked;
+      return 'done';
+    });
+    const d = deps({ runAgent });
+    const runner = new GitHubBuilds(d);
+    const ack = vi.fn(async () => {});
+
+    await expect(runner.start(request(), ack)).resolves.toEqual({ status: 'started' });
+    await started;
+    const secondAck = vi.fn(async () => {});
+    await expect(runner.start(request({ task: 'Another change' }), secondAck)).resolves.toEqual({ status: 'busy' });
+    expect(secondAck).not.toHaveBeenCalled();
+
+    resumeAgent();
+    await vi.waitFor(() => expect(d.notify).toHaveBeenCalledWith('channel-1', 'No changes for Add health endpoint.'));
+  });
+});
