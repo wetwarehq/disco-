@@ -1,13 +1,14 @@
 import {
   createCipheriv,
   createDecipheriv,
-  createHmac,
+  createHash,
   createPrivateKey,
   createPublicKey,
   decapsulate,
   diffieHellman,
   encapsulate,
   generateKeyPairSync,
+  hkdfSync,
   randomBytes,
   type KeyObject,
 } from 'node:crypto';
@@ -50,9 +51,11 @@ function decodeBase64(value: string, label: string): Buffer {
   return decoded;
 }
 
-function deriveKey(inputKeyMaterial: Buffer, info: Buffer): Buffer {
-  const pseudorandomKey = createHmac('sha256', Buffer.alloc(32)).update(inputKeyMaterial).digest();
-  return createHmac('sha256', pseudorandomKey).update(info).update(Buffer.from([1])).digest();
+function deriveKey(ss2: Buffer, ss1: Buffer, ephemeralRaw: Buffer, ciphertext: Buffer): Buffer {
+  const info = createHash('sha256')
+    .update(Buffer.concat([Buffer.from('disco-keystore/v1', 'utf8'), ephemeralRaw, ciphertext]))
+    .digest();
+  return Buffer.from(hkdfSync('sha256', Buffer.concat([ss2, ss1]), Buffer.alloc(0), info, 32));
 }
 
 function parseJson(value: string, label: string): Record<string, unknown> {
@@ -146,8 +149,7 @@ export function seal(publicKey: PublicKeyJson, name: string, plaintext: string):
 
   const ss1 = diffieHellman({ privateKey: ephemeral.privateKey, publicKey: recipient.x25519 });
   const { sharedKey: ss2, ciphertext } = encapsulate(recipient.mlkem);
-  const info = Buffer.concat([Buffer.from('disco-keystore/v1', 'utf8'), ephemeralRaw, ciphertext]);
-  const key = deriveKey(Buffer.concat([ss2, ss1]), info);
+  const key = deriveKey(ss2, ss1, ephemeralRaw, ciphertext);
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(Buffer.from(name, 'utf8'));
@@ -183,8 +185,7 @@ export function open(privateKey: string, name: string, record: SealedRecord): st
   const ephemeralRaw = epk.subarray(epk.length - 32);
   const ss1 = diffieHellman({ privateKey: x25519, publicKey: ephemeralPublicKey });
   const ss2 = decapsulate(mlkem, ciphertext);
-  const info = Buffer.concat([Buffer.from('disco-keystore/v1', 'utf8'), ephemeralRaw, ciphertext]);
-  const key = deriveKey(Buffer.concat([ss2, ss1]), info);
+  const key = deriveKey(ss2, ss1, ephemeralRaw, ciphertext);
   const decipher = createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAAD(Buffer.from(name, 'utf8'));
   decipher.setAuthTag(tag);
