@@ -28,6 +28,7 @@ import { VoiceSession } from '../voice/session.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
 import { imageCommand, registerCommands, rollCommand, slashEnvelope, stripMentions, videoCommand } from './commands.js';
 import { researchFileName } from './research-file.js';
+import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 const MAX_VIDEO_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -126,6 +127,7 @@ export class BotClient {
   private personaWebhooks = new Map<string, Webhook>();
   private personaWebhookLoads = new Map<string, Promise<Webhook>>();
   private personaWebhookFailures = new Map<string, { until: number; error: string }>();
+  private rubricUsers = new Set<string>();
 
   constructor(
     readonly bot: BotConfig,
@@ -141,6 +143,10 @@ export class BotClient {
     private linear: { client: Pick<LinearClient, 'createIssue' | 'comment'>; teamKey: string | null } | null = null,
     private githubBuilds: Pick<GitHubBuilds, 'start'> | null = null,
     private research: ((subject: string, options?: ResearchOptions) => Promise<string>) | null = null,
+    private rubrics: {
+      run: (name: string, target: string) => Promise<RubricResult | null>;
+      list: () => Promise<RubricDef[]>;
+    } | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -160,60 +166,72 @@ export class BotClient {
     this.client.on(Events.MessageCreate, (m) => {
       // Bots never trigger each other through channel messages; handoffs go through the queue.
       if (m.author.bot || m.system) return;
-      const me = this.client.user;
-      const mentioned = me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false;
-      const cmd = mentioned ? voiceCommand(m.content) : null;
-      if (cmd) {
-        if (!m.channel.isSendable()) return;
-        const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
-        return void this.voiceCommand(cmd, m.guildId, m.member, say).catch(this.onError);
-      }
-      const rollText = mentioned ? rollCommand(m.content) : null;
-      if (rollText !== null) {
-        if (!m.channel.isSendable()) return;
-        const image = [...m.attachments.values()].find(
-          (attachment) =>
-            attachment.contentType?.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.name),
-        );
-        const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
-        const text = rollText.trim() || undefined;
-        const imageUrl = image?.url;
-        const onRollError = (error: unknown) =>
-          log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) });
-        if ((!text && !imageUrl) || !this.roll) return void this.rollMessage(say, text, imageUrl).catch(onRollError);
-        return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl))
-          .then(async (retryAfter) => {
-            if (retryAfter !== null) await say(rollBlockedMessage(retryAfter));
+      const handleNormally = () => {
+        const me = this.client.user;
+        const mentioned = me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false;
+        const cmd = mentioned ? voiceCommand(m.content) : null;
+        if (cmd) {
+          if (!m.channel.isSendable()) return;
+          const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
+          return void this.voiceCommand(cmd, m.guildId, m.member, say).catch(this.onError);
+        }
+        const rollText = mentioned ? rollCommand(m.content) : null;
+        if (rollText !== null) {
+          if (!m.channel.isSendable()) return;
+          const image = [...m.attachments.values()].find(
+            (attachment) =>
+              attachment.contentType?.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.name),
+          );
+          const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
+          const text = rollText.trim() || undefined;
+          const imageUrl = image?.url;
+          const onRollError = (error: unknown) =>
+            log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) });
+          if ((!text && !imageUrl) || !this.roll) return void this.rollMessage(say, text, imageUrl).catch(onRollError);
+          return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl))
+            .then(async (retryAfter) => {
+              if (retryAfter !== null) await say(rollBlockedMessage(retryAfter));
+            })
+            .catch(onRollError);
+        }
+        const videoInput = mentioned ? videoCommand(m.content) : null;
+        if (videoInput !== null) {
+          if (!m.channel.isSendable()) return;
+          const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
+          const acknowledge = () =>
+            m.reply({
+              content: `Producing ${videoInput.style ?? 'auto'} video…`,
+              allowedMentions: { parse: [] },
+            });
+          return void this.runVideoRequest(m.author.id, videoInput, m.channelId, acknowledge, reply).catch(this.onError);
+        }
+        const imageInput = mentioned ? imageCommand(m.content) : null;
+        if (imageInput !== null) {
+          if (!m.channel.isSendable()) return;
+          const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
+          const acknowledge = () =>
+            m.reply({
+              content: `Producing ${imageInput.style ?? 'auto'} image…`,
+              allowedMentions: { parse: [] },
+            });
+          return void this.runImageRequest(m.author.id, imageInput, m.channelId, acknowledge, reply).catch(this.onError);
+        }
+        if (!mentioned && m.reference?.messageId) {
+          void this.personaReply(m, m.reference.messageId).catch(() => {});
+          return;
+        }
+        this.onMessage(toEnvelope(bot.name, m), mentioned);
+      };
+      const callsign = /^:([a-z0-9][a-z0-9-]{0,39})(?:\s+([\s\S]+))?$/.exec(m.content);
+      if (callsign && this.rubrics) {
+        void this.handleRubricCallsign(m, callsign[1]!, callsign[2])
+          .then((handled) => {
+            if (!handled) handleNormally();
           })
-          .catch(onRollError);
-      }
-      const videoInput = mentioned ? videoCommand(m.content) : null;
-      if (videoInput !== null) {
-        if (!m.channel.isSendable()) return;
-        const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
-        const acknowledge = () =>
-          m.reply({
-            content: `Producing ${videoInput.style ?? 'auto'} video…`,
-            allowedMentions: { parse: [] },
-          });
-        return void this.runVideoRequest(m.author.id, videoInput, m.channelId, acknowledge, reply).catch(this.onError);
-      }
-      const imageInput = mentioned ? imageCommand(m.content) : null;
-      if (imageInput !== null) {
-        if (!m.channel.isSendable()) return;
-        const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
-        const acknowledge = () =>
-          m.reply({
-            content: `Producing ${imageInput.style ?? 'auto'} image…`,
-            allowedMentions: { parse: [] },
-          });
-        return void this.runImageRequest(m.author.id, imageInput, m.channelId, acknowledge, reply).catch(this.onError);
-      }
-      if (!mentioned && m.reference?.messageId) {
-        void this.personaReply(m, m.reference.messageId).catch(() => {});
+          .catch(this.onError);
         return;
       }
-      this.onMessage(toEnvelope(bot.name, m), mentioned);
+      handleNormally();
     });
     this.client.on(Events.VoiceStateUpdate, (before) => {
       const s = before.guild ? this.voice.get(before.guild.id) : undefined;
@@ -234,6 +252,67 @@ export class BotClient {
         void this.handleChatInput(interaction).catch((error) => this.interactionError(interaction, error));
       }
     });
+  }
+
+  private async handleRubricCallsign(m: Message, name: string, target?: string): Promise<boolean> {
+    const rubrics = this.rubrics;
+    if (!rubrics) return false;
+    let definitions: RubricDef[];
+    try {
+      definitions = await rubrics.list();
+    } catch (error) {
+      log('rubric list failed', { bot: this.bot.name, error: errorMessage(error) });
+      return false;
+    }
+
+    if (name === 'rubrics') {
+      if (!m.channel.isSendable()) return true;
+      const names = definitions.map((definition) => `:${definition.name}`).join(', ');
+      const parts = chunk(names ? `Rubrics: ${names}` : 'No rubrics found.', DISCORD_LIMIT);
+      await m.reply({ content: parts[0]!, allowedMentions: { parse: [] } });
+      for (const part of parts.slice(1)) {
+        await m.reply({ content: part, allowedMentions: { parse: [] } });
+      }
+      return true;
+    }
+
+    const definition = definitions.find((candidate) => candidate.name === name);
+    if (!definition) return false;
+    if (!m.channel.isSendable()) return true;
+    if (!target?.trim()) {
+      await m.reply({
+        content: `Usage: :${name} <text | Linear ID | GitHub PR/repo URL>`,
+        allowedMentions: { parse: [] },
+      });
+      return true;
+    }
+    if (this.rubricUsers.has(m.author.id)) {
+      await m.reply({ content: 'Already scoring one rubric for you.', allowedMentions: { parse: [] } });
+      return true;
+    }
+
+    this.rubricUsers.add(m.author.id);
+    let status: Message | undefined;
+    try {
+      status = await m.reply({ content: `Scoring against :${name}…`, allowedMentions: { parse: [] } });
+      const result = await rubrics.run(name, target.trim());
+      if (!result) throw new Error('unknown rubric');
+      const parts = chunk(formatRubric(result), DISCORD_LIMIT);
+      await status.edit({ content: parts[0] ?? '', allowedMentions: { parse: [] } });
+      for (const part of parts.slice(1)) {
+        await m.reply({ content: part, allowedMentions: { parse: [] } });
+      }
+    } catch (error) {
+      log('rubric scoring failed', { bot: this.bot.name, error: errorMessage(error) });
+      if (status) {
+        await status.edit({ content: 'Rubric scoring failed.', allowedMentions: { parse: [] } }).catch((editError) =>
+          log('rubric failure notification failed', { bot: this.bot.name, error: errorMessage(editError) }),
+        );
+      }
+    } finally {
+      this.rubricUsers.delete(m.author.id);
+    }
+    return true;
   }
 
   private async personaReply(m: Message, messageId: string): Promise<void> {

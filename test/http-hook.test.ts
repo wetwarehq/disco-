@@ -10,6 +10,7 @@ import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { ImageInput, ImageResult } from '../src/tools/image.js';
 import type { ResearchOptions } from '../src/tools/research.js';
 import type { VideoInput, VideoResult } from '../src/tools/video.js';
+import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 
 const hookToken = 'test-hook-token';
 const httpToken = 'test-http-token';
@@ -37,6 +38,8 @@ function makeHookDeps(overrides: Partial<HookDeps> = {}): HookDeps {
     image: null,
     video: null,
     canNotify: vi.fn(async () => true),
+    rubric: null,
+    listRubrics: null,
     notify: vi.fn(async () => {}),
     notifyFile: vi.fn(async () => {}),
     ...overrides,
@@ -531,5 +534,67 @@ describe('POST /hook', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('text/x-shellscript');
     expect(await response.text()).toContain('#!/bin/sh');
+  });
+});
+
+describe('rubric hook commands', () => {
+  const result: RubricResult = {
+    name: 'from-core',
+    returns: 'RETURNS score [0,1] { ALIGNMENT #core }',
+    target: { kind: 'text', label: 'x' },
+    overall: 0.75,
+    scores: [{ id: 'WET-189', title: 'Core work', score: 0.75, reason: 'Advances core work.', cites: 'core work' }],
+    weakest: { id: 'WET-189', title: 'Core work', score: 0.75, reason: 'Advances core work.', cites: 'core work' },
+  };
+
+  it('scores a named rubric and returns formatted markdown', async () => {
+    const rubric = vi.fn(async () => result);
+    const { url } = await listen({ hook: { rubric } });
+    const response = await postHook(url, { cmd: 'rubric', args: { name: 'from-core', target: 'x' } });
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({
+      ok: true,
+      cmd: 'rubric',
+      name: 'from-core',
+      score: 0.75,
+      weakest: result.weakest,
+      scores: result.scores,
+      markdown: expect.stringContaining('### :from-core — 0.75'),
+    });
+    expect(rubric).toHaveBeenCalledWith('from-core', 'x');
+  });
+
+  it('validates names, handles unknown rubrics, and reports a missing runner', async () => {
+    const rubric = vi.fn(async () => null);
+    const { url } = await listen({ hook: { rubric } });
+    await jsonError(
+      await postHook(url, { cmd: 'rubric', args: { name: 'From-Core', target: 'x' } }),
+      400,
+      'invalid rubric name',
+    );
+    await jsonError(
+      await postHook(url, { cmd: 'rubric', args: { name: 'from-core', target: 'x' } }),
+      404,
+      'unknown rubric',
+    );
+    const unavailable = await listen();
+    await jsonError(
+      await postHook(unavailable.url, { cmd: 'rubric', args: { name: 'from-core', target: 'x' } }),
+      503,
+      'rubric unavailable',
+    );
+    expect(rubric).toHaveBeenCalledOnce();
+  });
+
+  it('lists rubric definitions', async () => {
+    const definitions: RubricDef[] = [
+      { name: 'from-core', returns: 'RETURNS score', criteria: ['WET-189', 'WET-190'] },
+    ];
+    const listRubrics = vi.fn(async () => definitions);
+    const { url } = await listen({ hook: { listRubrics } });
+    const response = await postHook(url, { cmd: 'rubrics' });
+    expect(await response.json()).toMatchObject({ ok: true, cmd: 'rubrics', rubrics: definitions });
+    expect(listRubrics).toHaveBeenCalledOnce();
   });
 });

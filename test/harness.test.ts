@@ -27,6 +27,7 @@ const runtime = (over: Partial<Runtime> = {}): Runtime => ({
   ttsUrlVoice: 'conversational_a',
   openrouterApiKey: 'openrouter-key',
   ...over,
+  rubricsIssue: over.rubricsIssue ?? 'WET-198',
 });
 const run = (over: Partial<AgentRun> = {}): AgentRun => ({
   workdir: 'work',

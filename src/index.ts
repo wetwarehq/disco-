@@ -20,6 +20,7 @@ import { GitHubBuilds, runGit } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
+import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 
 applyKeystore(process.env);
@@ -37,6 +38,26 @@ const researchRunner = rt.openrouterApiKey
         alphaxivApiKey: rt.alphaxivApiKey,
       }, options)
   : null;
+const rubricRegistry = linearClient
+  ? new RubricRegistry({ linear: linearClient, issue: rt.rubricsIssue })
+  : null;
+const listRubrics = rubricRegistry ? () => rubricRegistry.list() : null;
+const rubricRunner =
+  rubricRegistry && linearClient && rt.openrouterApiKey
+    ? async (name: string, input: string): Promise<RubricResult | null> => {
+        const rubric = await rubricRegistry.get(name);
+        if (!rubric) return null;
+        const target = await resolveTarget(input, { githubToken: rt.githubToken, linear: linearClient });
+        return scoreRubric(rubric, target, {
+          apiKey: rt.openrouterApiKey!,
+          model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+        });
+      }
+    : null;
+const rubricAccess =
+  rubricRunner && listRubrics
+    ? { run: rubricRunner, list: listRubrics }
+    : null;
 const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
@@ -161,6 +182,7 @@ const bots = new Map(
       linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
       githubBuilds,
       researchRunner,
+      b.name === firstBotName ? rubricAccess : null,
     );
     return [b.name, bot] as const;
   }),
@@ -410,6 +432,8 @@ if (rt.httpToken || rt.hookToken) {
       canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),
       notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
       notifyFile: (channelId, content, file) => bots.get(firstBotName)!.notifyFile(channelId, content, file),
+      rubric: rubricRunner,
+      listRubrics,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),

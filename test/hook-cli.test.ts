@@ -131,4 +131,17 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(repeated.stderr).toBe(`disco: ${serverFilename} exists\n`);
     expect(readFileSync(join(tempDir, serverFilename))).toEqual(Buffer.from([0, 1, 2, 255]));
   });
+
+  it('sends rubric names and targets as JSON arguments', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-rubric-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const scored = await runCli(url, tempDir, ['rubric', 'from-core', 'target text']);
+    expect(scored.code).toBe(0);
+    expect(requests[0]?.body).toEqual({ cmd: 'rubric', args: { name: 'from-core', target: 'target text' } });
+
+    const listed = await runCli(url, tempDir, ['rubrics']);
+    expect(listed.code).toBe(0);
+    expect(requests[1]?.body).toEqual({ cmd: 'rubrics', args: {} });
+  });
 });

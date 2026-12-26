@@ -60,6 +60,7 @@ function runtime(dataDir = tempDir(), over: Partial<Runtime> = {}): Runtime {
     ttsVoice: 'Jessica',
     ttsUrlVoice: 'conversational_a',
     ...over,
+    rubricsIssue: over.rubricsIssue ?? 'WET-198',
   };
 }
 

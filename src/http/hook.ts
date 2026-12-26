@@ -7,6 +7,7 @@ import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
+import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
 import { runHttpAsk, type HttpAskDeps } from './ask.js';
 import { authorized, HttpError, MAX_BODY, readJson, sendJson } from './shared.js';
@@ -16,6 +17,7 @@ type HookBuilds = Pick<GitHubBuilds, 'start'>;
 type HookImage = (input: ImageInput) => Promise<ImageResult>;
 type HookVideo = (input: VideoInput) => Promise<VideoResult>;
 type HookResearch = (subject: string, options?: ResearchOptions) => Promise<string>;
+type HookRubric = (name: string, target: string) => Promise<RubricResult | null>;
 type HookFile = { attachment: Buffer; name: string };
 
 export interface HookDeps {
@@ -26,6 +28,8 @@ export interface HookDeps {
   image: HookImage | null;
   video: HookVideo | null;
   canNotify: ((channelId: string) => Promise<boolean>) | null;
+  rubric: HookRubric | null;
+  listRubrics: (() => Promise<RubricDef[]>) | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
 }
@@ -183,6 +187,54 @@ async function runCommand(
               }),
           }
         : {}),
+    };
+  }
+
+  if (cmd === 'rubric') {
+    const name = args.name;
+    const target = args.target;
+    if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) {
+      throw new HttpError(400, 'invalid rubric name');
+    }
+    if (typeof target !== 'string' || !target.trim()) throw new HttpError(400, 'target must be non-empty');
+    if (!deps.rubric) toolUnavailable(cmd);
+    let result: RubricResult | null;
+    try {
+      result = await deps.rubric(name, target);
+    } catch (error) {
+      return toolFailed(cmd, error);
+    }
+    if (!result) throw new HookError(404, { error: 'unknown rubric' });
+    const markdown = formatRubric(result);
+    return {
+      status: 200,
+      fields: {
+        name: result.name,
+        score: result.overall,
+        weakest: result.weakest,
+        scores: result.scores,
+        markdown,
+      },
+      primary: markdown,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, markdown) } : {}),
+    };
+  }
+
+  if (cmd === 'rubrics') {
+    if (Object.keys(args).length > 0) throw new HttpError(400, 'rubrics takes no arguments');
+    if (!deps.listRubrics) toolUnavailable(cmd);
+    let rubrics: RubricDef[];
+    try {
+      rubrics = await deps.listRubrics();
+    } catch (error) {
+      return toolFailed(cmd, error);
+    }
+    const primary = rubrics.map((rubric) => rubric.name).join('\n');
+    return {
+      status: 200,
+      fields: { rubrics },
+      primary,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
     };
   }
 
@@ -382,10 +434,10 @@ export async function handleHookRequest(
   }
 
   const { cmd, args, channel } = hookBody(await readJson(req, MAX_BODY));
-  if (!['ask', 'research', 'issue', 'comment', 'build', 'image', 'video'].includes(cmd)) {
+  if (!['ask', 'research', 'rubric', 'rubrics', 'issue', 'comment', 'build', 'image', 'video'].includes(cmd)) {
     throw new HttpError(400, 'unknown command');
   }
-  const exclusive = cmd === 'research' || cmd === 'image' || cmd === 'video';
+  const exclusive = cmd === 'research' || cmd === 'rubric' || cmd === 'image' || cmd === 'video';
   const key = `hook:${cmd}`;
   if (exclusive && busy.has(key)) {
     sendJson(res, 409, { error: 'busy' });
