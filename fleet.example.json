@@ -17,6 +17,9 @@
       "anime": "openart/kling-image-4"
     }
   },
+  "integrations": {
+    "specOwners": ["wetwarehq", "wetwareorg"]
+  },
   "bots": [
     {
       "name": "disco",

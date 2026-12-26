@@ -70,6 +70,21 @@ describe('route', () => {
     expect(() => parseFleet({ bots: [] })).toThrow();
   });
 
+  it('defaults and validates runtime spec owners', () => {
+    const base = {
+      bots: [{ name: 'a', tokenEnv: 'T', role: '', channels: [] }],
+      defaults: { specbases: [] },
+    };
+    expect(parseFleet(base).integrations?.specOwners).toEqual(['wetwarehq', 'wetwareorg']);
+    expect(
+      parseFleet({ ...base, integrations: { specOwners: ['wetwarehq', 'wetwareorg-legacy'] } }).integrations?.specOwners,
+    ).toEqual(['wetwarehq', 'wetwareorg-legacy']);
+    expect(() => parseFleet({ ...base, integrations: { specOwners: ['bad--owner'] } })).toThrow(
+      'integrations.specOwners',
+    );
+    expect(() => parseFleet({ ...base, integrations: { specOwners: [123] } })).toThrow('integrations.specOwners');
+  });
+
   it('selects models from task defaults and records the task and planning fallback', () => {
     const conversation = route(env({ text: 'what is WET-198?' }), fleet, true)!;
     expect(conversation.task).toBe('conversation');
@@ -420,8 +435,62 @@ describe('prompt', () => {
     expect(FLEET_CONTRACT).toContain('Cap the pixel ratio at 2 and pause rendering while `document.hidden`.');
   });
 
+  it('adds runtime specs to turn context without changing the system prompt', async () => {
+    const configured = parseFleet({
+      integrations: { specOwners: ['wetwarehq'] },
+      bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [{ channelId: 'c1', specbases: [], always: true }] }],
+      defaults: { specbases: [] },
+    });
+    const og = `::meta
+title: runtime
+::end
+
+::index
+# id | type | scope | conf | keywords
+runtime | stage | all | 1.00 | greeting
+::end
+
+::node [id=runtime type=stage confidence=1.00]
+::full
+The runtime repo guidance.
+::end
+::end
+`;
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/users/wetwarehq/repos?')) {
+        return new Response(JSON.stringify([{ name: 'runtime-repo', archived: false }]), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const path = url.split('/contents/')[1];
+      if (path === 'ooc/runtime-repo.og') return new Response(og);
+      if (path === 'docs/read-repository.md') return new Response('Runtime repository router.');
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+    const gate = new ContextGate(
+      { dataDir: mkdtempSync(join(tmpdir(), 'disco-runtime-specs-')), githubToken: 'token' } as Runtime,
+      configured,
+      fetchFn,
+    );
+
+    const matchedEnvelope = env({ text: 'runtime-repo greeting' });
+    const matched = await gate.prompt(matchedEnvelope, route(matchedEnvelope, configured, true)!);
+    const unmatchedEnvelope = env({ text: 'plain request' });
+    const unmatched = await gate.prompt(unmatchedEnvelope, route(unmatchedEnvelope, configured, true)!);
+
+    expect(matched.system).toBe(unmatched.system);
+    expect(matched.system).not.toContain('runtime-repo');
+    expect(matched.user).toContain('Runtime specs:');
+    expect(matched.user).toContain('Runtime repository router.');
+    expect(matched.user).toContain('<!-- wetwarehq/runtime-repo -->');
+    expect(matched.user).toContain('The runtime repo guidance.');
+    expect(unmatched.user).not.toContain('Runtime specs:');
+  });
+
   it('omits the coordinator section for persona and voice jobs', async () => {
     const configured = parseFleet({
+      integrations: { specOwners: [] },
       bots: [
         {
           name: 'a',
@@ -458,6 +527,7 @@ describe('prompt', () => {
     expect(voicePrompt.system).not.toContain('# Voice');
 
     const withoutPersonas = parseFleet({
+      integrations: { specOwners: [] },
       bots: [{ name: 'a', tokenEnv: 'T', role: 'coordinator role', channels: [{ channelId: 'c1', always: true }] }],
       defaults: { specbases: [] },
     });

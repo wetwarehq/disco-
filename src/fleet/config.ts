@@ -5,6 +5,7 @@ import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 
 export type TaskModels = Partial<Record<Task, string>>;
+export const DEFAULT_SPEC_OWNERS = ['wetwarehq', 'wetwareorg'] as const;
 type LegacyTaskModels = TaskModels & { research?: string };
 export type VideoModel = string | string[];
 export type ImageModel = string | string[];
@@ -77,6 +78,7 @@ export interface BotConfig {
 
 export interface FleetConfig {
   bots: BotConfig[];
+  integrations?: { specOwners?: string[] };
   defaults: {
     model: string;
     effort?: Effort | 'auto';
@@ -129,6 +131,16 @@ export function parseFleet(raw: unknown): FleetConfig {
   const r = raw as FleetInput;
   const inputBots = r.bots;
   if (!Array.isArray(inputBots) || inputBots.length === 0) throw new Error('fleet: "bots" must be a non-empty array');
+  if (r.integrations !== undefined && (!r.integrations || typeof r.integrations !== 'object' || Array.isArray(r.integrations))) {
+    throw new Error('fleet: "integrations" must be an object');
+  }
+  const specOwners = r.integrations?.specOwners;
+  if (
+    specOwners !== undefined &&
+    (!Array.isArray(specOwners) || specOwners.some((owner) => !isGitHubLogin(owner)))
+  ) {
+    throw new Error('fleet: "integrations.specOwners" must contain GitHub logins');
+  }
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
       throw new Error(`fleet: invalid harness "${String(value)}"`);
@@ -189,6 +201,7 @@ export function parseFleet(raw: unknown): FleetConfig {
   const configuredModels = normalizeModels(r.defaults?.models);
   return {
     bots,
+    integrations: { specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS] },
     defaults: {
       model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
       effort: r.defaults?.effort,
@@ -225,6 +238,10 @@ export function parseFleet(raw: unknown): FleetConfig {
 
 export function loadFleet(path: string): FleetConfig {
   return parseFleet(JSON.parse(readFileSync(path, 'utf8')));
+}
+
+function isGitHubLogin(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 39 && /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(value);
 }
 
 function validateProviderModels(value: unknown, prefix: RegExp, kind: string, allowArray = true): void {
