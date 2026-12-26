@@ -13,6 +13,12 @@ describe('taskOf', () => {
     expect(taskOf('plan a 3d world')).toBe('simulation');
   });
 
+  it('routes Three.js scenes to simulation', () => {
+    expect(taskOf('make a three.js scene')).toBe('simulation');
+    expect(taskOf('build it in Three.js')).toBe('simulation');
+    expect(taskOf('fix the bug in app.ts')).toBe('engineering');
+  });
+
   it('routes apps and pages to simulation and video styles to representation', () => {
     expect(taskOf('build a page with a spinning disco ball')).toBe('simulation');
     expect(taskOf('build an app')).toBe('simulation');
