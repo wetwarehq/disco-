@@ -1,6 +1,9 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { CHECK_PROMPT, CONFIRM_PROMPT, EXPLAIN_PROMPT } from '../src/tools/analyze-prompts.js';
 import { check, confirm, explain } from '../src/tools/analyze.js';
+import { fetchPublicText, nodeFetchForTest } from '../src/tools/fetch-url.js';
 
 function chatResponse(content: string): Response {
   return Response.json({ choices: [{ message: { content } }] });
@@ -118,6 +121,62 @@ describe('analyze tools', () => {
     );
     expect(chatBody).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
     expect(errors).toEqual([['fetch failed']]);
+  });
+
+  it('treats a body-bearing 205 response as non-ok and falls back to web', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(205, {
+        'content-type': 'text/plain',
+        'content-length': '4',
+        connection: 'close',
+      });
+      response.end('body');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing HTTP server address');
+    const localUrl = new URL(`http://127.0.0.1:${address.port}/page`);
+    const errors: unknown[][] = [];
+    const originalError = console.error;
+    console.error = (...values: unknown[]) => { errors.push(values); };
+    try {
+      const rawResponse = await nodeFetchForTest(localUrl, { method: 'GET' });
+      expect(rawResponse.status).toBe(205);
+      expect(rawResponse.ok).toBe(false);
+
+      const pageFetch: typeof fetch = async (_request, init) =>
+        nodeFetchForTest(localUrl, init ?? {});
+      await expect(
+        fetchPublicText('https://93.184.216.34/page', { fetchImpl: pageFetch }),
+      ).rejects.toThrow('page returned HTTP 205');
+
+      let chatBody: Record<string, unknown> | undefined;
+      const fetchFn: typeof fetch = async (request, init) => {
+        if (String(request) === 'https://openrouter.ai/api/v1/chat/completions') {
+          chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return chatResponse('Fallback answer.');
+        }
+        return nodeFetchForTest(localUrl, init ?? {});
+      };
+      await explain('Explain https://93.184.216.34/page', {
+        apiKey: 'key',
+        model: 'conversation',
+        fetchFn,
+      });
+
+      const messages = chatBody?.messages as { role: string; content: string }[];
+      expect(messages[1]?.content).toContain(
+        'The linked page could not be fetched directly; use web results for it.',
+      );
+      expect(chatBody).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
+      expect(errors).toEqual([['page returned HTTP 205']]);
+    } finally {
+      console.error = originalError;
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    }
   });
 
   it('redacts the X bearer token from fetch error logs', async () => {

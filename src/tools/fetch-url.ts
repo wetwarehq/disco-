@@ -138,13 +138,14 @@ function nodeFetch(url: URL, init: RequestInit): Promise<Response> {
         if (settled) return;
         try {
           const status = response.statusCode ?? 500;
-          const body = status === 204 || status === 304 ? null : Buffer.concat(chunks);
-          settled = true;
-          resolve(new Response(body, {
+          const body = [101, 103, 204, 205, 304].includes(status) ? null : Buffer.concat(chunks);
+          const result = new Response(body, {
             status,
             statusText: response.statusMessage,
             headers: responseHeaders,
-          }));
+          });
+          settled = true;
+          resolve(result);
         } catch (error) {
           fail(error instanceof Error ? error : new Error(String(error)));
         }
@@ -153,6 +154,8 @@ function nodeFetch(url: URL, init: RequestInit): Promise<Response> {
     request.end();
   });
 }
+
+export const nodeFetchForTest = nodeFetch;
 
 function validateUrl(value: string | URL): URL {
   let url: URL;
