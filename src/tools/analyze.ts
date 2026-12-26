@@ -6,6 +6,11 @@ import { cappedTarget, resolveTarget, type RubricTarget } from './rubrics.js';
 import { fetchPublicText } from './fetch-url.js';
 import { fetchXPost, parseXStatusUrl } from './x.js';
 import { CHECK_PROMPT, CONFIRM_PROMPT, EXPLAIN_PROMPT } from './analyze-prompts.js';
+import { citedPageBlock, hasDedicatedReader, parseFirstUrl, parsedContext, type ParsedContext, type ParsedTextResult } from './parse-run.js';
+import type { ParseResult } from './parse.js';
+import { extractUrl, githubBlobRawUrl, isGitHubTargetUrl } from './url-utils.js';
+
+export { extractUrl } from './url-utils.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const REQUEST_TIMEOUT_MS = 180_000;
@@ -21,9 +26,9 @@ export interface AnalyzeDeps extends ResearchDeps {
 export type AnalyzeOptions = ResearchOptions;
 
 export interface AnalyzeRunners {
-  explain: (target: string) => Promise<string>;
-  check: (target: string) => Promise<string>;
-  confirm: (claim: string, options?: AnalyzeOptions) => Promise<string>;
+  explain: (target: string) => Promise<ParsedTextResult>;
+  check: (target: string) => Promise<ParsedTextResult>;
+  confirm: (claim: string, options?: AnalyzeOptions) => Promise<ParsedTextResult>;
 }
 
 interface ChatOptions {
@@ -40,6 +45,7 @@ interface ChatResponse {
 interface ExplainTarget {
   target: RubricTarget;
   resolverCapped: boolean;
+  context?: ParsedContext;
 }
 
 async function chat(system: string, user: string, options: ChatOptions): Promise<string> {
@@ -70,54 +76,6 @@ async function chat(system: string, user: string, options: ChatOptions): Promise
   return content.trim();
 }
 
-export function extractUrl(input: string): string | null {
-  const match = /https?:\/\/\S+/i.exec(input);
-  if (!match) return null;
-  let url = match[0];
-  let openingParentheses = 0;
-  let closingParentheses = 0;
-  for (const character of url) {
-    if (character === '(') openingParentheses += 1;
-    if (character === ')') closingParentheses += 1;
-  }
-  while (url) {
-    const last = url[url.length - 1]!;
-    if (/[.,;!?'">]/.test(last)) {
-      url = url.slice(0, -1);
-      continue;
-    }
-    if (last === ')' && closingParentheses > openingParentheses) {
-      closingParentheses -= 1;
-      url = url.slice(0, -1);
-      continue;
-    }
-    break;
-  }
-  return url || null;
-}
-
-function isGitHubTargetUrl(url: URL): boolean {
-  if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'github.com') return false;
-  const path = url.pathname;
-  return (
-    /^\/[^/]+\/[^/]+\/?$/.test(path) ||
-    /^\/[^/]+\/[^/]+\/pull\/\d+(?:\/(?:files|commits|checks)(?:\/.*)?)?\/?$/.test(path)
-  );
-}
-
-function githubBlobRawUrl(input: string): string | null {
-  let url: URL;
-  try {
-    url = new URL(input);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'github.com') return null;
-  const blob = /^\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/.exec(url.pathname);
-  if (!blob) return null;
-  return `https://raw.githubusercontent.com/${blob[1]}/${blob[2]}/${blob[3]}/${blob[4]}`;
-}
-
 function errorMessage(error: unknown, bearer?: string): string {
   const message = error instanceof Error ? error.message : String(error);
   return bearer ? message.replaceAll(bearer, '[REDACTED]') : message;
@@ -142,6 +100,18 @@ async function resolveExplainUrl(url: string, deps: AnalyzeDeps): Promise<Explai
       target,
       resolverCapped: ['pr', 'repo', 'issue', 'text'].includes(target.kind),
     };
+  }
+  if (deps.parse && !hasDedicatedReader(url)) {
+    try {
+      const result = await deps.parse(url);
+      return {
+        target: { kind: 'page', label: result.title, text: result.markdown },
+        resolverCapped: false,
+        context: parsedContext(result),
+      };
+    } catch (error) {
+      console.error(errorMessage(error, deps.xBearerToken));
+    }
   }
   const rawUrl = githubBlobRawUrl(url) ?? url;
   const page = await fetchPublicText(rawUrl, deps.fetchFn ? { fetchImpl: deps.fetchFn } : {});
@@ -170,16 +140,18 @@ async function resolveExplainIssue(input: string, deps: AnalyzeDeps): Promise<Ru
   return null;
 }
 
-export async function explain(input: string, deps: AnalyzeDeps): Promise<string> {
+export async function explain(input: string, deps: AnalyzeDeps): Promise<ParsedTextResult> {
   const url = extractUrl(input);
   let target: RubricTarget | null = null;
   let resolverCapped = false;
+  let context: ParsedContext | undefined;
   let failedUrl = false;
   if (url) {
     try {
       const resolved = await resolveExplainUrl(url, deps);
       target = resolved.target;
       resolverCapped = resolved.resolverCapped;
+      context = resolved.context;
     } catch (error) {
       failedUrl = true;
       console.error(errorMessage(error, deps.xBearerToken));
@@ -194,31 +166,38 @@ export async function explain(input: string, deps: AnalyzeDeps): Promise<string>
         resolverTargetAlreadyCapped ? target.text : cappedTarget(target.text, MAX_EXPLAIN_TARGET_TEXT)
       }`
     : `REQUEST: ${input}${failedUrl ? `\n\n${EXPLAIN_FETCH_FALLBACK}` : ''}`;
-  return chat(EXPLAIN_PROMPT, user, { ...deps, web: !target });
+  const text = await chat(EXPLAIN_PROMPT, user, { ...deps, web: !target });
+  return { text, ...(context ? { context } : {}) };
 }
 
-export async function check(input: string, deps: AnalyzeDeps): Promise<string> {
+export async function check(input: string, deps: AnalyzeDeps): Promise<ParsedTextResult> {
   const target = await resolveTarget(input, {
     ...(deps.githubToken ? { githubToken: deps.githubToken } : {}),
     ...(deps.linear ? { linear: deps.linear } : {}),
     ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+    ...(deps.parse ? { parse: deps.parse } : {}),
   });
-  return chat(
+  const text = await chat(
     CHECK_PROMPT,
     `TARGET (${target.kind}: ${target.label}):\n${target.text}`,
     deps,
   );
+  return { text, ...(target.context ? { context: target.context } : {}) };
 }
 
 export async function confirm(
   claim: string,
   deps: AnalyzeDeps,
   options: AnalyzeOptions = {},
-): Promise<string> {
+): Promise<ParsedTextResult> {
   const depth = options.depth ?? 'quick';
-  const { sources } = await gatherSources(claim, deps, depth);
+  const [gathered, parsed] = await Promise.all([
+    gatherSources(claim, deps, depth),
+    deps.parse ? parseFirstUrl(claim, deps.parse).catch(() => null) : Promise.resolve(null),
+  ]);
+  const sources = [parsed ? citedPageBlock(parsed) : '', gathered.sources].filter(Boolean).join('\n\n');
   const date = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
-  return chat(
+  const text = await chat(
     CONFIRM_PROMPT,
     `CLAIM: ${claim}\nDATE: ${date}\n\nSOURCES:\n${sources}`,
     {
@@ -228,4 +207,5 @@ export async function confirm(
       web: true,
     },
   );
+  return { text, ...(parsed ? { context: parsedContext(parsed) } : {}) };
 }

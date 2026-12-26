@@ -31,7 +31,12 @@ async function listen() {
       res.end(Buffer.from([0, 1, 2, 255]));
       return;
     }
-    const output = req.headers.accept === 'application/json' ? JSON.stringify({ reply: 'json reply' }) : 'plain reply';
+    const output =
+      req.headers.accept === 'application/json'
+        ? body.cmd === 'explain'
+          ? JSON.stringify({ output: 'explained', context_md: '# Parsed page' })
+          : JSON.stringify({ reply: 'json reply' })
+        : 'plain reply';
     res.writeHead(200, {
       'content-type': req.headers.accept === 'application/json' ? 'application/json' : 'text/plain',
       ...(req.headers.accept === 'text/plain' ? { 'x-disco-echo': 'failed' } : {}),
@@ -157,5 +162,18 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(requests[0]?.body).toEqual({ cmd: 'explain', args: { target: 'a GitHub PR' } });
     expect(requests[1]?.body).toEqual({ cmd: 'check', args: { target: 'a Linear issue' } });
     expect(requests[2]?.body).toEqual({ cmd: 'confirm', args: { claim: 'a claim', depth: 'deep' } });
+  });
+
+  it('writes parsed context with --md while printing the command output', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-md-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const markdownFile = join(tempDir, 'context.md');
+    const result = await runCli(url, tempDir, ['explain', 'Explain https://example.com', '--md', markdownFile]);
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe('explained');
+    expect(readFileSync(markdownFile, 'utf8')).toBe('# Parsed page');
+    expect(requests[0]?.accept).toBe('application/json');
   });
 });

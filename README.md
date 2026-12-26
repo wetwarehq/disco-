@@ -187,6 +187,10 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 
 These analysis commands are also available through the CLI (`disco explain "question, URL or ID"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
 
+### Parsed URLs
+
+`/explain`, `/check`, `/confirm`, `/research`, `/ask`, and rubric scoring can include a URL. Disco parses eligible pages into bounded Markdown context; explain retains the full request and uses web search when a page cannot be read. Discord sends parsed Markdown as a file when possible, and hook JSON responses include it as `context_md`. Use `disco explain "question, URL or ID" --md context.md` to save that context from the CLI.
+
 Research threads use three kebab-case slug words followed by one emoji, for example `swarms-from-ensemble-🐝`.
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.

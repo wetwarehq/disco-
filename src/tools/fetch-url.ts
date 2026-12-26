@@ -83,7 +83,8 @@ const publicLookup: LookupFunction = (hostname, options, callback) => {
   });
 };
 
-function nodeFetch(url: URL, init: RequestInit): Promise<Response> {
+function nodeFetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
+  const url = input instanceof Request ? new URL(input.url) : input instanceof URL ? input : new URL(input);
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
     const headers: Record<string, string> = {};
@@ -376,16 +377,15 @@ function redirectUrl(response: Response, current: URL): URL | null {
   return validateUrl(new URL(location, current));
 }
 
-export async function fetchPublicText(
+export async function fetchPublicDocument(
   input: string | URL,
-  options: { fetchImpl?: typeof fetch } = {},
-): Promise<{ label: string; text: string }> {
+  fetchFn: typeof fetch = nodeFetch,
+): Promise<{ url: string; contentType: string; body: string }> {
   let current = validateUrl(input);
-  const fetchImpl = options.fetchImpl ?? nodeFetch;
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let response: Response | undefined;
   for (let redirects = 0; ; redirects += 1) {
-    response = await fetchImpl(current, {
+    response = await fetchFn(current, {
       method: 'GET',
       headers: { 'user-agent': USER_AGENT },
       redirect: 'manual',
@@ -411,8 +411,18 @@ export async function fetchPublicText(
   const charset = charsetFromContentType(contentTypeHeader) ??
     (isHtml ? charsetFromHtmlMeta(bytes) : undefined);
   const body = decodeText(bytes, charset);
+  return { url: current.href, contentType, body };
+}
+
+export async function fetchPublicText(
+  input: string | URL,
+  options: { fetchImpl?: typeof fetch } = {},
+): Promise<{ label: string; text: string }> {
+  const document = await fetchPublicDocument(input, options.fetchImpl ?? nodeFetch);
+  const hostname = new URL(document.url).hostname;
+  const isHtml = document.contentType === 'text/html' || document.contentType === 'application/xhtml+xml';
   if (isHtml) {
-    return htmlText(body, current.hostname);
+    return htmlText(document.body, hostname);
   }
-  return { label: current.hostname, text: body };
+  return { label: hostname, text: document.body };
 }
