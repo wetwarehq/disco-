@@ -431,11 +431,15 @@ describe('makeVideo Kling provider', () => {
     ]);
     const result = await makeVideo(
       { text: 'paper crane over a city', style: 'anime' },
-      opts(fetchFn, { resolution: '480p', pollIntervalMs: 0 }),
+      opts(fetchFn, {
+        resolution: '480p',
+        pollIntervalMs: 0,
+        models: { ...models, anime: 'kling/kling-4.6-test' },
+      }),
     );
     const submitBody = JSON.parse(String(calls[1]!.init?.body));
 
-    expect(calls[1]!.url).toBe('https://api-singapore.klingai.com/text-to-video/kling-4.5-preview');
+    expect(calls[1]!.url).toBe('https://api-singapore.klingai.com/text-to-video/kling-4.6-test');
     expect(submitBody).toEqual({
       prompt: 'A paper crane flies above a city.',
       duration: 4,
@@ -448,9 +452,22 @@ describe('makeVideo Kling provider', () => {
     expect((calls[3]!.init?.headers as Record<string, string>).authorization).toBeUndefined();
     expect(result).toMatchObject({
       style: 'anime',
-      model: 'kling/kling-4.5-preview',
+      model: 'kling/kling-4.6-test',
       bytes: Buffer.from('kling-mp4'),
     });
+  });
+
+  it('rejects invalid configured Kling model names before submitting', async () => {
+    const { calls, fetchFn } = stubFetch([
+      producerResponse('{"style":"anime","prompt":"A paper crane flies.","duration":5,"aspect_ratio":"16:9"}'),
+    ]);
+    await expect(
+      makeVideo(
+        { text: 'paper crane', style: 'anime' },
+        opts(fetchFn, { models: { ...models, anime: 'kling/kling/4.5-preview' } }),
+      ),
+    ).rejects.toThrow('invalid Kling model name "kling/4.5-preview"');
+    expect(calls).toHaveLength(1);
   });
 
   it('throws when a Kling task fails', async () => {

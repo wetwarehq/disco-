@@ -45,7 +45,7 @@ type JsonObject = Record<string, unknown>;
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const OPENROUTER_VIDEO_URL = 'https://openrouter.ai/api/v1/videos';
 const OPENROUTER_VIDEO_PREFIX = 'https://openrouter.ai/api/v1/videos/';
-const KLING_SUBMIT_URL = 'https://api-singapore.klingai.com/text-to-video/kling-4.5-preview';
+const KLING_SUBMIT_URL = 'https://api-singapore.klingai.com/text-to-video/';
 const KLING_TASKS_URL = 'https://api-singapore.klingai.com/tasks';
 export const VIDEO_PRODUCER_SYSTEM_PROMPT =
   'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (stylised CG, game-like or painterly, between real and cartoon), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}';
@@ -279,10 +279,12 @@ function klingVideoUrl(task: JsonObject): string | undefined {
   return typeof url === 'string' ? url : undefined;
 }
 
-async function klingVideo(job: VideoJob, opts: VideoOpts): Promise<Buffer> {
+async function klingVideo(job: VideoJob, opts: VideoOpts, model: string): Promise<Buffer> {
   if (!opts.klingApiKey) throw new Error('anime video needs KLING_API_KEY');
+  const modelName = model.slice('kling/'.length);
+  if (!/^[a-z0-9.-]+$/i.test(modelName)) throw new Error(`invalid Kling model name "${modelName}"`);
   const headers = { 'content-type': 'application/json', authorization: `Bearer ${opts.klingApiKey}` };
-  const response = await (opts.fetchFn ?? fetch)(KLING_SUBMIT_URL, {
+  const response = await (opts.fetchFn ?? fetch)(`${KLING_SUBMIT_URL}${modelName}`, {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -365,7 +367,7 @@ export async function makeVideo(input: VideoInput, opts: VideoOpts): Promise<Vid
           logVideoProvider('video provider failed', job.style, model, lastError);
           continue;
         }
-        bytes = await klingVideo(job, opts);
+        bytes = await klingVideo(job, opts, model);
       } else if (model.startsWith('openrouter/')) {
         bytes = await openRouterVideo(job, model, opts);
       } else {
