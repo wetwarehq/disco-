@@ -1,9 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli, parseEnvFiles } from '../src/keystore/cli.js';
-import { generateKeys, open, publicFromPrivate, seal } from '../src/keystore/seal.js';
+import { armor, dearmor, fingerprint, masterKeyPath } from '../src/keystore/master.js';
+import { generateKeys, KEM, MASTER_KEM, open, publicFromPrivate, seal } from '../src/keystore/seal.js';
 import {
   applyKeystore,
   createEmptyStore,
@@ -56,6 +58,206 @@ describe('keystore sealing', () => {
     const other = generateKeys();
     const record = seal(recipient.publicKey, 'API_TOKEN', 'test-secret-value');
     expect(() => open(other.privateKey, 'API_TOKEN', record)).toThrow();
+  });
+});
+
+describe('master-key sealing and armor', () => {
+  it('round-trips with ML-KEM-1024 and rejects cross-suite records', () => {
+    const master = generateKeys(MASTER_KEM);
+    const legacy = generateKeys();
+    const masterRecord = seal(master.publicKey, 'API_TOKEN', 'master-secret');
+    const legacyRecord = seal(legacy.publicKey, 'API_TOKEN', 'legacy-secret');
+
+    expect(master.publicKey.kem).toBe(MASTER_KEM);
+    expect(masterRecord.kem).toBe(MASTER_KEM);
+    expect(Buffer.from(masterRecord.ct, 'base64')).toHaveLength(1568);
+    expect(open(master.privateKey, 'API_TOKEN', masterRecord)).toBe('master-secret');
+    expect(publicFromPrivate(master.privateKey)).toEqual(master.publicKey);
+    expect(legacy.publicKey.kem).toBe(KEM);
+    expect(Buffer.from(legacyRecord.ct, 'base64')).toHaveLength(1088);
+    expect(() => open(master.privateKey, 'API_TOKEN', legacyRecord)).toThrow();
+    expect(() => open(legacy.privateKey, 'API_TOKEN', masterRecord)).toThrow();
+  });
+
+  it('fingerprints master keys and dearmors pasted CRLF blocks', () => {
+    const keys = generateKeys(MASTER_KEM);
+    const record = seal(keys.publicKey, 'OPENROUTER_API_KEY', 'secret-value');
+    const encoded = armor('OPENROUTER_API_KEY', record, keys.publicKey);
+    const pasted = `Comment from Linear\r\n\`\`\`text\r\n${encoded.replace(/\n/g, '\r\n')}\r\n\`\`\`\r\nmore text`;
+    const decoded = dearmor(pasted);
+
+    expect(decoded.name).toBe('OPENROUTER_API_KEY');
+    expect(decoded.fpr).toBe(fingerprint(keys.publicKey));
+    expect(open(keys.privateKey, decoded.name, decoded.record)).toBe('secret-value');
+    expect(fingerprint(keys.publicKey)).toBe(
+      createHash('sha256')
+        .update(
+          JSON.stringify({
+            v: keys.publicKey.v,
+            kem: keys.publicKey.kem,
+            x25519: keys.publicKey.x25519,
+            mlkem: keys.publicKey.mlkem,
+          }),
+        )
+        .digest('hex')
+        .slice(0, 32),
+    );
+    expect(fingerprint(keys.publicKey)).toMatch(/^[0-9a-f]{32}$/);
+    const payload = encoded.split('\n\n')[1]!.split('\n-----END')[0]!;
+    expect(payload.split('\n').every((line) => line.length <= 64)).toBe(true);
+    expect(() => dearmor(encoded.replace('name: OPENROUTER_API_KEY', 'name: invalid-name'))).toThrow(
+      /invalid secret name/,
+    );
+    expect(() => dearmor(encoded.replace('kem: X25519MLKEM1024', 'kem: X25519MLKEM768'))).toThrow(
+      /unsupported armored KEM/,
+    );
+    const malformedRecord = { ...record, kem: KEM };
+    const malformedPayload = Buffer.from(JSON.stringify(malformedRecord), 'utf8')
+      .toString('base64')
+      .match(/.{1,64}/g)!
+      .join('\n');
+    const header = encoded.slice(0, encoded.indexOf('\n\n'));
+    expect(() => dearmor(`${header}\n\n${malformedPayload}\n-----END DISCO SEALED v1-----`)).toThrow(
+      /invalid armored record/,
+    );
+    expect(masterKeyPath({})).toBe('/etc/credstore/disco.master.key');
+    expect(masterKeyPath({ MASTER_KEY_FILE: '/srv/keys/master.key' })).toBe('/srv/keys/master.key');
+  });
+
+  it('binds the armored name to the encrypted record', () => {
+    const keys = generateKeys(MASTER_KEM);
+    const record = seal(keys.publicKey, 'OPENROUTER_API_KEY', 'secret-value');
+    const encoded = armor('OPENROUTER_API_KEY', record, keys.publicKey);
+    const edited = dearmor(encoded.replace('name: OPENROUTER_API_KEY', 'name: HTTP_TOKEN'));
+
+    expect(edited.name).toBe('HTTP_TOKEN');
+    expect(() => open(keys.privateKey, edited.name, edited.record)).toThrow();
+  });
+
+  it('creates master key files with restricted modes and refuses overwrite', () => {
+    const directory = tempDir();
+    const keyPath = join(directory, 'disco.master.key');
+    const pubPath = join(directory, 'disco.master.pub.json');
+    const output: string[] = [];
+    const io = { stdout: (text: string) => output.push(text), env: {} };
+
+    runCli(['master-init', '--key', keyPath], io);
+
+    const publicKey = JSON.parse(readFileSync(pubPath, 'utf8')) as ReturnType<typeof generateKeys>['publicKey'];
+    expect(publicKey.kem).toBe(MASTER_KEM);
+    expect(statSync(keyPath).mode & 0o777).toBe(0o400);
+    expect(statSync(pubPath).mode & 0o777).toBe(0o644);
+    expect(output).toEqual([`fpr ${fingerprint(publicKey)}`]);
+
+    const originalKey = readFileSync(keyPath, 'utf8');
+    expect(() => runCli(['master-init', '--key', keyPath], io)).toThrow(/refusing to overwrite/);
+    expect(readFileSync(keyPath, 'utf8')).toBe(originalKey);
+
+    output.length = 0;
+    runCli(['master-pub', '--key', keyPath], io);
+    expect(output).toEqual([JSON.stringify(publicKey), `fpr ${fingerprint(publicKey)}`]);
+  });
+
+  it('seals a store value without printing its plaintext', () => {
+    const directory = tempDir();
+    const storePath = join(directory, 'keystore.sealed');
+    const storeKeyPath = join(directory, 'disco.keystore.key');
+    const masterKeyPath = join(directory, 'disco.master.key');
+    const pubPath = join(directory, 'disco.master.pub.json');
+    const storeKeys = generateKeys();
+    const masterKeys = generateKeys(MASTER_KEM);
+    const secret = 'private-openrouter-value';
+    createEmptyStore(storePath, storeKeys.publicKey);
+    sealInto(storePath, { OPENROUTER_API_KEY: secret });
+    writeFileSync(storeKeyPath, `${storeKeys.privateKey}\n`, { mode: 0o400 });
+    writeFileSync(masterKeyPath, `${masterKeys.privateKey}\n`, { mode: 0o400 });
+    writeFileSync(pubPath, JSON.stringify(masterKeys.publicKey));
+    const output: string[] = [];
+
+    runCli(
+      [
+        'seal',
+        'OPENROUTER_API_KEY',
+        '--from-store',
+        '--store-key',
+        storeKeyPath,
+        '--store',
+        storePath,
+        '--pub',
+        pubPath,
+      ],
+      {
+        stdout: (text) => output.push(text),
+        readStdin: () => {
+          throw new Error('stdin should not be read');
+        },
+        env: {},
+      },
+    );
+
+    expect(output).toHaveLength(1);
+    expect(output[0]).toContain('-----BEGIN DISCO SEALED v1-----');
+    expect(output[0]).not.toContain(secret);
+    const decoded = dearmor(output[0]!);
+    expect(open(masterKeys.privateKey, decoded.name, decoded.record)).toBe(secret);
+  });
+
+  it('seals stdin using a master private key and strips trailing newlines', () => {
+    const directory = tempDir();
+    const keys = generateKeys(MASTER_KEM);
+    const keyPath = join(directory, 'disco.master.key');
+    const output: string[] = [];
+    writeFileSync(keyPath, `${keys.privateKey}\n`, { mode: 0o400 });
+
+    runCli(['seal', 'API_TOKEN', '--key', keyPath], {
+      stdout: (text) => output.push(text),
+      readStdin: () => 'stdin-secret\r\n\r\n',
+      env: {},
+    });
+
+    const decoded = dearmor(output[0]!);
+    expect(open(keys.privateKey, decoded.name, decoded.record)).toBe('stdin-secret');
+  });
+
+  it('checks the fingerprint before unsealing and writes into the store on request', () => {
+    const directory = tempDir();
+    const storePath = join(directory, 'keystore.sealed');
+    const storeKeys = generateKeys();
+    const master = generateKeys(MASTER_KEM);
+    const wrongMaster = generateKeys(MASTER_KEM);
+    const masterKeyPath = join(directory, 'disco.master.key');
+    const secret = 'sealed-openrouter-value';
+    const record = seal(master.publicKey, 'OPENROUTER_API_KEY', secret);
+    const encoded = armor('OPENROUTER_API_KEY', record, master.publicKey);
+    createEmptyStore(storePath, storeKeys.publicKey);
+    writeFileSync(masterKeyPath, `${wrongMaster.privateKey}\n`, { mode: 0o400 });
+
+    expect(() =>
+      runCli(['unseal', '--key', masterKeyPath], {
+        stdout: () => {},
+        readStdin: () => encoded,
+        env: {},
+      }),
+    ).toThrow('fingerprint mismatch');
+
+    unlinkSync(masterKeyPath);
+    writeFileSync(masterKeyPath, `${master.privateKey}\n`, { mode: 0o400 });
+    const plaintext: string[] = [];
+    runCli(
+      ['unseal', '--key', masterKeyPath],
+      { stdout: (text) => plaintext.push(text), readStdin: () => encoded, env: {} },
+    );
+    expect(plaintext).toEqual([secret]);
+
+    const output: string[] = [];
+    runCli(
+      ['unseal', '--key', masterKeyPath, '--into-store', '--store', storePath],
+      { stdout: (text) => output.push(text), readStdin: () => encoded, env: {} },
+    );
+
+    expect(output).toEqual(['OPENROUTER_API_KEY']);
+    expect(output.join('\n')).not.toContain(secret);
+    expect(openStore(storePath, storeKeys.privateKey)).toEqual({ OPENROUTER_API_KEY: secret });
   });
 });
 
