@@ -280,6 +280,86 @@ describe('image guard', () => {
   });
 });
 
+describe('media permissions', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it.each(['video', 'image'] as const)('stops %s generation when guild permissions are missing', async (kind) => {
+    const video = vi.fn();
+    const image = vi.fn();
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      null,
+      video,
+      image,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const permissions = { has: vi.fn((permission: bigint) => permission !== PermissionFlagsBits.AttachFiles) };
+    const channel = {
+      isDMBased: () => false,
+      permissionsFor: vi.fn(() => permissions),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const acknowledge = vi.fn().mockResolvedValue(undefined);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const internals = client as unknown as {
+      runVideoRequest: (
+        userId: string,
+        input: { text: string },
+        channelId: string,
+        acknowledge: () => Promise<unknown>,
+        reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
+      ) => Promise<void>;
+      runImageRequest: (
+        userId: string,
+        input: { text: string },
+        channelId: string,
+        acknowledge: () => Promise<unknown>,
+        reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
+      ) => Promise<void>;
+    };
+
+    await internals[kind === 'video' ? 'runVideoRequest' : 'runImageRequest'](
+      'user-1',
+      { text: 'a small blue bird' },
+      'channel-1',
+      acknowledge,
+      reply,
+    );
+
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessages);
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    expect(reply).toHaveBeenCalledWith('I need Attach Files permission here', true);
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect(video).not.toHaveBeenCalled();
+    expect(image).not.toHaveBeenCalled();
+  });
+
+  it('allows media work in DMs without guild permission checks', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const channel = { isDMBased: () => true };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const canGenerateMedia = (
+      client as unknown as {
+        canGenerateMedia: (channelId: string, reply: (content: string, ephemeral?: boolean) => Promise<unknown>) => Promise<boolean>;
+      }
+    ).canGenerateMedia.bind(client);
+
+    await expect(canGenerateMedia('dm-channel', reply)).resolves.toBe(true);
+    expect(reply).not.toHaveBeenCalled();
+  });
+});
+
 describe('deliverAs', () => {
   let client: BotClient | undefined;
 
