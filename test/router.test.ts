@@ -150,6 +150,18 @@ describe('route', () => {
     expect(representation.model).toBe('openrouter/~anthropic/claude-opus-latest');
   });
 
+  it('routes incidental frontend terms in ephemeral messages as conversations', () => {
+    const ephemeralHtml = route(env({ text: 'What is HTML?', ephemeral: true }), fleet, true)!;
+    expect(ephemeralHtml.task).toBe('conversation');
+    expect(ephemeralHtml.model).toBe('openrouter/~google/gemini-helium-latest');
+
+    const regularHtml = route(env({ text: 'What is HTML?' }), fleet, true)!;
+    expect(regularHtml.task).toBe('simulation');
+
+    expect(route(env({ text: 'implement a function', ephemeral: true }), fleet, true)?.task).toBe('engineering');
+    expect(route(env({ text: 'plan a roadmap', ephemeral: true }), fleet, true)?.task).toBe('planning');
+  });
+
   it('uses a channel model pin before the bot model and task models', () => {
     const r = route(
       env({ text: 'build a page' }),
