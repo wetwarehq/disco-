@@ -78,6 +78,7 @@ const bots = new Map(
             klingApiKey: rt.klingApiKey,
             models: fleet.defaults.video,
             openartBin: rt.openartBin,
+            openartHome: rt.openartHome,
             openartToken: rt.openartToken,
           })
       : null;
@@ -88,6 +89,7 @@ const bots = new Map(
             producerModel: fleet.defaults.video.producer,
             models: fleet.defaults.image,
             openartBin: rt.openartBin,
+            openartHome: rt.openartHome,
             openartToken: rt.openartToken,
           })
       : null;

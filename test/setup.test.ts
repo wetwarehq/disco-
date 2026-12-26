@@ -79,6 +79,7 @@ describe('setup page', () => {
     expect(defaults.setupCodeFile).toBe('/srv/disco/setup-code');
     expect(defaults.secretsFile).toBe('/srv/disco/secrets.env');
     expect(defaults.openartBin).toBe('openart');
+    expect(defaults.openartHome).toBe('/srv/disco/openart');
     const configured = loadRuntime({
       DATA_DIR: '/srv/disco',
       SETUP_CODE_FILE: '/run/disco/code',
@@ -86,12 +87,14 @@ describe('setup page', () => {
       KLING_API_KEY: 'kling-test-key',
       OPENART_TOKEN: 'openart-test-token',
       OPENART_BIN: '/opt/openart',
+      OPENART_HOME: '/run/openart-home',
     });
     expect(configured.setupCodeFile).toBe('/run/disco/code');
     expect(configured.secretsFile).toBe('/run/disco/secrets');
     expect(configured.klingApiKey).toBe('kling-test-key');
     expect(configured.openartToken).toBe('openart-test-token');
     expect(configured.openartBin).toBe('/opt/openart');
+    expect(configured.openartHome).toBe('/run/openart-home');
   });
 
   it('serves a self-contained form with security headers', async () => {

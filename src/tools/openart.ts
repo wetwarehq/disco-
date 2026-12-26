@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Fetch } from '../context/github.js';
 
@@ -19,6 +18,7 @@ export type OpenArtRun = (
 
 export interface OpenArtOpts {
   openartBin?: string;
+  openartHome?: string;
   openartToken?: string;
   openartCredentialsPath?: string;
   fetchFn?: Fetch;
@@ -40,9 +40,13 @@ export interface OpenArtAsset {
   url: string;
 }
 
+function openArtHome(opts: OpenArtOpts): string {
+  return opts.openartHome ?? join(process.env.DATA_DIR ?? './data', 'openart');
+}
+
 export function hasOpenArtCredentials(opts: OpenArtOpts): boolean {
   if (opts.openartToken) return true;
-  return existsSync(opts.openartCredentialsPath ?? join(process.env.HOME ?? homedir(), '.openart', 'cli-credentials.json'));
+  return existsSync(opts.openartCredentialsPath ?? join(openArtHome(opts), '.openart', 'cli-credentials.json'));
 }
 
 function childEnvironment(opts: OpenArtOpts): NodeJS.ProcessEnv {
@@ -51,7 +55,8 @@ function childEnvironment(opts: OpenArtOpts): NodeJS.ProcessEnv {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  env.HOME = process.env.HOME ?? homedir();
+  env.HOME = openArtHome(opts);
+  mkdirSync(env.HOME, { recursive: true });
   if (opts.openartToken) env.OPENART_TOKEN = opts.openartToken;
   return env;
 }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Fetch } from '../src/context/github.js';
 import type { VideoModels } from '../src/fleet/config.js';
 import type { OpenArtRun, OpenArtRunResult } from '../src/tools/openart.js';
-import { generateOpenArt } from '../src/tools/openart.js';
+import { generateOpenArt, hasOpenArtCredentials } from '../src/tools/openart.js';
 import { makeVideo, type VideoOpts } from '../src/tools/video.js';
 
 const models: VideoModels = {
@@ -214,6 +217,33 @@ describe('makeVideo OpenRouter provider', () => {
 });
 
 describe('OpenArt CLI provider', () => {
+  it('uses OPENART_HOME for OAuth credentials and the child HOME', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'disco-openart-home-'));
+    try {
+      const oauthHome = join(root, 'oauth');
+      mkdirSync(join(oauthHome, '.openart'), { recursive: true });
+      writeFileSync(join(oauthHome, '.openart', 'cli-credentials.json'), '{}');
+      expect(hasOpenArtCredentials({ openartHome: oauthHome })).toBe(true);
+      expect(hasOpenArtCredentials({ openartHome: join(root, 'missing') })).toBe(false);
+
+      const openartHome = join(root, 'runtime');
+      const { calls, run } = stubRun([
+        { code: 0, stdout: '{"id":"job-1"}', stderr: '' },
+        { code: 0, stdout: '{"url":"https://cdn.openart.ai/test.png"}', stderr: '' },
+      ]);
+      const { fetchFn } = stubFetch([new Response(Buffer.from('image'))]);
+      await generateOpenArt(
+        { media: 'image', model: 'openart/muse-image-2', prompt: 'a blue bird' },
+        { openartHome, openartToken: 'openart-test-token', run, fetchFn },
+      );
+
+      expect(existsSync(openartHome)).toBe(true);
+      expect(calls.map((call) => call.env.HOME)).toEqual([openartHome, openartHome]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not try fallback providers after cancellation', async () => {
     const controller = new AbortController();
     const { calls, fetchFn } = stubFetch([

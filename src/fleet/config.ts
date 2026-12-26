@@ -101,6 +101,7 @@ export interface Runtime {
   klingApiKey?: string;
   openartToken?: string;
   openartBin?: string;
+  openartHome?: string;
   httpToken?: string;
   httpPort: number;
   httpHost: string;
@@ -244,6 +245,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     klingApiKey: env.KLING_API_KEY,
     openartToken: env.OPENART_TOKEN,
     openartBin: env.OPENART_BIN || 'openart',
+    openartHome: env.OPENART_HOME || join(dataDir, 'openart'),
     httpToken: env.HTTP_TOKEN,
     httpPort: env.HTTP_PORT ? Number(env.HTTP_PORT) : 8787,
     httpHost: env.HTTP_HOST || '127.0.0.1',
