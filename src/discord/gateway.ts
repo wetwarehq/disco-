@@ -19,6 +19,7 @@ import type { Envelope } from '../envelope.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
+import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
@@ -121,6 +122,7 @@ export class BotClient {
     private image: ((input: ImageInput) => Promise<ImageResult>) | null = null,
     private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
     private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
+    private linear: { client: Pick<LinearClient, 'createIssue' | 'comment'>; teamKey: string | null } | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -358,6 +360,11 @@ export class BotClient {
   }
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (interaction.commandName === 'issue' || interaction.commandName === 'comment') {
+      await this.handleLinearCommand(interaction);
+      return;
+    }
+
     if (interaction.commandName === 'ask') {
       const thread = interaction.channel?.isThread() ? interaction.channel : null;
       const sendPermission = thread
@@ -529,6 +536,56 @@ export class BotClient {
     });
   }
 
+  private async handleLinearCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const linear = this.linear;
+    if (!linear || !linear.teamKey) {
+      await interaction.reply({
+        content: "Linear isn't configured.",
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const isComment = interaction.commandName === 'comment';
+    const identifier = isComment ? interaction.options.getString('issue', true).trim().toUpperCase() : null;
+    if (identifier !== null && !ISSUE_ID.test(identifier)) {
+      await interaction.reply({
+        content: 'Invalid Linear issue ID.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    await interaction.deferReply();
+    try {
+      if (isComment) {
+        const body = `${interaction.options.getString('text', true)}\n\n— ${interaction.user.username} via Discord`;
+        const result = await linear.client.comment(identifier!, body);
+        await interaction.editReply({
+          content: `Commented on **${identifier}**: <${result.url}>`,
+          allowedMentions: { parse: [] },
+        });
+      } else {
+        const title = interaction.options.getString('title', true);
+        const description = `${interaction.options.getString('description') ?? ''}\n\n— filed from Discord by ${interaction.user.username}`;
+        const result = await linear.client.createIssue({ teamKey: linear.teamKey, title, description });
+        await interaction.editReply({
+          content: `Created **${result.identifier}**: <${result.url}>`,
+          allowedMentions: { parse: [] },
+        });
+      }
+    } catch (error) {
+      log('Linear request failed', {
+        bot: this.bot.name,
+        command: interaction.commandName,
+        error: errorMessage(error),
+      });
+      await interaction.editReply({ content: 'Linear request failed.', allowedMentions: { parse: [] } });
+    }
+  }
+
   private async runVideoRequest(
     userId: string,
     input: VideoInput,
@@ -628,6 +685,10 @@ export class BotClient {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
     await channel.send({ content, allowedMentions: { parse: [] } });
+  }
+
+  notify(channelId: string, content: string): Promise<void> {
+    return this.sendChannelMessage(channelId, content);
   }
 
   private async runImageRequest(

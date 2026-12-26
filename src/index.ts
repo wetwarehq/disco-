@@ -16,6 +16,7 @@ import { Queue, type Job } from './queue/queue.js';
 import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
 import { makeImage, type ImageInput } from './tools/image.js';
+import { LinearClient } from './tools/linear.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 
@@ -25,6 +26,7 @@ const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const gate = new ContextGate(rt, fleet);
+const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
 const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
@@ -109,6 +111,7 @@ const bots = new Map(
       image,
       publishVideo,
       (channelId, appId) => setChannelApp(rt, channelId, appId),
+      linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
     );
     return [b.name, bot] as const;
   }),
@@ -317,6 +320,14 @@ function pump(): void {
 
 await Promise.all([...bots.values()].map((b) => b.login()));
 log('fleet online', { bots: [...bots.keys()] });
+const linearEventsChannelId = fleet.integrations?.linear?.eventsChannelId;
+const linearWebhook =
+  rt.linearWebhookSecret && linearEventsChannelId
+    ? {
+        secret: rt.linearWebhookSecret,
+        notify: (content: string) => bots.get(fleet.bots[0]!.name)!.notify(linearEventsChannelId, content),
+      }
+    : undefined;
 if (rt.httpToken) {
   httpServer = createHttpServer({
     token: rt.httpToken,
@@ -328,6 +339,7 @@ if (rt.httpToken) {
       keystoreFile: rt.keystoreFile,
       allowed: SETUP_KEYS,
     },
+    ...(linearWebhook ? { linearWebhook } : {}),
   });
   httpServer.listen(rt.httpPort, rt.httpHost, () => log('http online', { host: rt.httpHost, port: rt.httpPort }));
 }

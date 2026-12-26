@@ -1,10 +1,27 @@
 import { ApplicationCommandOptionType, type ApplicationCommandDataResolvable } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
-import { COMMANDS, imageCommand, registerCommands, rollCommand, slashEnvelope, videoCommand } from '../src/discord/commands.js';
+import {
+  COMMANDS,
+  imageCommand,
+  registerCommands,
+  rollCommand,
+  slashEnvelope,
+  videoCommand,
+} from '../src/discord/commands.js';
+import { ISSUE_ID } from '../src/tools/linear.js';
 
 describe('COMMANDS', () => {
   it('defines the slash commands with their expected option types', () => {
-    expect(COMMANDS.map((command) => command.name)).toEqual(['ask', 'join', 'leave', 'roll-images', 'video', 'image']);
+    expect(COMMANDS.map((command) => command.name)).toEqual([
+      'ask',
+      'join',
+      'leave',
+      'roll-images',
+      'video',
+      'image',
+      'issue',
+      'comment',
+    ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
       { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
@@ -42,6 +59,17 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
+    expect(COMMANDS[6]!.options).toMatchObject([
+      { name: 'title', type: ApplicationCommandOptionType.String, required: true, max_length: 200 },
+      { name: 'description', type: ApplicationCommandOptionType.String, max_length: 4000 },
+    ]);
+    expect(COMMANDS[7]!.options).toMatchObject([
+      { name: 'issue', type: ApplicationCommandOptionType.String, required: true },
+      { name: 'text', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
+    ]);
+    expect(ISSUE_ID.test('WET-198')).toBe(true);
+    expect(ISSUE_ID.test('wet198')).toBe(false);
+    expect(ISSUE_ID.test('WET-')).toBe(false);
   });
 });
 
@@ -52,7 +80,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(6);
+    expect(registrar.create).toHaveBeenCalledTimes(8);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -62,7 +90,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(6);
+    expect(create).toHaveBeenCalledTimes(8);
     expect(log).toHaveBeenCalledTimes(1);
   });
 });
