@@ -120,6 +120,7 @@ export class BotClient {
     private video: ((input: VideoInput) => Promise<VideoResult>) | null = null,
     private image: ((input: ImageInput) => Promise<ImageResult>) | null = null,
     private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
+    private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -613,6 +614,7 @@ export class BotClient {
     }
     try {
       const app = await this.publishVideo(result.bytes);
+      await this.setChannelApp?.(channelId, app.id);
       await this.sendChannelMessage(channelId, `${summary}\nVideo: ${app.url}`);
       await this.sendLaunch(channelId, app);
     } catch (error) {

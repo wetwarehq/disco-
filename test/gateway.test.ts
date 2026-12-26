@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
 import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
+import type { VideoResult } from '../src/tools/video.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
 
@@ -320,5 +321,63 @@ describe('deliverAs', () => {
       avatarURL: undefined,
       allowedMentions: { parse: [] },
     });
+  });
+});
+
+describe('deliverVideo', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('sets the channel Activity to the published video before sending launch controls', async () => {
+    const events: string[] = [];
+    const publishVideo = vi.fn(async () => {
+      events.push('publish');
+      return app;
+    });
+    const setChannelApp = vi.fn(async (channelId: string, appId: string) => {
+      events.push(`set:${channelId}:${appId}`);
+    });
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      null,
+      null,
+      null,
+      publishVideo,
+      setChannelApp,
+    );
+    const channel = {
+      isSendable: () => true,
+      send: vi.fn(async () => {
+        events.push('message');
+      }),
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    vi.spyOn(client, 'sendLaunch').mockImplementation(async () => {
+      events.push('launch');
+    });
+    const deliverVideo = (
+      client as unknown as { deliverVideo: (channelId: string, result: VideoResult) => Promise<void> }
+    ).deliverVideo.bind(client);
+    const result: VideoResult = {
+      style: 'photoreal',
+      prompt: 'A blue kite crosses a sunset.',
+      model: 'openart/muse-video-2',
+      duration: 4,
+      bytes: Buffer.alloc(10 * 1024 * 1024 + 1),
+    };
+
+    await deliverVideo('channel-1', result);
+
+    expect(setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
+    expect(events).toEqual(['publish', `set:channel-1:${app.id}`, 'message', 'launch']);
   });
 });

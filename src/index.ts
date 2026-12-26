@@ -104,6 +104,7 @@ const bots = new Map(
       video,
       image,
       publishVideo,
+      (channelId, appId) => setChannelApp(rt, channelId, appId),
     );
     return [b.name, bot] as const;
   }),
