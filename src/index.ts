@@ -16,7 +16,10 @@ import { Queue, type Job } from './queue/queue.js';
 import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
 import { makeImage, type ImageInput } from './tools/image.js';
+import { GitHubBuilds, runGit } from './tools/build.js';
+import { LinearClient } from './tools/linear.js';
 import { rollImages, type RollInput } from './tools/roll.js';
+import { research } from './tools/research.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 
 applyKeystore(process.env);
@@ -25,9 +28,54 @@ const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const gate = new ContextGate(rt, fleet);
+const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
+const researchRunner = rt.openrouterApiKey
+  ? (subject: string) =>
+      research(subject, {
+        apiKey: rt.openrouterApiKey!,
+        model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+      })
+  : null;
 const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
+const firstBotName = fleet.bots[0]!.name;
+const githubBuilds = new GitHubBuilds({
+  runtime: rt,
+  fleet,
+  gate,
+  git: runGit,
+  fetchFn: fetch,
+  runAgent: (workPath, prompt, options) =>
+    withFallback(
+      (model) =>
+        runHarness(
+          { ...rt, githubToken: undefined, githubWebhookSecret: undefined, sandboxImage: rt.frontendSandboxImage! },
+          options.harness,
+          {
+            workdir: options.workdir,
+            workPath,
+            session: options.session,
+            model,
+            effort: options.effort,
+            prompt,
+            signal: stop.signal,
+          },
+        ),
+      options.model,
+      options.fallback,
+      stop.signal,
+      (error) =>
+        log('build model fallback', {
+          task: 'engineering',
+          from: options.model,
+          to: options.fallback,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+    ),
+  notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
+  log: (msg, extra) => log(msg, extra),
+});
 
 const speech = rt.openrouterApiKey
   ? {
@@ -109,6 +157,9 @@ const bots = new Map(
       image,
       publishVideo,
       (channelId, appId) => setChannelApp(rt, channelId, appId),
+      linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
+      githubBuilds,
+      researchRunner,
     );
     return [b.name, bot] as const;
   }),
@@ -317,6 +368,22 @@ function pump(): void {
 
 await Promise.all([...bots.values()].map((b) => b.login()));
 log('fleet online', { bots: [...bots.keys()] });
+const linearEventsChannelId = fleet.integrations?.linear?.eventsChannelId;
+const linearWebhook =
+  rt.linearWebhookSecret && linearEventsChannelId
+    ? {
+        secret: rt.linearWebhookSecret,
+        notify: (content: string) => bots.get(fleet.bots[0]!.name)!.notify(linearEventsChannelId, content),
+      }
+    : undefined;
+const githubEventsChannelId = fleet.integrations?.github?.eventsChannelId;
+const githubWebhook =
+  rt.githubWebhookSecret && githubEventsChannelId
+    ? {
+        secret: rt.githubWebhookSecret,
+        notify: (content: string) => bots.get(firstBotName)!.notify(githubEventsChannelId, content),
+      }
+    : undefined;
 if (rt.httpToken) {
   httpServer = createHttpServer({
     token: rt.httpToken,
@@ -328,6 +395,8 @@ if (rt.httpToken) {
       keystoreFile: rt.keystoreFile,
       allowed: SETUP_KEYS,
     },
+    ...(linearWebhook ? { linearWebhook } : {}),
+    ...(githubWebhook ? { githubWebhook } : {}),
   });
   httpServer.listen(rt.httpPort, rt.httpHost, () => log('http online', { host: rt.httpHost, port: rt.httpPort }));
 }

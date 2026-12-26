@@ -79,6 +79,10 @@ afterEach(async () => {
 });
 
 describe('setup page', () => {
+  it('allows the GitHub token to be configured through the sealed setup flow', () => {
+    expect(SETUP_KEYS).toContain('GITHUB_TOKEN');
+  });
+
   it('loads setup storage paths relative to DATA_DIR with environment overrides', () => {
     const defaults = loadRuntime({ DATA_DIR: '/srv/disco' });
     expect(defaults.setupCodeFile).toBe('/srv/disco/setup-code');

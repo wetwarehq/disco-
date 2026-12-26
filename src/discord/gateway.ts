@@ -19,6 +19,8 @@ import type { Envelope } from '../envelope.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
+import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
+import type { GitHubBuilds } from '../tools/build.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
@@ -121,6 +123,9 @@ export class BotClient {
     private image: ((input: ImageInput) => Promise<ImageResult>) | null = null,
     private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
     private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
+    private linear: { client: Pick<LinearClient, 'createIssue' | 'comment'>; teamKey: string | null } | null = null,
+    private githubBuilds: Pick<GitHubBuilds, 'start'> | null = null,
+    private research: ((subject: string) => Promise<string>) | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -358,6 +363,20 @@ export class BotClient {
   }
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (interaction.commandName === 'research') {
+      await this.handleResearchCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'build') {
+      await this.handleBuildCommand(interaction);
+      return;
+    }
+    if (interaction.commandName === 'issue' || interaction.commandName === 'comment') {
+      await this.handleLinearCommand(interaction);
+      return;
+    }
+
     if (interaction.commandName === 'ask') {
       const thread = interaction.channel?.isThread() ? interaction.channel : null;
       const sendPermission = thread
@@ -529,6 +548,154 @@ export class BotClient {
     });
   }
 
+  private async handleLinearCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const linear = this.linear;
+    if (!linear || !linear.teamKey) {
+      await interaction.reply({
+        content: "Linear isn't configured.",
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const isComment = interaction.commandName === 'comment';
+    const identifier = isComment ? interaction.options.getString('issue', true).trim().toUpperCase() : null;
+    if (identifier !== null && !ISSUE_ID.test(identifier)) {
+      await interaction.reply({
+        content: 'Invalid Linear issue ID.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    await interaction.deferReply();
+    try {
+      if (isComment) {
+        const body = `${interaction.options.getString('text', true)}\n\n— ${interaction.user.username} via Discord`;
+        const result = await linear.client.comment(identifier!, body);
+        await interaction.editReply({
+          content: `Commented on **${identifier}**: <${result.url}>`,
+          allowedMentions: { parse: [] },
+        });
+      } else {
+        const title = interaction.options.getString('title', true);
+        const description = `${interaction.options.getString('description') ?? ''}\n\n— filed from Discord by ${interaction.user.username}`;
+        const result = await linear.client.createIssue({ teamKey: linear.teamKey, title, description });
+        await interaction.editReply({
+          content: `Created **${result.identifier}**: <${result.url}>`,
+          allowedMentions: { parse: [] },
+        });
+      }
+    } catch (error) {
+      log('Linear request failed', {
+        bot: this.bot.name,
+        command: interaction.commandName,
+        error: errorMessage(error),
+      });
+      await interaction.editReply({ content: 'Linear request failed.', allowedMentions: { parse: [] } });
+    }
+  }
+
+  private async handleResearchCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const requestedIssue = interaction.options.getString('issue');
+    const issue = requestedIssue === null ? null : requestedIssue.trim().toUpperCase();
+    if (issue !== null && !ISSUE_ID.test(issue)) {
+      await interaction.reply({
+        content: 'Invalid Linear issue ID.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    await interaction.deferReply();
+    let report: string;
+    let chunks: string[];
+    try {
+      if (!this.research) throw new Error('research unavailable');
+      const subject = interaction.options.getString('subject', true).trim();
+      report = await this.research(subject);
+      chunks = chunk(report, DISCORD_LIMIT);
+      if (chunks.length === 0) throw new Error('empty research response');
+    } catch {
+      log('research failed', { bot: this.bot.name, command: 'research' });
+      await interaction.editReply({ content: 'Research failed.', allowedMentions: { parse: [] } });
+      return;
+    }
+
+    await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
+    for (const part of chunks.slice(1)) {
+      await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+    }
+    if (issue && this.linear) {
+      let comment: { url: string };
+      try {
+        comment = await this.linear.client.comment(
+          issue,
+          `${report}\n\n— requested by ${interaction.user.username} via Discord`,
+        );
+      } catch (error) {
+        log('research Linear comment failed', { bot: this.bot.name, issue, error: errorMessage(error) });
+        await interaction.followUp({ content: 'Linear comment failed.', allowedMentions: { parse: [] } });
+        return;
+      }
+      await interaction.followUp({
+        content: `Posted to **${issue}**: <${comment.url}>`,
+        allowedMentions: { parse: [] },
+      });
+    }
+  }
+
+  private async handleBuildCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const builds = this.githubBuilds;
+    if (!builds) {
+      await interaction.reply({
+        content: "GitHub builds aren't configured.",
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const repo = interaction.options.getString('repo', true).trim();
+    const task = interaction.options.getString('task', true);
+    const thread = interaction.channel?.isThread() ? interaction.channel : null;
+    const envelope: Envelope = {
+      id: `${this.bot.name}:build:${interaction.id}`,
+      bot: this.bot.name,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      parentChannelId: thread?.parentId ?? interaction.channelId,
+      threadId: thread?.id ?? null,
+      userId: interaction.user.id,
+      userName: interaction.user.username,
+      text: task,
+      attachments: [],
+      hops: 0,
+    };
+    const status = await builds.start(
+      { repo, task, username: interaction.user.username, channelId: interaction.channelId, envelope },
+      () =>
+        interaction.reply({
+          content: `Building on ${repo}…`,
+          allowedMentions: { parse: [] },
+        }),
+    );
+    if (status.status === 'started') return;
+    const content =
+      status.status === 'busy'
+        ? 'A build is already running.'
+        : status.status === 'unconfigured'
+          ? "GitHub builds aren't configured."
+          : `Allowed repos: ${status.allowed.join(', ') || '(none)'}`;
+    await interaction.reply({
+      content,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  }
+
   private async runVideoRequest(
     userId: string,
     input: VideoInput,
@@ -628,6 +795,10 @@ export class BotClient {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
     await channel.send({ content, allowedMentions: { parse: [] } });
+  }
+
+  notify(channelId: string, content: string): Promise<void> {
+    return this.sendChannelMessage(channelId, content);
   }
 
   private async runImageRequest(

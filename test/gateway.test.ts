@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
+import { chunk, DISCORD_LIMIT } from '../src/discord/chunk.js';
 import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
+import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { VideoResult } from '../src/tools/video.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
@@ -123,6 +125,403 @@ describe('/ask permissions', () => {
       allowedMentions: { parse: [] },
     });
     expect(onMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('/issue and /comment', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const makeClient = (
+    linear: {
+      client: {
+        createIssue: (input: { teamKey: string; title: string; description: string }) => Promise<{ identifier: string; url: string }>;
+        comment: (identifier: string, body: string) => Promise<{ url: string }>;
+      };
+      teamKey: string | null;
+    } | null,
+  ) =>
+    new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      linear,
+    );
+
+  const makeInteraction = (commandName: string, values: Record<string, string | null>) => ({
+    interaction: {
+      commandName,
+      user: { username: 'alice' },
+      options: { getString: (name: string) => values[name] ?? null },
+      reply: vi.fn(async (_options: unknown) => {}),
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async (_options: unknown) => {}),
+    } as unknown as ChatInputCommandInteraction,
+  });
+
+  const handle = (target: BotClient, interaction: ChatInputCommandInteraction) =>
+    (
+      target as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput(interaction);
+
+  it('creates issues with Discord attribution and safe reply mentions', async () => {
+    const createIssue = vi.fn(async () => ({ identifier: 'WET-123', url: 'https://linear.app/issue/WET-123' }));
+    const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
+    client = makeClient({ client: { createIssue, comment }, teamKey: 'WET' });
+    const { interaction } = makeInteraction('issue', { title: 'A title', description: 'A description' });
+
+    await handle(client, interaction);
+
+    expect(createIssue).toHaveBeenCalledWith({
+      teamKey: 'WET',
+      title: 'A title',
+      description: 'A description\n\n— filed from Discord by alice',
+    });
+    expect(interaction.deferReply).toHaveBeenCalledOnce();
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: 'Created **WET-123**: <https://linear.app/issue/WET-123>',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('normalizes issue IDs and appends Discord attribution to comments', async () => {
+    const createIssue = vi.fn(async () => ({ identifier: 'WET-123', url: 'https://linear.app/issue/WET-123' }));
+    const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
+    client = makeClient({ client: { createIssue, comment }, teamKey: 'WET' });
+    const { interaction } = makeInteraction('comment', { issue: ' wet-198 ', text: 'A note' });
+
+    await handle(client, interaction);
+
+    expect(comment).toHaveBeenCalledWith('WET-198', 'A note\n\n— alice via Discord');
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: 'Commented on **WET-198**: <https://linear.app/comment/1>',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('replies ephemerally for invalid IDs or missing configuration', async () => {
+    const api = {
+      createIssue: vi.fn(async () => ({ identifier: 'WET-123', url: 'https://linear.app/issue/WET-123' })),
+      comment: vi.fn(async () => ({ url: 'https://linear.app/comment/1' })),
+    };
+    client = makeClient({ client: api, teamKey: 'WET' });
+    const invalid = makeInteraction('comment', { issue: 'wet198', text: 'A note' });
+    await handle(client, invalid.interaction);
+    expect(invalid.interaction.reply).toHaveBeenCalledWith({
+      content: 'Invalid Linear issue ID.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+
+    await client.destroy();
+    client = makeClient(null);
+    const unconfigured = makeInteraction('issue', { title: 'A title', description: null });
+    await handle(client, unconfigured.interaction);
+    expect(unconfigured.interaction.reply).toHaveBeenCalledWith({
+      content: "Linear isn't configured.",
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('hides Linear failures from users and logs the error', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const api = {
+      createIssue: vi.fn(async () => {
+        throw new Error('Linear unavailable');
+      }),
+      comment: vi.fn(async () => ({ url: 'https://linear.app/comment/1' })),
+    };
+    client = makeClient({ client: api, teamKey: 'WET' });
+    const { interaction } = makeInteraction('issue', { title: 'A title', description: null });
+
+    await handle(client, interaction);
+
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: 'Linear request failed.',
+      allowedMentions: { parse: [] },
+    });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Linear unavailable'));
+  });
+});
+
+describe('/research', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const makeClient = (
+    runResearch: ((subject: string) => Promise<string>) | null,
+    linear: {
+      client: {
+        createIssue: (input: { teamKey: string; title: string; description: string }) => Promise<{ identifier: string; url: string }>;
+        comment: (identifier: string, body: string) => Promise<{ url: string }>;
+      };
+      teamKey: string | null;
+    } | null = null,
+  ) =>
+    new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      linear,
+      null,
+      runResearch,
+    );
+
+  const makeInteraction = (subject: string, issue: string | null) => {
+    const mocks = {
+      commandName: 'research',
+      user: { username: 'alice' },
+      options: { getString: (name: string) => (name === 'subject' ? subject : name === 'issue' ? issue : null) },
+      reply: vi.fn(async (_options: unknown) => {}),
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async (_options: unknown) => {}),
+      followUp: vi.fn(async (_options: unknown) => {}),
+    };
+    return { interaction: mocks as unknown as ChatInputCommandInteraction, mocks };
+  };
+
+  const handle = (target: BotClient, interaction: ChatInputCommandInteraction) =>
+    (
+      target as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput(interaction);
+
+  it('rejects invalid issue IDs ephemerally before running research', async () => {
+    const runResearch = vi.fn(async () => 'report');
+    const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
+    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
+    const { interaction, mocks } = makeInteraction('frontier topic', 'wet198');
+
+    await handle(client, interaction);
+
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content: 'Invalid Linear issue ID.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.deferReply).not.toHaveBeenCalled();
+    expect(runResearch).not.toHaveBeenCalled();
+    expect(comment).not.toHaveBeenCalled();
+  });
+
+  it('chunks the report at Discord limits and comments the full report on Linear', async () => {
+    const report = `### research::frontier (2026-12-26)\n\n${Array.from(
+      { length: 4 },
+      (_, index) => `## section ${index + 1}\n${'x'.repeat(1700)}`,
+    ).join('\n\n')}`;
+    const runResearch = vi.fn(async () => report);
+    const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
+    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
+    const { interaction, mocks } = makeInteraction('frontier topic', ' wet-198 ');
+
+    await handle(client, interaction);
+
+    const chunks = chunk(report, DISCORD_LIMIT);
+    const discordMessages = [
+      ...mocks.editReply.mock.calls.map(([message]) => message as { content: string; allowedMentions: unknown }),
+      ...mocks.followUp.mock.calls.map(([message]) => message as { content: string; allowedMentions: unknown }),
+    ];
+    expect(runResearch).toHaveBeenCalledWith('frontier topic');
+    expect(comment).toHaveBeenCalledWith('WET-198', `${report}\n\n— requested by alice via Discord`);
+    expect(discordMessages.map((message) => message.content)).toEqual([
+      ...chunks,
+      'Posted to **WET-198**: <https://linear.app/comment/1>',
+    ]);
+    expect(mocks.editReply.mock.invocationCallOrder[0]!).toBeLessThan(comment.mock.invocationCallOrder[0]!);
+    expect(discordMessages.every((message) => message.content.length <= 2000)).toBe(true);
+    expect(discordMessages.every((message) => Boolean(message.allowedMentions))).toBe(true);
+    expect(mocks.editReply).toHaveBeenCalledWith({ content: chunks[0], allowedMentions: { parse: [] } });
+  });
+
+  it('delivers the report when a Linear comment fails', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const report = '### research::frontier (2026-12-26)\n\nThe finished report.';
+    const runResearch = vi.fn(async () => report);
+    const comment = vi.fn(async () => {
+      throw new Error('Linear unavailable');
+    });
+    client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
+    const { interaction, mocks } = makeInteraction('frontier topic', 'WET-198');
+
+    await handle(client, interaction);
+
+    expect(mocks.editReply).toHaveBeenCalledWith({ content: report, allowedMentions: { parse: [] } });
+    expect(mocks.followUp).toHaveBeenCalledWith({
+      content: 'Linear comment failed.',
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.editReply.mock.invocationCallOrder[0]!).toBeLessThan(mocks.followUp.mock.invocationCallOrder[0]!);
+    expect(log.mock.calls.flat().join(' ')).toContain('Linear unavailable');
+  });
+
+  it('returns a generic failure and does not log thrown secret text', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const runResearch = vi.fn(async () => {
+      throw new Error('openrouter-secret-token');
+    });
+    client = makeClient(runResearch);
+    const { interaction, mocks } = makeInteraction('frontier topic', null);
+
+    await handle(client, interaction);
+
+    expect(mocks.editReply).toHaveBeenCalledWith({
+      content: 'Research failed.',
+      allowedMentions: { parse: [] },
+    });
+    expect(log.mock.calls.flat().join(' ')).not.toContain('openrouter-secret-token');
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('research failed'));
+  });
+});
+
+describe('/build', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const buildInteraction = (values: Record<string, string>) =>
+    ({
+      id: 'interaction-1',
+      commandName: 'build',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      channel: { isThread: () => false },
+      user: { id: 'user-1', username: 'alice' },
+      options: { getString: (name: string) => values[name] ?? null },
+      reply: vi.fn(async (_options: unknown) => {}),
+    }) as unknown as ChatInputCommandInteraction;
+
+  const handle = (target: BotClient, interaction: ChatInputCommandInteraction) =>
+    (
+      target as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput(interaction);
+
+  const makeClient = (start: (request: BuildRequest, acknowledge: () => Promise<unknown>) => Promise<BuildStartResult>) =>
+    new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      null,
+      { start },
+    );
+
+  it('acknowledges a running build publicly and passes the Discord task context', async () => {
+    const start = vi.fn(async (_request: BuildRequest, acknowledge: () => Promise<unknown>) => {
+      await acknowledge();
+      return { status: 'started' } as const;
+    });
+    client = makeClient(start);
+    const interaction = buildInteraction({ repo: 'wetwareorg/helix', task: 'Add health checks' });
+
+    await handle(client, interaction);
+
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: 'wetwareorg/helix',
+        task: 'Add health checks',
+        username: 'alice',
+        channelId: 'channel-1',
+        envelope: expect.objectContaining({ bot: 'disco', text: 'Add health checks', userId: 'user-1' }),
+      }),
+      expect.any(Function),
+    );
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content: 'Building on wetwareorg/helix…',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('returns ephemeral responses for disallowed, unconfigured and concurrent builds', async () => {
+    const statuses: BuildStartResult[] = [
+      { status: 'disallowed', allowed: ['wetwareorg/helix', 'wetwareorg/web'] },
+      { status: 'unconfigured' },
+      { status: 'busy' },
+    ];
+    const start = vi.fn(async () => statuses.shift()!);
+    client = makeClient(start);
+    const interaction = buildInteraction({ repo: 'wetwareorg/other', task: 'Make a change' });
+
+    await handle(client, interaction);
+    expect(interaction.reply).toHaveBeenLastCalledWith({
+      content: 'Allowed repos: wetwareorg/helix, wetwareorg/web',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    const unconfigured = buildInteraction({ repo: 'wetwareorg/helix', task: 'Make a change' });
+    await handle(client, unconfigured);
+    expect(unconfigured.reply).toHaveBeenCalledWith({
+      content: "GitHub builds aren't configured.",
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    const busy = buildInteraction({ repo: 'wetwareorg/helix', task: 'Make a change' });
+    await handle(client, busy);
+    expect(busy.reply).toHaveBeenCalledWith({
+      content: 'A build is already running.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+});
+describe('Linear notification delivery', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('sends webhook notifications without enabling Discord mentions', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const send = vi.fn(async () => {});
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(
+      { isSendable: () => true, send } as never,
+    );
+
+    await client.notify('channel-1', '@everyone');
+
+    expect(send).toHaveBeenCalledWith({ content: '@everyone', allowedMentions: { parse: [] } });
   });
 });
 

@@ -78,7 +78,11 @@ export interface BotConfig {
 
 export interface FleetConfig {
   bots: BotConfig[];
-  integrations?: { specOwners?: string[] };
+  integrations?: {
+    specOwners?: string[];
+    linear?: { eventsChannelId: string };
+    github?: { eventsChannelId?: string; repos?: string[] };
+  };
   defaults: {
     model: string;
     effort?: Effort | 'auto';
@@ -98,7 +102,9 @@ export interface FleetConfig {
 export interface Runtime {
   dataDir: string;
   githubToken?: string;
+  githubWebhookSecret?: string;
   linearApiKey?: string;
+  linearWebhookSecret?: string;
   openrouterApiKey?: string;
   klingApiKey?: string;
   openartToken?: string;
@@ -141,6 +147,47 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.specOwners" must contain GitHub logins');
   }
+  const linearIntegration = r.integrations?.linear;
+  if (
+    linearIntegration !== undefined &&
+    (!linearIntegration || typeof linearIntegration !== 'object' || Array.isArray(linearIntegration))
+  ) {
+    throw new Error('fleet: "integrations.linear" must be an object');
+  }
+  const eventsChannelId = linearIntegration?.eventsChannelId;
+  if (eventsChannelId !== undefined && (typeof eventsChannelId !== 'string' || !/^\d+$/.test(eventsChannelId))) {
+    throw new Error('fleet: "integrations.linear.eventsChannelId" must contain only digits');
+  }
+  const githubIntegration = r.integrations?.github;
+  if (
+    githubIntegration !== undefined &&
+    (!githubIntegration || typeof githubIntegration !== 'object' || Array.isArray(githubIntegration))
+  ) {
+    throw new Error('fleet: "integrations.github" must be an object');
+  }
+  const githubEventsChannelId = githubIntegration?.eventsChannelId;
+  if (
+    githubEventsChannelId !== undefined &&
+    (typeof githubEventsChannelId !== 'string' || !/^\d+$/.test(githubEventsChannelId))
+  ) {
+    throw new Error('fleet: "integrations.github.eventsChannelId" must contain only digits');
+  }
+  const githubRepos = githubIntegration?.repos;
+  if (githubRepos !== undefined && (!Array.isArray(githubRepos) || githubRepos.some((repo) => !isGitHubRepo(repo)))) {
+    throw new Error('fleet: "integrations.github.repos" must contain owner/repo values');
+  }
+  const integrations = {
+    specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
+    ...(eventsChannelId !== undefined ? { linear: { eventsChannelId } } : {}),
+    ...(githubEventsChannelId !== undefined || githubRepos !== undefined
+      ? {
+          github: {
+            ...(githubEventsChannelId !== undefined ? { eventsChannelId: githubEventsChannelId } : {}),
+            ...(githubRepos !== undefined ? { repos: githubRepos } : {}),
+          },
+        }
+      : {}),
+  };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
       throw new Error(`fleet: invalid harness "${String(value)}"`);
@@ -201,7 +248,7 @@ export function parseFleet(raw: unknown): FleetConfig {
   const configuredModels = normalizeModels(r.defaults?.models);
   return {
     bots,
-    integrations: { specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS] },
+    integrations,
     defaults: {
       model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
       effort: r.defaults?.effort,
@@ -244,6 +291,23 @@ function isGitHubLogin(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 39 && /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(value);
 }
 
+export function isGitHubRepo(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const parts = value.split('/');
+  if (parts.length !== 2) return false;
+  const [owner, repo] = parts;
+  return Boolean(
+    owner &&
+      owner.length <= 39 &&
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner) &&
+      repo &&
+      repo !== '.' &&
+      repo !== '..' &&
+      repo.length <= 100 &&
+      /^[A-Za-z0-9_.-]+$/.test(repo),
+  );
+}
+
 function validateProviderModels(value: unknown, prefix: RegExp, kind: string, allowArray = true): void {
   if (value === undefined) return;
   if (!allowArray && Array.isArray(value)) throw new Error(`fleet: invalid ${kind} model "${String(value)}"`);
@@ -258,7 +322,9 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
   return {
     dataDir,
     githubToken: env.GITHUB_TOKEN,
+    githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET,
     linearApiKey: env.LINEAR_API_KEY,
+    linearWebhookSecret: env.LINEAR_WEBHOOK_SECRET,
     openrouterApiKey: env.OPENROUTER_API_KEY,
     klingApiKey: env.KLING_API_KEY,
     openartToken: env.OPENART_TOKEN,
@@ -274,7 +340,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     secretsFile: env.SECRETS_FILE ?? join(dataDir, 'secrets.env'),
     classifierModel: env.CLASSIFIER_MODEL,
     sandboxImage: env.PI_SANDBOX_IMAGE,
-    frontendSandboxImage: env.FRONTEND_SANDBOX_IMAGE ?? env.PI_SANDBOX_IMAGE,
+    frontendSandboxImage: env.FRONTEND_SANDBOX_IMAGE || env.PI_SANDBOX_IMAGE,
     piBin: env.PI_BIN ?? 'pi',
     agyBin: env.AGY_BIN ?? 'agy',
     agyBaseUrl: env.AGY_BASE_URL ?? 'https://openrouter.ai/api',

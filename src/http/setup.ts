@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { sealInto } from '../keystore/store.js';
 
-export const SETUP_KEYS = ['VERCEL_TOKEN', 'DISCORD_CLIENT_SECRET_DISCO'] as const;
+export const SETUP_KEYS = ['VERCEL_TOKEN', 'DISCORD_CLIENT_SECRET_DISCO', 'GITHUB_TOKEN'] as const;
 
 type SetupKey = (typeof SETUP_KEYS)[number];
 
