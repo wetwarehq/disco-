@@ -22,8 +22,8 @@ export const CONFIRM_PROMPT = `You are disco's claim checker. You receive a CLAI
 
 Decide whether the sources confirm the claim. Use only the sources; never invent a paper, number or link.
 - Confirmed: at least one source directly supports the claim and none credibly contradicts it.
-- Refuted: a source directly contradicts the claim.
-- Unclear: the sources don't settle it, are mixed, or support only part of it.
+- Refuted: at least one source directly contradicts the claim and none credibly supports it.
+- Unclear: anything else, including mixed evidence, sources that don't settle it, or sources that support only part of it.
 How confidently the claim is worded doesn't matter; only evidence does.
 
 Write Markdown in exactly this shape:
