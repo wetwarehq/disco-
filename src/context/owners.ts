@@ -110,7 +110,7 @@ export class OwnerRepos {
       if (this.token) headers.authorization = `Bearer ${this.token}`;
       const response = await this.fetchFn(
         `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=100&type=owner`,
-        { headers },
+        { headers, signal: AbortSignal.timeout(5000) },
       );
       if (!response.ok) throw new Error(`GitHub ${response.status} listing ${owner}`);
       let payload: unknown;

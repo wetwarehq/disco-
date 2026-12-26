@@ -86,6 +86,36 @@ describe('OwnerRepos', () => {
     warning.mockRestore();
   });
 
+  it('times out hanging listing requests and returns the fail-soft empty result', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const signals: AbortSignal[] = [];
+    const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const signal = init?.signal;
+      if (!signal) throw new Error('missing abort signal');
+      signals.push(signal);
+      return new Promise<Response>((_resolve, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }) as typeof fetch;
+    const repos = new OwnerRepos(
+      ['wetwarehq'],
+      undefined,
+      mkdtempSync(join(tmpdir(), 'disco-owner-repos-timeout-')),
+      fetchFn,
+    );
+
+    try {
+      await repos.prepare();
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(true);
+      expect(repos.match('repo')).toEqual([]);
+      expect(warning).toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it('refreshes stale results in the background and serves them from disk in a new instance', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'disco-owner-repos-disk-'));
     let now = 0;
