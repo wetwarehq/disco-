@@ -203,7 +203,18 @@ case "$request_status" in
     [ ! -s "$response_file" ] || cat "$response_file" >&2
     exit 1
     ;;
-esac
+  esac
+
+if awk '
+  tolower($1) == "x-disco-echo:" {
+    value = tolower($2)
+    gsub(/\r/, "", value)
+    if (value == "failed") found = 1
+  }
+  END { exit !found }
+' "$headers_file"; then
+  printf '%s\n' 'disco: Discord echo failed' >&2
+fi
 
 if [ "$command" = image ] || [ "$command" = video ]; then
   if [ -n "$out" ]; then

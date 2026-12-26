@@ -32,7 +32,10 @@ async function listen() {
       return;
     }
     const output = req.headers.accept === 'application/json' ? JSON.stringify({ reply: 'json reply' }) : 'plain reply';
-    res.writeHead(200, { 'content-type': req.headers.accept === 'application/json' ? 'application/json' : 'text/plain' });
+    res.writeHead(200, {
+      'content-type': req.headers.accept === 'application/json' ? 'application/json' : 'text/plain',
+      ...(req.headers.accept === 'text/plain' ? { 'x-disco-echo': 'failed' } : {}),
+    });
     res.end(output);
   });
   await new Promise<void>((resolve, reject) => {
@@ -95,6 +98,7 @@ describe.skipIf(!available)('bin/disco', () => {
     const plain = await runCli(url, tempDir, ['ask', text, '--session', 'terminal-1', '--channel', '1576533669923917885']);
     expect(plain.code).toBe(0);
     expect(plain.stdout).toBe('plain reply');
+    expect(plain.stderr).toBe('disco: Discord echo failed\n');
     expect(requests[0]?.authorization).toBe('Bearer cli-test-token');
     expect(requests[0]?.accept).toBe('text/plain');
     expect(requests[0]?.body).toEqual({

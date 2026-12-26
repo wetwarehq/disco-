@@ -178,17 +178,25 @@ describe('POST /hook', () => {
   });
 
   it('returns primary text for text/plain negotiation', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { url } = await listen({
-      hook: { research: vi.fn(async () => 'full report') },
+      hook: {
+        research: vi.fn(async () => 'full report'),
+        notifyFile: vi.fn(async () => {
+          throw new Error('Discord unavailable');
+        }),
+      },
     });
     const response = await postHook(
       url,
-      { cmd: 'research', args: { subject: 'agentic routing' } },
+      { cmd: 'research', args: { subject: 'agentic routing' }, channel: defaultChannel },
       { accept: 'text/plain' },
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('text/plain');
+    expect(response.headers.get('x-disco-echo')).toBe('failed');
     expect(await response.text()).toBe('full report');
+    expect(log).toHaveBeenCalledWith('http /hook echo failed:', 'Discord unavailable');
   });
 
   it('runs quick and default-deep research, validating issue IDs before execution', async () => {

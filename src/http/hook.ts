@@ -423,7 +423,10 @@ export async function handleHookRequest(
       return;
     }
     if (accepts(req, 'text/plain')) {
-      res.writeHead(outcome.status, { 'content-type': 'text/plain; charset=utf-8' });
+      res.writeHead(outcome.status, {
+        'content-type': 'text/plain; charset=utf-8',
+        ...(echo ? { 'x-disco-echo': echo } : {}),
+      });
       res.end(outcome.primary);
       return;
     }
