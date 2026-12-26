@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { CHECK_PROMPT, CONFIRM_PROMPT, EXPLAIN_PROMPT } from '../src/tools/analyze-prompts.js';
-import { check, confirm, explain } from '../src/tools/analyze.js';
+import { check, confirm, explain, extractUrl } from '../src/tools/analyze.js';
 import { fetchPublicText, nodeFetchForTest } from '../src/tools/fetch-url.js';
 
 function chatResponse(content: string): Response {
@@ -14,6 +14,14 @@ function atomEntry(id: string, title: string, summary: string): string {
 }
 
 describe('analyze tools', () => {
+  it.each([
+    ['https://en.wikipedia.org/wiki/Foo_(bar)', 'https://en.wikipedia.org/wiki/Foo_(bar)'],
+    ['(see https://a.com/x)', 'https://a.com/x'],
+    ['https://a.com/x).', 'https://a.com/x'],
+  ])('extracts a balanced URL from %s', (input, expected) => {
+    expect(extractUrl(input)).toBe(expected);
+  });
+
   it('resolves a pull request and explains it with the conversation model', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     let chatBody: Record<string, unknown> | undefined;

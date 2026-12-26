@@ -70,9 +70,30 @@ async function chat(system: string, user: string, options: ChatOptions): Promise
   return content.trim();
 }
 
-function extractUrl(input: string): string | null {
+export function extractUrl(input: string): string | null {
   const match = /https?:\/\/\S+/i.exec(input);
-  return match?.[0].replace(/[)>.,;!?'"]+$/g, '') || null;
+  if (!match) return null;
+  let url = match[0];
+  let openingParentheses = 0;
+  let closingParentheses = 0;
+  for (const character of url) {
+    if (character === '(') openingParentheses += 1;
+    if (character === ')') closingParentheses += 1;
+  }
+  while (url) {
+    const last = url[url.length - 1]!;
+    if (/[.,;!?'">]/.test(last)) {
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (last === ')' && closingParentheses > openingParentheses) {
+      closingParentheses -= 1;
+      url = url.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+  return url || null;
 }
 
 function isGitHubTargetUrl(url: URL): boolean {
