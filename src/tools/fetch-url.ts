@@ -241,6 +241,7 @@ function stripHtmlBlocks(html: string): string {
   const lower = html.toLowerCase();
   const openings = /<(script|style|noscript|svg|template)\b/g;
   const output: string[] = [];
+  const missingClosingTags = new Set<string>();
   let copyStart = 0;
   let lowerOffset = 0;
   let originalOffset = 0;
@@ -264,10 +265,30 @@ function stripHtmlBlocks(html: string): string {
     const name = opening[1]!;
     const openingEnd = lower.indexOf('>', openings.lastIndex);
     if (openingEnd < 0) return output.join('');
+    if (lower[openingEnd - 1] === '/') {
+      copyStart = originalIndex(openingEnd + 1);
+      openings.lastIndex = openingEnd + 1;
+      continue;
+    }
+    if (missingClosingTags.has(name)) {
+      copyStart = originalIndex(openingEnd + 1);
+      openings.lastIndex = openingEnd + 1;
+      continue;
+    }
     const closingStart = lower.indexOf(`</${name}`, openingEnd + 1);
-    if (closingStart < 0) return output.join('');
+    if (closingStart < 0) {
+      missingClosingTags.add(name);
+      copyStart = originalIndex(openingEnd + 1);
+      openings.lastIndex = openingEnd + 1;
+      continue;
+    }
     const closingEnd = lower.indexOf('>', closingStart);
-    if (closingEnd < 0) return output.join('');
+    if (closingEnd < 0) {
+      missingClosingTags.add(name);
+      copyStart = originalIndex(openingEnd + 1);
+      openings.lastIndex = openingEnd + 1;
+      continue;
+    }
     copyStart = originalIndex(closingEnd + 1);
     openings.lastIndex = closingEnd + 1;
   }
@@ -284,7 +305,7 @@ function stripHtmlTags(html: string, replacement = ' '): string {
     if (opening < 0) break;
     const closing = html.indexOf('>', opening + 1);
     if (closing < 0) {
-      output.push(html.slice(copyStart, opening));
+      output.push(html.slice(copyStart));
       return output.join('');
     }
     output.push(html.slice(copyStart, opening), replacement);

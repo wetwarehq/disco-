@@ -105,7 +105,25 @@ describe('public URL fetching', () => {
     const result = await fetchPublicText('https://93.184.216.34/page', { fetchImpl });
 
     expect(performance.now() - start).toBeLessThan(1_000);
-    expect(result.text).toBe('');
+    expect(result.text).toBe('x');
+  });
+
+  it('keeps text after a self-closing SVG tag', async () => {
+    const html = '<svg viewBox="0 0 1 1"/><article>Hello</article>';
+    const fetchImpl: typeof fetch = async () => response(html, 'text/html');
+
+    await expect(fetchPublicText('https://93.184.216.34/self-closing', { fetchImpl })).resolves.toMatchObject({
+      text: 'Hello',
+    });
+  });
+
+  it('keeps article text after a block tag without a closing tag', async () => {
+    const html = '<template>x<p>Body</p>';
+    const fetchImpl: typeof fetch = async () => response(html, 'text/html');
+
+    await expect(fetchPublicText('https://93.184.216.34/unclosed-template', { fetchImpl })).resolves.toMatchObject({
+      text: 'x Body',
+    });
   });
 
   it('strips many malformed tags in linear time', async () => {
@@ -116,7 +134,7 @@ describe('public URL fetching', () => {
     const result = await fetchPublicText('https://93.184.216.34/malformed-tags', { fetchImpl });
 
     expect(performance.now() - start).toBeLessThan(1_000);
-    expect(result.text).toBe('');
+    expect(result.text).toBe(html);
   });
 
   it('finds no title after many unclosed title tags in linear time', async () => {
