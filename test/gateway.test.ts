@@ -418,6 +418,36 @@ describe('/research', () => {
     expect(runResearch).toHaveBeenCalledWith('Neural systems', { depth: 'deep' });
   });
 
+  it('falls back to reply chunks when thread attachment permission is missing', async () => {
+    const report = 'x'.repeat(DISCORD_LIMIT + 1);
+    const runResearch = vi.fn(async () => report);
+    client = makeClient(runResearch);
+    const { interaction, mocks } = makeInteraction('frontier topic', null);
+    const startThread = vi.fn(async () => ({ send: vi.fn(async (_options: unknown) => {}) }));
+    mocks.guildId = 'guild-id';
+    mocks.channel = { isTextBased: () => true, isThread: () => false };
+    mocks.appPermissions.has.mockImplementation(
+      (permission) => permission !== PermissionFlagsBits.AttachFiles,
+    );
+    mocks.fetchReply.mockResolvedValue({ startThread });
+
+    await handle(client, interaction);
+
+    const chunks = chunk(report, DISCORD_LIMIT);
+    expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.CreatePublicThreads);
+    expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessagesInThreads);
+    expect(mocks.appPermissions.has).toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    expect(startThread).not.toHaveBeenCalled();
+    expect(mocks.editReply).toHaveBeenCalledWith({
+      content: chunks[0],
+      allowedMentions: { parse: [] },
+    });
+    expect(mocks.followUp).toHaveBeenCalledWith({
+      content: chunks[1],
+      allowedMentions: { parse: [] },
+    });
+  });
+
   it('falls back to reply chunks when thread creation throws', async () => {
     const runResearch = vi.fn(async () => 'The report.');
     client = makeClient(runResearch);

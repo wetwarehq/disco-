@@ -74,7 +74,8 @@ function canStartResearchThread(interaction: ChatInputCommandInteraction): boole
     channel.isTextBased() &&
     !channel.isThread() &&
     interaction.appPermissions?.has(PermissionFlagsBits.CreatePublicThreads) === true &&
-    interaction.appPermissions?.has(PermissionFlagsBits.SendMessagesInThreads) === true
+    interaction.appPermissions?.has(PermissionFlagsBits.SendMessagesInThreads) === true &&
+    interaction.appPermissions?.has(PermissionFlagsBits.AttachFiles) === true
   );
 }
 
