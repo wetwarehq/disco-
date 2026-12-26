@@ -105,7 +105,29 @@ const publishVideo = rt.appsToken
       } finally {
         rmSync(appDir, { recursive: true, force: true });
       }
-    }
+  }
+  : null;
+const videoRunner = rt.openrouterApiKey
+  ? (input: VideoInput) =>
+      makeVideo(input, {
+        apiKey: rt.openrouterApiKey!,
+        klingApiKey: rt.klingApiKey,
+        models: fleet.defaults.video,
+        openartBin: rt.openartBin,
+        openartHome: rt.openartHome,
+        openartToken: rt.openartToken,
+      })
+  : null;
+const imageRunner = rt.openrouterApiKey
+  ? (input: ImageInput) =>
+      makeImage(input, {
+        apiKey: rt.openrouterApiKey!,
+        producerModel: fleet.defaults.video.producer,
+        models: fleet.defaults.image,
+        openartBin: rt.openartBin,
+        openartHome: rt.openartHome,
+        openartToken: rt.openartToken,
+      })
   : null;
 const bots = new Map(
   fleet.bots.map((b) => {
@@ -122,28 +144,6 @@ const bots = new Map(
           return prompts;
         }
       : null;
-    const video = rt.openrouterApiKey
-      ? (input: VideoInput) =>
-          makeVideo(input, {
-            apiKey: rt.openrouterApiKey!,
-            klingApiKey: rt.klingApiKey,
-            models: fleet.defaults.video,
-            openartBin: rt.openartBin,
-            openartHome: rt.openartHome,
-            openartToken: rt.openartToken,
-          })
-      : null;
-    const image = rt.openrouterApiKey
-      ? (input: ImageInput) =>
-          makeImage(input, {
-            apiKey: rt.openrouterApiKey!,
-            producerModel: fleet.defaults.video.producer,
-            models: fleet.defaults.image,
-            openartBin: rt.openartBin,
-            openartHome: rt.openartHome,
-            openartToken: rt.openartToken,
-          })
-      : null;
     const bot = new BotClient(
       b,
       (e, mentioned) => {
@@ -154,8 +154,8 @@ const bots = new Map(
       (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) }),
       rt.appsUrl,
       roll,
-      video,
-      image,
+      videoRunner,
+      imageRunner,
       publishVideo,
       (channelId, appId) => setChannelApp(rt, channelId, appId),
       linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
@@ -385,16 +385,31 @@ const githubWebhook =
         notify: (content: string) => bots.get(firstBotName)!.notify(githubEventsChannelId, content),
       }
     : undefined;
-if (rt.httpToken) {
+if (rt.httpToken || rt.hookToken) {
   httpServer = createHttpServer({
-    token: rt.httpToken,
+    ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
     answer,
-    setup: {
-      codeFile: rt.setupCodeFile,
-      secretsFile: rt.secretsFile,
-      keystoreFile: rt.keystoreFile,
-      allowed: SETUP_KEYS,
+    ...(rt.httpToken
+      ? {
+          setup: {
+            codeFile: rt.setupCodeFile,
+            secretsFile: rt.secretsFile,
+            keystoreFile: rt.keystoreFile,
+            allowed: SETUP_KEYS,
+          },
+        }
+      : {}),
+    hook: {
+      token: rt.hookToken,
+      research: researchRunner,
+      linear: linearClient,
+      builds: githubBuilds,
+      image: imageRunner,
+      video: videoRunner,
+      canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),
+      notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
+      notifyFile: (channelId, content, file) => bots.get(firstBotName)!.notifyFile(channelId, content, file),
     },
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),

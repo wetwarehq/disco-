@@ -1,0 +1,134 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const available = spawnSync('sh', ['-c', 'command -v curl >/dev/null 2>&1'], { stdio: 'ignore' }).status === 0;
+const script = fileURLToPath(new URL('../bin/disco', import.meta.url));
+const servers: Server[] = [];
+const tempDirs: string[] = [];
+
+async function listen() {
+  const requests: { body: Record<string, unknown>; authorization: string | undefined; accept: string | undefined }[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+    requests.push({
+      body,
+      authorization: req.headers.authorization,
+      accept: req.headers.accept,
+    });
+    if (body.cmd === 'image') {
+      res.writeHead(200, {
+        'content-type': 'image/png',
+        'content-disposition': 'attachment; filename="disco-image-20261226-203638-ab12.png"',
+      });
+      res.end(Buffer.from([0, 1, 2, 255]));
+      return;
+    }
+    const output = req.headers.accept === 'application/json' ? JSON.stringify({ reply: 'json reply' }) : 'plain reply';
+    res.writeHead(200, {
+      'content-type': req.headers.accept === 'application/json' ? 'application/json' : 'text/plain',
+      ...(req.headers.accept === 'text/plain' ? { 'x-disco-echo': 'failed' } : {}),
+    });
+    res.end(output);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => reject(error);
+    server.once('error', onError);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', onError);
+      resolve();
+    });
+  });
+  servers.push(server);
+  const address = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${address.port}`, requests };
+}
+
+function runCli(
+  url: string,
+  tempDir: string,
+  args: string[],
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('sh', [script, ...args], {
+      cwd: tempDir,
+      env: {
+        ...process.env,
+        DISCO_URL: url,
+        DISCO_HOOK_TOKEN: 'cli-test-token',
+        TMPDIR: tempDir,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        }),
+    ),
+  );
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe.skipIf(!available)('bin/disco', () => {
+  it('round-trips escaped and Unicode arguments, sends the token in a header, and saves file output', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const text = 'quotes " backslash \\ newline\n tab\t return\r control\u0001 Unicode café 𝑞';
+
+    const plain = await runCli(url, tempDir, ['ask', text, '--session', 'terminal-1', '--channel', '1576533669923917885']);
+    expect(plain.code).toBe(0);
+    expect(plain.stdout).toBe('plain reply');
+    expect(plain.stderr).toBe('disco: Discord echo failed\n');
+    expect(requests[0]?.authorization).toBe('Bearer cli-test-token');
+    expect(requests[0]?.accept).toBe('text/plain');
+    expect(requests[0]?.body).toEqual({
+      cmd: 'ask',
+      args: { text, session: 'terminal-1' },
+      channel: '1576533669923917885',
+    });
+
+    const json = await runCli(url, tempDir, ['ask', 'json mode', '--json']);
+    expect(json.code).toBe(0);
+    expect(json.stdout).toBe('{"reply":"json reply"}');
+    expect(requests[1]?.accept).toBe('application/json');
+
+    const output = join(tempDir, 'image-output.bin');
+    const image = await runCli(url, tempDir, ['image', 'blue bird', '--style', 'anime', '--out', output]);
+    expect(image.code).toBe(0);
+    expect(image.stdout.trim()).toBe(output);
+    expect(requests[2]?.accept).toBe('application/octet-stream');
+    expect(requests[2]?.body).toMatchObject({ cmd: 'image', args: { prompt: 'blue bird', style: 'anime' } });
+    expect(readFileSync(output)).toEqual(Buffer.from([0, 1, 2, 255]));
+
+    const serverNamed = await runCli(url, tempDir, ['image', 'server name']);
+    expect(serverNamed.code).toBe(0);
+    const serverFilename = 'disco-image-20261226-203638-ab12.png';
+    expect(serverNamed.stdout.trim()).toBe(serverFilename);
+    expect(readFileSync(join(tempDir, serverFilename))).toEqual(Buffer.from([0, 1, 2, 255]));
+
+    const repeated = await runCli(url, tempDir, ['image', 'another bird']);
+    expect(repeated.code).toBe(1);
+    expect(repeated.stderr).toBe(`disco: ${serverFilename} exists\n`);
+    expect(readFileSync(join(tempDir, serverFilename))).toEqual(Buffer.from([0, 1, 2, 255]));
+  });
+});

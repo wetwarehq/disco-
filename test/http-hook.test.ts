@@ -1,0 +1,535 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Envelope } from '../src/envelope.js';
+import { parseFleet, type FleetConfig } from '../src/fleet/config.js';
+import { createHttpServer, type AnswerResult, type HttpDeps } from '../src/http/server.js';
+import type { HookDeps } from '../src/http/hook.js';
+import type { Route } from '../src/router/rules.js';
+import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
+import type { ImageInput, ImageResult } from '../src/tools/image.js';
+import type { ResearchOptions } from '../src/tools/research.js';
+import type { VideoInput, VideoResult } from '../src/tools/video.js';
+
+const hookToken = 'test-hook-token';
+const httpToken = 'test-http-token';
+const defaultChannel = '1576533669923917885';
+const fleet = parseFleet({
+  bots: [{ name: 'disco', tokenEnv: 'DISCORD_TOKEN_DISCO', role: '', channels: [] }],
+  integrations: { github: { eventsChannelId: defaultChannel, repos: ['org/repo'] } },
+  defaults: { linearTeam: 'WET', specbases: ['org/repo'] },
+});
+const servers: Server[] = [];
+
+function makeLinear() {
+  return {
+    createIssue: vi.fn(async () => ({ identifier: 'WET-123', url: 'https://linear.app/issue/WET-123' })),
+    comment: vi.fn(async () => ({ url: 'https://linear.app/comment/1' })),
+  };
+}
+
+function makeHookDeps(overrides: Partial<HookDeps> = {}): HookDeps {
+  return {
+    token: hookToken,
+    research: null,
+    linear: null,
+    builds: null,
+    image: null,
+    video: null,
+    canNotify: vi.fn(async () => true),
+    notify: vi.fn(async () => {}),
+    notifyFile: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+async function listen(options: {
+  hook?: Partial<HookDeps> | null;
+  fleet?: FleetConfig;
+  answer?: HttpDeps['answer'];
+} = {}) {
+  const answer =
+    options.answer ??
+    (async (_envelope: Envelope, _route: Route): Promise<AnswerResult> => ({ text: 'stub reply' }));
+  const server = createHttpServer({
+    token: httpToken,
+    fleet: options.fleet ?? fleet,
+    answer,
+    ...(options.hook === null ? {} : { hook: makeHookDeps(options.hook) }),
+  });
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => reject(error);
+    server.once('error', onError);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', onError);
+      resolve();
+    });
+  });
+  servers.push(server);
+  const address = server.address() as AddressInfo;
+  return { server, url: `http://127.0.0.1:${address.port}` };
+}
+
+function postHook(
+  url: string,
+  body: unknown,
+  options: { auth?: boolean; accept?: string } = {},
+): Promise<Response> {
+  return fetch(`${url}/hook`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(options.auth === false ? {} : { authorization: `Bearer ${hookToken}` }),
+      ...(options.accept ? { accept: options.accept } : {}),
+    },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+async function jsonError(response: Response, status: number, error: string): Promise<void> {
+  expect(response.status).toBe(status);
+  expect(await response.json()).toMatchObject({ error });
+}
+
+afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        }),
+    ),
+  );
+  vi.restoreAllMocks();
+});
+
+describe('POST /hook', () => {
+  it('hides an unset token, rejects other methods, and authenticates with a bearer token', async () => {
+    const unconfigured = await listen({ hook: { token: undefined } });
+    await jsonError(await fetch(`${unconfigured.url}/hook`), 404, 'not found');
+
+    const configured = await listen();
+    await jsonError(await fetch(`${configured.url}/hook`), 405, 'method not allowed');
+    await jsonError(await postHook(configured.url, { cmd: 'ask', args: { text: 'hello' } }, { auth: false }), 401, 'unauthorized');
+  });
+
+  it('validates JSON, command, channel, and research issue IDs before running tools', async () => {
+    const research = vi.fn(async () => 'must not run');
+    const { url } = await listen({ hook: { research } });
+    await jsonError(await postHook(url, '{'), 400, 'invalid JSON');
+    await jsonError(await postHook(url, { cmd: 'unknown' }), 400, 'unknown command');
+    await jsonError(await postHook(url, { cmd: 'ask', args: { text: 'hello' }, channel: '123' }), 400, 'invalid channel');
+    await jsonError(
+      await postHook(url, { cmd: 'research', args: { subject: 'paper', issue: 'wet198' } }),
+      400,
+      'invalid issue',
+    );
+    expect(research).not.toHaveBeenCalled();
+  });
+
+  it('runs ask through the shared HTTP path and echoes the reply', async () => {
+    const app = { id: 'demo-app', url: 'https://apps.example/a/demo-app/' };
+    const answer = vi.fn(async (_envelope: Envelope, _route: Route) => ({ text: 'answer text', app }));
+    const notify = vi.fn(async () => {});
+    const { url } = await listen({ answer, hook: { notify } });
+
+    const response = await postHook(
+      url,
+      { cmd: 'ask', args: { text: 'what is WET-198?', session: 'terminal', bot: 'disco' }, channel: defaultChannel },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, cmd: 'ask', reply: 'answer text', app, echo: 'sent' });
+    expect(answer).toHaveBeenCalledOnce();
+    expect(answer.mock.calls[0]![0]).toMatchObject({
+      bot: 'disco',
+      channelId: 'http-terminal',
+      text: 'what is WET-198?',
+      userName: 'http',
+    });
+    expect(notify).toHaveBeenCalledWith(
+      defaultChannel,
+      '**ask (hook):** what is WET-198?\n\nanswer text\n\nApp: https://apps.example/a/demo-app/',
+    );
+  });
+
+  it('shares ask busy sessions with POST /ask', async () => {
+    let release!: () => void;
+    let markStarted!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    const answer = vi.fn(async () => {
+      markStarted();
+      await pending;
+      return { text: 'done' };
+    });
+    const { url } = await listen({ answer });
+    const first = postHook(url, { cmd: 'ask', args: { text: 'first', session: 'same' } });
+    await started;
+    const busy = await fetch(`${url}/ask`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${httpToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'second', session: 'same' }),
+    });
+    await jsonError(busy, 409, 'busy');
+    release();
+    expect((await first).status).toBe(200);
+    expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it('returns primary text for text/plain negotiation', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { url } = await listen({
+      hook: {
+        research: vi.fn(async () => 'full report'),
+        notifyFile: vi.fn(async () => {
+          throw new Error('Discord unavailable');
+        }),
+      },
+    });
+    const response = await postHook(
+      url,
+      { cmd: 'research', args: { subject: 'agentic routing' }, channel: defaultChannel },
+      { accept: 'text/plain' },
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/plain');
+    expect(response.headers.get('x-disco-echo')).toBe('failed');
+    expect(await response.text()).toBe('full report');
+    expect(log).toHaveBeenCalledWith('http /hook echo failed:', 'Discord unavailable');
+  });
+
+  it('runs quick and default-deep research, validating issue IDs before execution', async () => {
+    const research = vi.fn(async (subject: string, _options?: ResearchOptions) => `report for ${subject}`);
+    const linear = makeLinear();
+    const { url } = await listen({ hook: { research, linear } });
+
+    const deep = await postHook(url, {
+      cmd: 'research',
+      args: { subject: 'agentic routing', issue: 'wet-123' },
+    });
+    expect(deep.status).toBe(200);
+    expect(await deep.json()).toEqual({
+      ok: true,
+      cmd: 'research',
+      report: 'report for agentic routing',
+      linear: { url: 'https://linear.app/comment/1' },
+    });
+    expect(research).toHaveBeenNthCalledWith(1, 'agentic routing', { depth: 'deep' });
+    expect(linear.comment).toHaveBeenCalledWith(
+      'WET-123',
+      'report for agentic routing\n\n— requested via disco hook',
+    );
+
+    const quick = await postHook(url, { cmd: 'research', args: { subject: 'terminal agents', depth: 'quick' } });
+    expect(quick.status).toBe(200);
+    expect(research).toHaveBeenNthCalledWith(2, 'terminal agents', { depth: 'quick' });
+  });
+
+  it('keeps the research report when its optional Linear comment fails', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const linear = makeLinear();
+    linear.comment.mockRejectedValueOnce(new Error('private Linear failure'));
+    const { url } = await listen({
+      hook: {
+        research: vi.fn(async () => 'finished report'),
+        linear,
+      },
+    });
+
+    const response = await postHook(url, {
+      cmd: 'research',
+      args: { subject: 'agentic routing', issue: 'WET-123' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      cmd: 'research',
+      report: 'finished report',
+      linearError: 'Linear comment failed',
+    });
+    expect(log).toHaveBeenCalledWith('http /hook research Linear comment failed:', 'private Linear failure');
+  });
+
+  it('attaches research reports to Discord using the shared filename', async () => {
+    const notifyFile = vi.fn(async () => {});
+    const { url } = await listen({
+      hook: { research: vi.fn(async () => 'the complete report'), notifyFile },
+    });
+    const response = await postHook(url, {
+      cmd: 'research',
+      args: { subject: 'Neural systems' },
+      channel: defaultChannel,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ echo: 'sent' });
+    expect(notifyFile).toHaveBeenCalledWith(defaultChannel, '**Research (hook):** Neural systems', {
+      attachment: Buffer.from('the complete report'),
+      name: 'research-neural-systems.md',
+    });
+  });
+
+  it('returns echo failed without failing a successful command', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const notify = vi.fn(async () => {
+      throw new Error('Discord unavailable');
+    });
+    const { url } = await listen({ hook: { notify } });
+    const response = await postHook(url, {
+      cmd: 'ask',
+      args: { text: 'hello' },
+      channel: defaultChannel,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ reply: 'stub reply', echo: 'failed' });
+    expect(log).toHaveBeenCalledWith('http /hook echo failed:', 'Discord unavailable');
+  });
+
+  it('creates Linear issues with the fleet team and comments on validated issue IDs', async () => {
+    const linear = makeLinear();
+    const { url } = await listen({ hook: { linear } });
+
+    const created = await postHook(url, {
+      cmd: 'issue',
+      args: { title: 'A new issue', description: 'Description text' },
+    });
+    expect(created.status).toBe(200);
+    expect(await created.json()).toEqual({
+      ok: true,
+      cmd: 'issue',
+      identifier: 'WET-123',
+      url: 'https://linear.app/issue/WET-123',
+    });
+    expect(linear.createIssue).toHaveBeenCalledWith({
+      teamKey: 'WET',
+      title: 'A new issue',
+      description: 'Description text',
+    });
+
+    const noDescription = await postHook(url, { cmd: 'issue', args: { title: 'No description' } });
+    expect(noDescription.status).toBe(200);
+    expect(linear.createIssue).toHaveBeenNthCalledWith(2, {
+      teamKey: 'WET',
+      title: 'No description',
+      description: '',
+    });
+
+    const comment = await postHook(url, { cmd: 'comment', args: { issue: 'wet-123', text: 'A comment' } });
+    expect(comment.status).toBe(200);
+    expect(await comment.json()).toEqual({
+      ok: true,
+      cmd: 'comment',
+      url: 'https://linear.app/comment/1',
+    });
+    expect(linear.comment).toHaveBeenCalledWith('WET-123', 'A comment');
+  });
+
+  it('returns 503 when command dependencies or the Linear team are missing', async () => {
+    const { url } = await listen();
+    const unavailable = [
+      [{ cmd: 'research', args: { subject: 'paper' } }, 'research'],
+      [{ cmd: 'issue', args: { title: 'title' } }, 'issue'],
+      [{ cmd: 'comment', args: { issue: 'WET-1', text: 'comment' } }, 'comment'],
+      [{ cmd: 'build', args: { repo: 'org/repo', task: 'task' } }, 'build'],
+      [{ cmd: 'image', args: { prompt: 'blue bird' } }, 'image'],
+      [{ cmd: 'video', args: { prompt: 'blue bird' } }, 'video'],
+    ] as const;
+    for (const [body, cmd] of unavailable) {
+      await jsonError(await postHook(url, body), 503, `${cmd} unavailable`);
+    }
+
+    const noTeam = parseFleet({
+      bots: [{ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }],
+      defaults: { specbases: [] },
+    });
+    const teamMissing = await listen({ fleet: noTeam, hook: { linear: makeLinear() } });
+    await jsonError(
+      await postHook(teamMissing.url, { cmd: 'issue', args: { title: 'title' } }),
+      503,
+      'issue unavailable',
+    );
+  });
+
+  it('maps tool failures to 502 without returning upstream details', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const image = vi.fn(async () => {
+      throw new Error('private provider failure');
+    });
+    const { url } = await listen({ hook: { image } });
+    await jsonError(await postHook(url, { cmd: 'image', args: { prompt: 'blue bird' } }), 502, 'image failed');
+    expect(log).toHaveBeenCalledWith('http /hook image failed:', 'private provider failure');
+  });
+
+  it('maps build results and uses the default GitHub events channel', async () => {
+    const request = { repo: 'org/repo', task: 'build task', username: 'hook', channelId: defaultChannel, envelope: {} as Envelope };
+    const start = vi.fn(async (_input: BuildRequest, _acknowledge: () => Promise<unknown>) => ({ status: 'started' }) as BuildStartResult);
+    const canNotify = vi.fn(async () => true);
+    const notify = vi.fn(async () => {});
+    const { url } = await listen({ hook: { builds: { start }, canNotify, notify } });
+    const response = await postHook(url, { cmd: 'build', args: { repo: request.repo, task: request.task } });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ ok: true, cmd: 'build', status: 'started', channel: defaultChannel });
+    expect(start).toHaveBeenCalledOnce();
+    expect(start.mock.calls[0]![0]).toMatchObject({
+      repo: request.repo,
+      task: request.task,
+      username: 'hook',
+      channelId: defaultChannel,
+      envelope: { id: expect.stringMatching(/^hook:build:/), bot: 'disco', guildId: null, userId: 'hook', userName: 'hook' },
+    });
+    expect(notify).not.toHaveBeenCalled();
+    expect(canNotify).toHaveBeenCalledWith(defaultChannel);
+  });
+
+  it('rejects builds when the channel cannot be reached', async () => {
+    for (const canNotify of [null, vi.fn(async () => false)]) {
+      const start = vi.fn(async () => ({ status: 'started' }) as BuildStartResult);
+      const { url } = await listen({ hook: { builds: { start }, canNotify } });
+      await jsonError(
+        await postHook(url, { cmd: 'build', args: { repo: 'org/repo', task: 'task' } }),
+        400,
+        'channel not reachable',
+      );
+      expect(start).not.toHaveBeenCalled();
+    }
+  });
+
+  it('requires a channel for builds when no default is configured', async () => {
+    const noChannel = parseFleet({
+      bots: [{ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }],
+      defaults: { specbases: [] },
+    });
+    const start = vi.fn(async () => ({ status: 'started' }) as BuildStartResult);
+    const { url } = await listen({ fleet: noChannel, hook: { builds: { start } } });
+    await jsonError(
+      await postHook(url, { cmd: 'build', args: { repo: 'org/repo', task: 'task' } }),
+      400,
+      'channel is required for build',
+    );
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('maps build busy, unconfigured, and disallowed results', async () => {
+    const resultCases: { result: BuildStartResult; status: number; body: Record<string, unknown> }[] = [
+      { result: { status: 'busy' }, status: 409, body: { error: 'busy' } },
+      { result: { status: 'unconfigured' }, status: 503, body: { error: 'build unavailable' } },
+      {
+        result: { status: 'disallowed', allowed: ['org/other'] },
+        status: 400,
+        body: { error: 'repository not allowed', allowed: ['org/other'] },
+      },
+    ];
+    for (const { result, status, body } of resultCases) {
+      const start = vi.fn(async () => result);
+      const { url } = await listen({ hook: { builds: { start } } });
+      const response = await postHook(url, { cmd: 'build', args: { repo: 'org/repo', task: 'task' } });
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual(body);
+    }
+  });
+
+  it('returns image JSON and octet-stream bytes with attachment metadata', async () => {
+    const bytes = Buffer.from([0, 1, 2, 255]);
+    const image = vi.fn(async (_input: ImageInput): Promise<ImageResult> => ({
+      style: 'photoreal',
+      prompt: 'generated image prompt',
+      model: 'openart/image',
+      extension: 'png',
+      bytes,
+    }));
+    const notifyFile = vi.fn(async () => {});
+    const { url } = await listen({ hook: { image, notifyFile } });
+
+    const json = await postHook(url, { cmd: 'image', args: { prompt: 'blue bird' } });
+    expect(json.status).toBe(200);
+    expect(await json.json()).toEqual({
+      ok: true,
+      cmd: 'image',
+      prompt: 'generated image prompt',
+      model: 'openart/image',
+      extension: 'png',
+      mime: 'image/png',
+      base64: bytes.toString('base64'),
+    });
+    expect(image).toHaveBeenCalledWith({ text: 'blue bird' });
+
+    const binary = await postHook(
+      url,
+      { cmd: 'image', args: { prompt: 'blue bird', style: 'anime' }, channel: defaultChannel },
+      { accept: 'application/octet-stream' },
+    );
+    expect(binary.status).toBe(200);
+    expect(binary.headers.get('content-type')).toContain('image/png');
+    const imageFilename = binary.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1];
+    expect(imageFilename).toMatch(/^disco-image-\d{8}-\d{6}-[0-9a-f]{4}\.png$/);
+    expect(binary.headers.get('x-disco-echo')).toBe('sent');
+    expect(Buffer.from(await binary.arrayBuffer())).toEqual(bytes);
+    expect(notifyFile).toHaveBeenCalledWith(defaultChannel, 'Prompt: generated image prompt · Model: openart/image', {
+      attachment: bytes,
+      name: imageFilename,
+    });
+    expect(image).toHaveBeenLastCalledWith({ text: 'blue bird', style: 'anime' });
+  });
+
+  it('returns video metadata and supports octet-stream output', async () => {
+    const bytes = Buffer.from('video bytes');
+    const video = vi.fn(async (_input: VideoInput): Promise<VideoResult> => ({
+      style: 'anime',
+      prompt: 'generated video prompt',
+      model: 'kling/video',
+      duration: 7,
+      bytes,
+    }));
+    const { url } = await listen({ hook: { video } });
+
+    const json = await postHook(url, { cmd: 'video', args: { prompt: 'flying fox', style: 'anime' } });
+    expect(json.status).toBe(200);
+    expect(await json.json()).toEqual({
+      ok: true,
+      cmd: 'video',
+      prompt: 'generated video prompt',
+      model: 'kling/video',
+      duration: 7,
+      mime: 'video/mp4',
+      base64: bytes.toString('base64'),
+    });
+    expect(video).toHaveBeenCalledWith({ text: 'flying fox', style: 'anime' });
+
+    const binary = await postHook(url, { cmd: 'video', args: { prompt: 'fox' } }, { accept: 'application/octet-stream' });
+    expect(binary.status).toBe(200);
+    expect(binary.headers.get('content-type')).toContain('video/mp4');
+    expect(binary.headers.get('content-disposition')).toMatch(
+      /attachment; filename="disco-video-\d{8}-\d{6}-[0-9a-f]{4}\.mp4"/,
+    );
+    expect(Buffer.from(await binary.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('returns 409 for concurrent research requests', async () => {
+    let release!: () => void;
+    let markStarted!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    const research = vi.fn(async () => {
+      markStarted();
+      await pending;
+      return 'done';
+    });
+    const { url } = await listen({ hook: { research } });
+
+    const first = postHook(url, { cmd: 'research', args: { subject: 'first' } });
+    await started;
+    await jsonError(await postHook(url, { cmd: 'research', args: { subject: 'second' } }), 409, 'busy');
+    release();
+    expect((await first).status).toBe(200);
+    expect(research).toHaveBeenCalledOnce();
+  });
+
+  it('serves the CLI script from GET /cli', async () => {
+    const { url } = await listen();
+    const response = await fetch(`${url}/cli`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/x-shellscript');
+    expect(await response.text()).toContain('#!/bin/sh');
+  });
+});

@@ -131,8 +131,10 @@ describe('HTTP server', () => {
     expect(defaults.appsToken).toBeUndefined();
     expect(defaults.linearWebhookSecret).toBeUndefined();
     expect(defaults.githubWebhookSecret).toBeUndefined();
+    expect(defaults.hookToken).toBeUndefined();
     const configured = loadRuntime({
       HTTP_TOKEN: 'test-token',
+      HOOK_TOKEN: 'hook-test-token',
       HTTP_PORT: '9000',
       HTTP_HOST: '0.0.0.0',
       APPS_URL: 'https://apps.example/',
@@ -141,6 +143,7 @@ describe('HTTP server', () => {
       GITHUB_WEBHOOK_SECRET: 'github-webhook-test',
     });
     expect(configured.httpToken).toBe('test-token');
+    expect(configured.hookToken).toBe('hook-test-token');
     expect(configured.httpPort).toBe(9000);
     expect(configured.httpHost).toBe('0.0.0.0');
     expect(configured.appsUrl).toBe('https://apps.example');
