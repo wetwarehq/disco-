@@ -329,7 +329,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     secretsFile: env.SECRETS_FILE ?? join(dataDir, 'secrets.env'),
     classifierModel: env.CLASSIFIER_MODEL,
     sandboxImage: env.PI_SANDBOX_IMAGE,
-    frontendSandboxImage: env.FRONTEND_SANDBOX_IMAGE ?? env.PI_SANDBOX_IMAGE,
+    frontendSandboxImage: env.FRONTEND_SANDBOX_IMAGE || env.PI_SANDBOX_IMAGE,
     piBin: env.PI_BIN ?? 'pi',
     agyBin: env.AGY_BIN ?? 'agy',
     agyBaseUrl: env.AGY_BASE_URL ?? 'https://openrouter.ai/api',

@@ -38,6 +38,7 @@ describe('frontend routing and runtime', () => {
 
   it('uses the explicit frontend image or falls back to the Pi image', () => {
     expect(loadRuntime({ PI_SANDBOX_IMAGE: 'shared' }).frontendSandboxImage).toBe('shared');
+    expect(loadRuntime({ PI_SANDBOX_IMAGE: 'shared', FRONTEND_SANDBOX_IMAGE: '' }).frontendSandboxImage).toBe('shared');
     expect(loadRuntime({ PI_SANDBOX_IMAGE: 'shared', FRONTEND_SANDBOX_IMAGE: 'frontend' }).frontendSandboxImage).toBe(
       'frontend',
     );
