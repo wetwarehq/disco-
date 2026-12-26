@@ -1,3 +1,4 @@
+import { readJson, warnCacheRefresh, writeJsonAtomic } from './cache.js';
 import type { Fetch } from './github.js';
 
 export interface IssueDigest {
@@ -14,19 +15,96 @@ const QUERY = `query($team: String!) {
   }
 }`;
 
+export interface LinearDigestOptions {
+  cachePath?: string;
+  now?: () => number;
+}
+
+function isIssueDigest(value: unknown): value is IssueDigest {
+  if (!value || typeof value !== 'object') return false;
+  const issue = value as Partial<IssueDigest>;
+  return (
+    typeof issue.identifier === 'string' &&
+    typeof issue.title === 'string' &&
+    typeof issue.state === 'string' &&
+    (issue.parent === null || typeof issue.parent === 'string') &&
+    typeof issue.summary === 'string'
+  );
+}
+
+function isCachedDigest(value: unknown, team: string): value is { team: string; issues: IssueDigest[] } {
+  if (!value || typeof value !== 'object') return false;
+  const digest = value as { team?: unknown; issues?: unknown };
+  return digest.team === team && Array.isArray(digest.issues) && digest.issues.every(isIssueDigest);
+}
+
 /** Open issues of one team, compressed to a line each and refreshed at most every `ttlMs`. */
 export class LinearDigest {
   private cached: { at: number; issues: IssueDigest[] } | null = null;
+  private pending: Promise<IssueDigest[]> | null = null;
+  private background = false;
+  private cachePath?: string;
+  private nowFn: () => number;
 
   constructor(
     private apiKey: string,
     private team: string,
     private fetchFn: Fetch = fetch,
     private ttlMs = 5 * 60_000,
-  ) {}
+    options: LinearDigestOptions = {},
+  ) {
+    this.cachePath = options.cachePath;
+    this.nowFn = options.now ?? Date.now;
+  }
 
-  async issues(now = Date.now()): Promise<IssueDigest[]> {
-    if (this.cached && now - this.cached.at < this.ttlMs) return this.cached.issues;
+  async issues(now = this.nowFn()): Promise<IssueDigest[]> {
+    if (!this.cached && this.cachePath) {
+      const disk = await readJson(this.cachePath);
+      if (isCachedDigest(disk, this.team)) {
+        this.cached = { at: Number.NEGATIVE_INFINITY, issues: disk.issues };
+      }
+    }
+    if (this.cached) {
+      if (now - this.cached.at < this.ttlMs) return this.cached.issues;
+      this.refreshInBackground(now);
+      return this.cached.issues;
+    }
+    return this.load(now);
+  }
+
+  private load(now: number): Promise<IssueDigest[]> {
+    if (this.pending) return this.pending;
+    const promise = (async () => {
+      const issues = await this.fetchIssues();
+      if (this.cachePath) await writeJsonAtomic(this.cachePath, { team: this.team, issues });
+      this.cached = { at: now, issues };
+      return issues;
+    })();
+    this.pending = promise;
+    void promise
+      .finally(() => {
+        if (this.pending === promise) this.pending = null;
+      })
+      .catch(() => {});
+    return promise;
+  }
+
+  private refreshInBackground(now: number): void {
+    if (this.background) return;
+    this.background = true;
+    void this.load(now)
+      .catch((error: unknown) =>
+        warnCacheRefresh('linear cache refresh failed', {
+          team: this.team,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      )
+      .finally(() => {
+        this.background = false;
+      });
+  }
+
+  private async fetchIssues(): Promise<IssueDigest[]> {
     const res = await this.fetchFn('https://api.linear.app/graphql', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: this.apiKey },
@@ -45,7 +123,6 @@ export class LinearDigest {
       parent: n.parent?.identifier ?? null,
       summary: (n.description ?? '').replace(/\s+/g, ' ').slice(0, 400),
     }));
-    this.cached = { at: now, issues };
     return issues;
   }
 }
