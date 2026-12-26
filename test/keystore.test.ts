@@ -243,12 +243,19 @@ describe('master-key sealing and armor', () => {
 
     unlinkSync(masterKeyPath);
     writeFileSync(masterKeyPath, `${master.privateKey}\n`, { mode: 0o400 });
-    const plaintext: string[] = [];
+    const plaintext: Buffer[] = [];
+    const printed: string[] = [];
     runCli(
       ['unseal', '--key', masterKeyPath],
-      { stdout: (text) => plaintext.push(text), readStdin: () => encoded, env: {} },
+      {
+        stdout: (text) => printed.push(text),
+        write: (text) => plaintext.push(Buffer.from(text, 'utf8')),
+        readStdin: () => encoded,
+        env: {},
+      },
     );
-    expect(plaintext).toEqual([secret]);
+    expect(Buffer.concat(plaintext)).toEqual(Buffer.from(secret, 'utf8'));
+    expect(printed).toEqual([]);
 
     const output: string[] = [];
     runCli(

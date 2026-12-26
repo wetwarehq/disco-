@@ -9,6 +9,7 @@ interface CliIo {
   env?: NodeJS.ProcessEnv;
   readStdin?: () => string;
   stdout?: (text: string) => void;
+  write?: (text: string) => void;
 }
 
 interface ParsedArgs {
@@ -213,7 +214,8 @@ export function runCli(args: string[], io: CliIo = {}): void {
       sealInto(storePath, { [name]: value });
       output(name, io);
     } else {
-      output(value, io);
+      if (io.write) io.write(value);
+      else process.stdout.write(value);
     }
     return;
   }
