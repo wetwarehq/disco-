@@ -114,4 +114,46 @@ describe('public URL fetching', () => {
       'unsupported content type',
     );
   });
+
+  it('decodes a Windows-1252 response from its Content-Type charset', async () => {
+    const bytes = Uint8Array.of(0x93, 0x68, 0x69, 0x94);
+    const fetchImpl: typeof fetch = async () => new Response(bytes, {
+      headers: { 'content-type': 'text/plain; charset=windows-1252' },
+    });
+
+    await expect(fetchPublicText('https://93.184.216.34/page', { fetchImpl })).resolves.toEqual({
+      label: '93.184.216.34',
+      text: '“hi”',
+    });
+  });
+
+  it.each([
+    '<meta charset="windows-1252">',
+    '<meta http-equiv="Content-Type" content="text/html; charset=windows-1252">',
+  ])('decodes HTML using its %s declaration', async (meta) => {
+    const prefix = new TextEncoder().encode(`${meta}<p>`);
+    const content = Uint8Array.of(0x93, 0x68, 0x69, 0x94);
+    const suffix = new TextEncoder().encode('</p>');
+    const bytes = new Uint8Array(prefix.length + content.length + suffix.length);
+    bytes.set(prefix);
+    bytes.set(content, prefix.length);
+    bytes.set(suffix, prefix.length + content.length);
+    const fetchImpl: typeof fetch = async () => new Response(bytes, {
+      headers: { 'content-type': 'text/html' },
+    });
+
+    await expect(fetchPublicText('https://93.184.216.34/page', { fetchImpl })).resolves.toEqual({
+      label: '93.184.216.34',
+      text: '“hi”',
+    });
+  });
+
+  it('falls back to UTF-8 when the declared charset is unsupported', async () => {
+    const fetchImpl: typeof fetch = async () => new Response('plain text', {
+      headers: { 'content-type': 'text/plain; charset=unsupported-charset' },
+    });
+    await expect(fetchPublicText('https://93.184.216.34/page', { fetchImpl })).resolves.toMatchObject({
+      text: 'plain text',
+    });
+  });
 });

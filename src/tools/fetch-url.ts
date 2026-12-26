@@ -201,6 +201,42 @@ function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+function charsetFromContentType(contentType: string): string | undefined {
+  const match = /(?:^|;)\s*charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]+))/i.exec(contentType);
+  return (match?.[1] ?? match?.[2] ?? match?.[3])?.trim() || undefined;
+}
+
+function htmlAttribute(tag: string, name: string): string | undefined {
+  const match = new RegExp(
+    `(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>/'"]+))`,
+    'i',
+  ).exec(tag);
+  return (match?.[1] ?? match?.[2] ?? match?.[3])?.trim() || undefined;
+}
+
+function charsetFromHtmlMeta(bytes: Buffer): string | undefined {
+  const prefix = bytes.subarray(0, 2_048).toString('latin1');
+  for (const match of prefix.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = match[0];
+    const charset = htmlAttribute(tag, 'charset');
+    if (charset) return charset;
+    if (htmlAttribute(tag, 'http-equiv')?.toLowerCase() === 'content-type') {
+      const content = htmlAttribute(tag, 'content');
+      const contentCharset = content ? charsetFromContentType(content) : undefined;
+      if (contentCharset) return contentCharset;
+    }
+  }
+  return undefined;
+}
+
+function decodeText(bytes: Buffer, charset?: string): string {
+  try {
+    return new TextDecoder(charset ?? 'utf-8').decode(bytes);
+  } catch {
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+}
+
 function stripHtmlBlocks(html: string): string {
   const lower = html.toLowerCase();
   const openings = /<(script|style|noscript|svg|template)\b/g;
@@ -277,14 +313,18 @@ export async function fetchPublicText(
     current = next;
   }
   if (!response?.ok) throw new Error(`page returned HTTP ${response?.status ?? 'unknown'}`);
-  const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  const contentTypeHeader = response.headers.get('content-type') ?? '';
+  const contentType = contentTypeHeader.split(';', 1)[0]?.trim().toLowerCase();
   if (!contentType || !ACCEPTED_CONTENT_TYPES.has(contentType)) {
     throw new Error(`unsupported content type: ${contentType ?? 'missing'}`);
   }
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length > MAX_BODY_BYTES) throw new Error('response body exceeds 2 MB');
-  const body = new TextDecoder().decode(bytes);
-  if (contentType === 'text/html' || contentType === 'application/xhtml+xml') {
+  const isHtml = contentType === 'text/html' || contentType === 'application/xhtml+xml';
+  const charset = charsetFromContentType(contentTypeHeader) ??
+    (isHtml ? charsetFromHtmlMeta(bytes) : undefined);
+  const body = decodeText(bytes, charset);
+  if (isHtml) {
     return htmlText(body, current.hostname);
   }
   return { label: current.hostname, text: body };
