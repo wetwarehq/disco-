@@ -86,6 +86,25 @@ describe('route', () => {
     );
   });
 
+  it('parses GitHub event and repository integration settings', () => {
+    const base = {
+      bots: [{ name: 'a', tokenEnv: 'T', role: '', channels: [] }],
+      defaults: { specbases: [] },
+    };
+    expect(
+      parseFleet({
+        ...base,
+        integrations: { github: { eventsChannelId: '1234567890', repos: ['wetwareorg/disco-'] } },
+      }).integrations,
+    ).toEqual({ github: { eventsChannelId: '1234567890', repos: ['wetwareorg/disco-'] } });
+    expect(() => parseFleet({ ...base, integrations: { github: { eventsChannelId: 'abc' } } })).toThrow(
+      'integrations.github.eventsChannelId',
+    );
+    expect(() => parseFleet({ ...base, integrations: { github: { repos: ['../../bad'] } } })).toThrow(
+      'integrations.github.repos',
+    );
+  });
+
   it('selects models from task defaults and records the task and planning fallback', () => {
     const conversation = route(env({ text: 'what is WET-198?' }), fleet, true)!;
     expect(conversation.task).toBe('conversation');

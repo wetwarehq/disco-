@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
 import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
+import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { VideoResult } from '../src/tools/video.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
@@ -254,6 +255,109 @@ describe('/issue and /comment', () => {
       allowedMentions: { parse: [] },
     });
     expect(log).toHaveBeenCalledWith(expect.stringContaining('Linear unavailable'));
+  });
+});
+
+describe('/build', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const buildInteraction = (values: Record<string, string>) =>
+    ({
+      id: 'interaction-1',
+      commandName: 'build',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      channel: { isThread: () => false },
+      user: { id: 'user-1', username: 'alice' },
+      options: { getString: (name: string) => values[name] ?? null },
+      reply: vi.fn(async (_options: unknown) => {}),
+    }) as unknown as ChatInputCommandInteraction;
+
+  const handle = (target: BotClient, interaction: ChatInputCommandInteraction) =>
+    (
+      target as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput(interaction);
+
+  const makeClient = (start: (request: BuildRequest, acknowledge: () => Promise<unknown>) => Promise<BuildStartResult>) =>
+    new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      null,
+      { start },
+    );
+
+  it('acknowledges a running build publicly and passes the Discord task context', async () => {
+    const start = vi.fn(async (_request: BuildRequest, acknowledge: () => Promise<unknown>) => {
+      await acknowledge();
+      return { status: 'started' } as const;
+    });
+    client = makeClient(start);
+    const interaction = buildInteraction({ repo: 'wetwareorg/helix', task: 'Add health checks' });
+
+    await handle(client, interaction);
+
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repo: 'wetwareorg/helix',
+        task: 'Add health checks',
+        username: 'alice',
+        channelId: 'channel-1',
+        envelope: expect.objectContaining({ bot: 'disco', text: 'Add health checks', userId: 'user-1' }),
+      }),
+      expect.any(Function),
+    );
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content: 'Building on wetwareorg/helix…',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('returns ephemeral responses for disallowed, unconfigured and concurrent builds', async () => {
+    const statuses: BuildStartResult[] = [
+      { status: 'disallowed', allowed: ['wetwareorg/helix', 'wetwareorg/web'] },
+      { status: 'unconfigured' },
+      { status: 'busy' },
+    ];
+    const start = vi.fn(async () => statuses.shift()!);
+    client = makeClient(start);
+    const interaction = buildInteraction({ repo: 'wetwareorg/other', task: 'Make a change' });
+
+    await handle(client, interaction);
+    expect(interaction.reply).toHaveBeenLastCalledWith({
+      content: 'Allowed repos: wetwareorg/helix, wetwareorg/web',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    const unconfigured = buildInteraction({ repo: 'wetwareorg/helix', task: 'Make a change' });
+    await handle(client, unconfigured);
+    expect(unconfigured.reply).toHaveBeenCalledWith({
+      content: "GitHub builds aren't configured.",
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    const busy = buildInteraction({ repo: 'wetwareorg/helix', task: 'Make a change' });
+    await handle(client, busy);
+    expect(busy.reply).toHaveBeenCalledWith({
+      content: 'A build is already running.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
   });
 });
 
