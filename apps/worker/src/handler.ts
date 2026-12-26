@@ -35,6 +35,7 @@ const MAX_APP_BYTES = 25 * 1024 * 1024;
 const MAX_CHANNEL_BODY_BYTES = 16 * 1024;
 const APP_ID = /^[a-z0-9-]{1,80}$/;
 const CHANNEL_ID = /^\d{1,25}$/;
+const BYTE_RANGE = /^bytes=(\d*)-(\d*)$/;
 const JSON_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
   'x-content-type-options': 'nosniff',
@@ -88,7 +89,7 @@ function validId(value: string): boolean {
 }
 
 function parseRange(value: string, size: number): { range: R2Range; start: number; end: number } | null {
-  const match = /^bytes=(\d*)-(\d*)$/i.exec(value.trim());
+  const match = BYTE_RANGE.exec(value.trim());
   if (!match) return null;
   const [, startText, endText] = match;
   if (!startText) {
@@ -284,10 +285,12 @@ async function serveApp(request: Request, env: Env, pathname: string): Promise<R
   const isDirectory = raw.length === 1 || raw.at(-1) === '';
   const filePath = segments.length === 0 ? 'index.html' : `${segments.join('/')}${isDirectory ? '/index.html' : ''}`;
   const key = `apps/${id}/${filePath}`;
-  const rangeHeader = request.headers.get('range');
+  const rangeHeader = request.method === 'GET' ? request.headers.get('range') : null;
+  const rangeMatch = rangeHeader === null ? null : BYTE_RANGE.exec(rangeHeader.trim());
+  const hasRange = rangeMatch !== null && Boolean(rangeMatch[1] || rangeMatch[2]);
   let rangeResult: ReturnType<typeof parseRange> = null;
   let object: R2ObjectLike | null;
-  if (rangeHeader !== null) {
+  if (hasRange && rangeHeader !== null) {
     const metadata = await env.BUCKET.head(key);
     if (!metadata) return json({ error: 'not found' }, 404);
     rangeResult = parseRange(rangeHeader, metadata.size);

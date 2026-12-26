@@ -169,7 +169,7 @@ describe('disco-apps worker', () => {
     });
   });
 
-  it.each(['bytes=10-', 'bytes=5-2', 'bytes=-0', 'bytes=0-1,4-5'])(
+  it.each(['bytes=10-', 'bytes=5-2', 'bytes=-0'])(
     'returns 416 for an unsatisfiable range %s',
     async (range) => {
       const env = makeEnv();
@@ -183,6 +183,41 @@ describe('disco-apps worker', () => {
       expect(response.headers.get('content-length')).toBe('0');
     },
   );
+
+  it.each(['items=2-5', 'bytes=0-1,4-5', 'bytes=-'])(
+    'ignores unsupported Range header %s',
+    async (range) => {
+      const env = makeEnv();
+      await env.BUCKET.put('apps/demo/video.mp4', '0123456789');
+      const bucket = env.BUCKET as MemoryBucket;
+
+      const response = await handle(req('/a/demo/video.mp4', { headers: { range } }), env);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-length')).toBe('10');
+      expect(response.headers.get('content-range')).toBeNull();
+      expect(await response.text()).toBe('0123456789');
+      expect(bucket.gets.at(-1)).toEqual({ key: 'apps/demo/video.mp4', options: undefined });
+    },
+  );
+
+  it('ignores Range on HEAD and returns the full representation metadata', async () => {
+    const env = makeEnv();
+    const content = '<main>home</main>';
+    await env.BUCKET.put('apps/demo/index.html', content);
+    const bucket = env.BUCKET as MemoryBucket;
+
+    const response = await handle(
+      req('/a/demo/', { method: 'HEAD', headers: { range: 'bytes=1-2' } }),
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBe(String(Buffer.byteLength(content)));
+    expect(response.headers.get('content-range')).toBeNull();
+    expect(await response.text()).toBe('');
+    expect(bucket.gets.at(-1)).toEqual({ key: 'apps/demo/index.html', options: undefined });
+  });
 
   it('serves HEAD for an app file with GET headers and no body', async () => {
     const env = makeEnv();
