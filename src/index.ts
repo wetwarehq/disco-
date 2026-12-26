@@ -19,6 +19,7 @@ import { makeImage, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { rollImages, type RollInput } from './tools/roll.js';
+import { research } from './tools/research.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 
 applyKeystore(process.env);
@@ -28,6 +29,13 @@ mkdirSync(rt.dataDir, { recursive: true });
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
+const researchRunner = rt.openrouterApiKey
+  ? (subject: string) =>
+      research(subject, {
+        apiKey: rt.openrouterApiKey!,
+        model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+      })
+  : null;
 const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
@@ -151,6 +159,7 @@ const bots = new Map(
       (channelId, appId) => setChannelApp(rt, channelId, appId),
       linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
       githubBuilds,
+      researchRunner,
     );
     return [b.name, bot] as const;
   }),
