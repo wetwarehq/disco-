@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import {
+  chownSync,
   chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -18,6 +20,11 @@ export interface KeystoreStore {
   v: 1;
   publicKey: PublicKeyJson;
   secrets: Record<string, SealedRecord>;
+}
+
+export interface StoreWriteOptions {
+  getuid?: () => number | undefined;
+  chown?: typeof chownSync;
 }
 
 function validPublicKey(value: unknown): value is PublicKeyJson {
@@ -49,12 +56,17 @@ function requireName(name: string): void {
   if (!SECRET_NAME.test(name)) throw new Error(`invalid secret name "${name}"`);
 }
 
-function writeStore(path: string, store: KeystoreStore): void {
+function writeStore(path: string, store: KeystoreStore, options: StoreWriteOptions = {}): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const existing = existsSync(path) ? statSync(path) : undefined;
   const temporary = join(dirname(path), `.${randomBytes(12).toString('hex')}.keystore.tmp`);
   try {
     writeFileSync(temporary, JSON.stringify(store), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     chmodSync(temporary, 0o600);
+    if (existing && (options.getuid ?? (() => process.getuid?.()))() === 0) {
+      (options.chown ?? chownSync)(temporary, existing.uid, existing.gid);
+      chmodSync(temporary, 0o600);
+    }
     renameSync(temporary, path);
   } catch (error) {
     try {
@@ -107,7 +119,7 @@ export function readStore(path: string): KeystoreStore {
   return { v: 1, publicKey: candidate.publicKey, secrets };
 }
 
-export function sealInto(storePath: string, entries: Record<string, string>): void {
+export function sealInto(storePath: string, entries: Record<string, string>, options?: StoreWriteOptions): void {
   const store = readStore(storePath);
   const secrets = { ...store.secrets };
   for (const [name, value] of Object.entries(entries)) {
@@ -115,7 +127,7 @@ export function sealInto(storePath: string, entries: Record<string, string>): vo
     if (typeof value !== 'string') throw new Error(`invalid value for ${name}`);
     secrets[name] = seal(store.publicKey, name, value);
   }
-  if (Object.keys(entries).length > 0) writeStore(storePath, { ...store, secrets });
+  if (Object.keys(entries).length > 0) writeStore(storePath, { ...store, secrets }, options);
 }
 
 export function openStore(storePath: string, privateKey: string): Record<string, string> {

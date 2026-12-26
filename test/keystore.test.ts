@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli, parseEnvFiles } from '../src/keystore/cli.js';
 import { generateKeys, open, publicFromPrivate, seal } from '../src/keystore/seal.js';
 import {
@@ -73,6 +73,21 @@ describe('keystore store and CLI', () => {
       SECOND_TOKEN: 'second-secret',
     });
     expect(Object.keys(readStore(storePath).secrets).sort()).toEqual(['FIRST_TOKEN', 'SECOND_TOKEN']);
+    expect(statSync(storePath).mode & 0o777).toBe(0o600);
+  });
+
+  it('preserves the existing owner when root replaces a store', () => {
+    const directory = tempDir();
+    const storePath = join(directory, 'keystore.sealed');
+    const keys = generateKeys();
+    createEmptyStore(storePath, keys.publicKey);
+    const existing = statSync(storePath);
+    const chown = vi.fn();
+
+    sealInto(storePath, { API_TOKEN: 'test-secret-value' }, { getuid: () => 0, chown });
+
+    expect(chown).toHaveBeenCalledOnce();
+    expect(chown).toHaveBeenCalledWith(expect.stringContaining('.keystore.tmp'), existing.uid, existing.gid);
     expect(statSync(storePath).mode & 0o777).toBe(0o600);
   });
 
