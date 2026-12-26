@@ -183,6 +183,102 @@ describe('roll guard', () => {
   });
 });
 
+describe('video guard', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('blocks a second video during generation and during cooldown', async () => {
+    let finishVideo!: () => void;
+    const pendingVideo = new Promise<void>((resolve) => {
+      finishVideo = resolve;
+    });
+    const generateVideo = vi.fn(() => pendingVideo);
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      null,
+      vi.fn(),
+    );
+    const internals = client as unknown as {
+      runVideoGuard: (
+        userId: string,
+        run: () => Promise<void>,
+      ) => Promise<{ kind: 'user'; retryAfter: number } | { kind: 'fleet' } | null>;
+    };
+    const runVideoGuard = internals.runVideoGuard.bind(client);
+    const first = runVideoGuard('video-user-1', () => generateVideo());
+
+    await expect(runVideoGuard('video-user-1', () => generateVideo())).resolves.toMatchObject({ kind: 'user' });
+    finishVideo();
+    await expect(first).resolves.toBeNull();
+    await expect(runVideoGuard('video-user-1', () => generateVideo())).resolves.toMatchObject({ kind: 'user' });
+    expect(generateVideo).toHaveBeenCalledTimes(1);
+  });
+
+  it('limits concurrent generations across the fleet to two', async () => {
+    const finishes: (() => void)[] = [];
+    const run = () =>
+      new Promise<void>((resolve) => {
+        finishes.push(resolve);
+      });
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const internals = client as unknown as {
+      runVideoGuard: (
+        userId: string,
+        operation: () => Promise<void>,
+      ) => Promise<{ kind: 'user'; retryAfter: number } | { kind: 'fleet' } | null>;
+    };
+    const runVideoGuard = internals.runVideoGuard.bind(client);
+    const first = runVideoGuard('video-user-2', run);
+    const second = runVideoGuard('video-user-3', run);
+    await expect(runVideoGuard('video-user-4', run)).resolves.toEqual({ kind: 'fleet' });
+    expect(finishes).toHaveLength(2);
+    finishes.forEach((finish) => finish());
+    await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+  });
+});
+
+describe('image guard', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('blocks a second image during generation and during its separate cooldown', async () => {
+    let finishImage!: () => void;
+    const pendingImage = new Promise<void>((resolve) => {
+      finishImage = resolve;
+    });
+    const generateImage = vi.fn(() => pendingImage);
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const internals = client as unknown as {
+      runImageGuard: (
+        userId: string,
+        run: () => Promise<void>,
+      ) => Promise<{ retryAfter: number } | null>;
+    };
+    const runImageGuard = internals.runImageGuard.bind(client);
+    const first = runImageGuard('image-user-1', () => generateImage());
+
+    await expect(runImageGuard('image-user-1', () => generateImage())).resolves.toMatchObject({ retryAfter: 30 });
+    finishImage();
+    await expect(first).resolves.toBeNull();
+    await expect(runImageGuard('image-user-1', () => generateImage())).resolves.toMatchObject({ retryAfter: 30 });
+    expect(generateImage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('deliverAs', () => {
   let client: BotClient | undefined;
 

@@ -6,9 +6,26 @@ import type { Task } from '../router/task.js';
 
 export type TaskModels = Partial<Record<Task, string>>;
 type LegacyTaskModels = TaskModels & { research?: string };
+export type VideoModel = string | string[];
+export type ImageModel = string | string[];
+export interface VideoModels {
+  producer: string;
+  photoreal: VideoModel;
+  pseudoreal: VideoModel;
+  anime: VideoModel;
+}
+export interface ImageModels {
+  photoreal: ImageModel;
+  pseudoreal: ImageModel;
+  anime: ImageModel;
+}
 type FleetInput = Omit<Partial<FleetConfig>, 'bots' | 'defaults'> & {
   bots?: (Omit<BotConfig, 'models'> & { models?: LegacyTaskModels })[];
-  defaults?: Omit<Partial<FleetConfig['defaults']>, 'models'> & { models?: LegacyTaskModels };
+  defaults?: Omit<Partial<FleetConfig['defaults']>, 'models' | 'video' | 'image'> & {
+    models?: LegacyTaskModels;
+    video?: Partial<VideoModels>;
+    image?: Partial<ImageModels>;
+  };
 };
 
 function normalizeModels(models: LegacyTaskModels | undefined): TaskModels | undefined {
@@ -66,6 +83,8 @@ export interface FleetConfig {
     maxEffort?: Effort;
     models?: TaskModels;
     fallbacks?: TaskModels;
+    video: VideoModels;
+    image: ImageModels;
     specbases: string[];
     linearTeam: string | null;
     harness?: HarnessName;
@@ -79,6 +98,9 @@ export interface Runtime {
   githubToken?: string;
   linearApiKey?: string;
   openrouterApiKey?: string;
+  klingApiKey?: string;
+  openartToken?: string;
+  openartBin?: string;
   httpToken?: string;
   httpPort: number;
   httpHost: string;
@@ -118,6 +140,13 @@ export function parseFleet(raw: unknown): FleetConfig {
   validateHarness(r.defaults?.harness);
   validateEffort(r.defaults?.effort);
   validateEffort(r.defaults?.maxEffort, false);
+  validateProviderModels(r.defaults?.video?.producer, /^openrouter\//, 'video', false);
+  for (const [provider, model] of Object.entries(r.defaults?.video ?? {})) {
+    if (provider !== 'producer') validateProviderModels(model, /^(?:openrouter|kling|openart)\//, 'video');
+  }
+  for (const model of Object.values(r.defaults?.image ?? {})) {
+    validateProviderModels(model, /^openart\//, 'image');
+  }
   const bots: BotConfig[] = inputBots.map((bot) => ({
     ...bot,
     role: bot.role ?? '',
@@ -167,11 +196,22 @@ export function parseFleet(raw: unknown): FleetConfig {
         planning: configuredModels?.planning ?? 'openrouter/~google/gemini-neon-latest',
         engineering: configuredModels?.engineering ?? 'openrouter/~x-ai/grok-latest',
         simulation: configuredModels?.simulation ?? 'openrouter/~openai/gpt-astra-latest',
-        representation: configuredModels?.representation ?? 'openrouter/~anthropic/claude-sonnet-latest',
+        representation: configuredModels?.representation ?? 'openrouter/~anthropic/claude-opus-latest',
       },
       fallbacks: {
         planning: 'openrouter/~x-ai/grok-latest',
         ...r.defaults?.fallbacks,
+      },
+      video: {
+        producer: r.defaults?.video?.producer ?? 'openrouter/~anthropic/claude-opus-latest',
+        photoreal: r.defaults?.video?.photoreal ?? ['openart/muse-video-2', 'openrouter/meta/muse-video-2'],
+        pseudoreal: r.defaults?.video?.pseudoreal ?? ['openart/happywan', 'openrouter/alibaba/happywan'],
+        anime: r.defaults?.video?.anime ?? ['openart/kling-4-5-preview', 'kling/kling-4.5-preview'],
+      },
+      image: {
+        photoreal: r.defaults?.image?.photoreal ?? 'openart/muse-image-2',
+        pseudoreal: r.defaults?.image?.pseudoreal ?? 'openart/wan2-7-image',
+        anime: r.defaults?.image?.anime ?? 'openart/kling-image-4',
       },
       specbases: r.defaults?.specbases ?? [],
       linearTeam: r.defaults?.linearTeam ?? null,
@@ -185,6 +225,15 @@ export function loadFleet(path: string): FleetConfig {
   return parseFleet(JSON.parse(readFileSync(path, 'utf8')));
 }
 
+function validateProviderModels(value: unknown, prefix: RegExp, kind: string, allowArray = true): void {
+  if (value === undefined) return;
+  if (!allowArray && Array.isArray(value)) throw new Error(`fleet: invalid ${kind} model "${String(value)}"`);
+  const models = Array.isArray(value) ? value : [value];
+  if (models.length === 0 || models.some((model) => typeof model !== 'string' || !prefix.test(model))) {
+    throw new Error(`fleet: invalid ${kind} model "${String(value)}"`);
+  }
+}
+
 export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
   const dataDir = env.DATA_DIR ?? './data';
   return {
@@ -192,6 +241,9 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     githubToken: env.GITHUB_TOKEN,
     linearApiKey: env.LINEAR_API_KEY,
     openrouterApiKey: env.OPENROUTER_API_KEY,
+    klingApiKey: env.KLING_API_KEY,
+    openartToken: env.OPENART_TOKEN,
+    openartBin: env.OPENART_BIN || 'openart',
     httpToken: env.HTTP_TOKEN,
     httpPort: env.HTTP_PORT ? Number(env.HTTP_PORT) : 8787,
     httpHost: env.HTTP_HOST || '127.0.0.1',

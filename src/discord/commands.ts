@@ -1,5 +1,6 @@
 import { SlashCommandBuilder, type ApplicationCommandDataResolvable } from 'discord.js';
 import type { Envelope } from '../envelope.js';
+import type { VideoStyle } from '../tools/video.js';
 
 export const COMMANDS = [
   new SlashCommandBuilder()
@@ -15,6 +16,34 @@ export const COMMANDS = [
     .addStringOption((option) => option.setName('text').setDescription('Visual subject or prompt'))
     .addAttachmentOption((option) => option.setName('image').setDescription('An optional image to describe'))
     .addIntegerOption((option) => option.setName('count').setDescription('Number of prompts').setMinValue(1).setMaxValue(8)),
+  new SlashCommandBuilder()
+    .setName('video')
+    .setDescription('Generate a short video from a prompt')
+    .addStringOption((option) => option.setName('prompt').setDescription('What should happen in the video?').setRequired(true))
+    .addStringOption((option) =>
+      option
+        .setName('style')
+        .setDescription('Video style')
+        .addChoices(
+          { name: 'Photoreal', value: 'photoreal' },
+          { name: 'Pseudoreal', value: 'pseudoreal' },
+          { name: 'Anime', value: 'anime' },
+        ),
+    ),
+  new SlashCommandBuilder()
+    .setName('image')
+    .setDescription('Generate an image from a prompt')
+    .addStringOption((option) => option.setName('prompt').setDescription('What should the image show?').setRequired(true))
+    .addStringOption((option) =>
+      option
+        .setName('style')
+        .setDescription('Image style')
+        .addChoices(
+          { name: 'Photoreal', value: 'photoreal' },
+          { name: 'Pseudoreal', value: 'pseudoreal' },
+          { name: 'Anime', value: 'anime' },
+        ),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
@@ -45,6 +74,26 @@ export function rollCommand(rawContent: string): string | null {
   const content = stripMentions(rawContent);
   const match = /^roll-images\b\s*([\s\S]*)$/i.exec(content);
   return match?.[1] ?? null;
+}
+
+export function videoCommand(rawContent: string): { text: string; style?: VideoStyle } | null {
+  const content = stripMentions(rawContent);
+  const match = /^video\b\s*([\s\S]*)$/i.exec(content);
+  if (!match) return null;
+  const remainder = match[1] ?? '';
+  const prefixed = /^(photoreal|pseudoreal|anime)\s*:\s*([\s\S]*)$/i.exec(remainder);
+  if (!prefixed) return { text: remainder };
+  return { text: prefixed[2] ?? '', style: prefixed[1]!.toLowerCase() as VideoStyle };
+}
+
+export function imageCommand(rawContent: string): { text: string; style?: VideoStyle } | null {
+  const content = stripMentions(rawContent);
+  const match = /^image\b\s*([\s\S]*)$/i.exec(content);
+  if (!match) return null;
+  const remainder = match[1] ?? '';
+  const prefixed = /^(photoreal|pseudoreal|anime)\s*:\s*([\s\S]*)$/i.exec(remainder);
+  if (!prefixed) return { text: remainder };
+  return { text: prefixed[2] ?? '', style: prefixed[1]!.toLowerCase() as VideoStyle };
 }
 
 export function slashEnvelope(

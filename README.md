@@ -14,10 +14,10 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
 
   | Task | Default model | Deterministic gate |
   | --- | --- | --- |
-  | Simulation | `openrouter/~openai/gpt-astra-latest` | Whole words `world(s)`, `3d`, `three.js`, `threejs`, `webgl`, `webgpu`, `game(s)`, `simulation`, `simulate`, `physics`, `shader(s)`, `canvas`, `interactive`, `multiplayer` |
-  | Representation | `openrouter/~anthropic/claude-sonnet-latest` | Whole words `page(s)`, `html`, `css`, `landing`, `website`, `site`, `poster`, `slides`, `diagram`, `illustration`, `video(s)`, `animation`, `anime`, `photoreal`, `frontend`, `static` |
+  | Simulation | `openrouter/~openai/gpt-astra-latest` | Whole words `world(s)`, `3d`, `three.js`, `threejs`, `webgl`, `webgpu`, `game(s)`, `simulation`, `simulate`, `physics`, `shader(s)`, `canvas`, `interactive`, `multiplayer`, `app(s)`, `webapp(s)`, `page(s)`, `html`, `css`, `landing`, `website(s)`, `site(s)`, `frontend`, `static` |
+  | Representation | `openrouter/~anthropic/claude-opus-latest` | Whole words `poster`, `slides`, `diagram`, `illustration`, `video(s)`, `animation`, `anime`, `photoreal`, `pseudoreal`, `film(s)`, `clip(s)` |
   | Planning | `openrouter/~google/gemini-neon-latest` (fallback: `openrouter/~x-ai/grok-latest`) | Whole words `plan(s)`, `planning`, `roadmap(s)`, `strategy`, `strategize`, `strategise`, `architecture`, `architect`, `spec(s)`, `specification`, `proposal(s)`, `propose`, `trade-offs`/`tradeoffs`, `prioritize`, `prioritise`, `priorities`, `milestone(s)`, `RFC`, `decide`, `decision` |
-  | Engineering | `openrouter/~x-ai/grok-latest` | Fenced or inline code, code filenames (`ts`, `tsx`, `js`, `mjs`, `py`, `rs`, `go`, `sh`, `html`, `css`, `json`, `toml`, `yaml`, `yml`, `sql`), `public-app`, or whole words `code`, `coding`, `build`, `implement`, `refactor`, `debug`, `bug`, `fix`, `function`, `class`, `script`, `compile`, `test(s)`, `deploy`, `typescript`, `javascript`, `python`, `rust`, `api`, `endpoint`, `repo`, `commit`, `PR`, `stack trace`, `error`, `regex`, `app` |
+  | Engineering | `openrouter/~x-ai/grok-latest` | Fenced or inline code, code filenames (`ts`, `tsx`, `js`, `mjs`, `py`, `rs`, `go`, `sh`, `html`, `css`, `json`, `toml`, `yaml`, `yml`, `sql`), or whole words `code`, `coding`, `build`, `implement`, `refactor`, `debug`, `bug`, `fix`, `function`, `class`, `script`, `compile`, `test(s)`, `deploy`, `typescript`, `javascript`, `python`, `rust`, `api`, `endpoint`, `repo`, `commit`, `PR`, `stack trace`, `error`, `regex` |
   | Conversation | `openrouter/~google/gemini-helium-latest` | Default when no higher-priority gate matches |
 
   The case-insensitive task-gate precedence is simulation, representation, planning, engineering, then conversation. Engineering filename detection includes `.html` and `.css`, but matching higher-priority terms takes precedence. Planning uses Gemini Neon first and retries with Grok on failure; this fallback is not applied when a channel or bot model is pinned. `models.research` remains accepted as a legacy key and is loaded as `models.conversation` when `conversation` is not set.
@@ -114,8 +114,12 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/join` | Join your current voice channel. |
 | `/leave` | Leave the voice channel. |
 | `/roll-images text? image? count?` | Create 1–8 ordered Midjourney prompts from text, an image, or both. |
+| `/video prompt style?` | Produce a short photoreal, pseudoreal, or anime video. |
+| `/image prompt style?` | Generate a photoreal, pseudoreal, or anime image. |
 
-You can also mention `@disco join` or `@disco leave` for voice, and `@disco roll-images <text>` to roll prompts from a message; attach an image to use it as visual input. Roll results are posted one prompt per Discord message.
+You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
+
+Video generation uses `defaults.video` when configured; its defaults are Claude Opus for the producer, `["openart/muse-video-2", "openrouter/meta/muse-video-2"]` for photoreal, `["openart/happywan", "openrouter/alibaba/happywan"]` for pseudoreal, and `["openart/kling-4-5-preview", "kling/kling-4.5-preview"]` for anime. Providers are tried in array order, so direct providers are fallbacks. Image generation uses `defaults.image` and OpenArt models only: Muse Image 2, Wan 2.7 Image and Kling Image 4 are the photoreal, pseudoreal and anime defaults. The producer needs `OPENROUTER_API_KEY`; image generation also requires OpenArt CLI credentials, while video can use its configured direct-provider fallback. Set `OPENART_TOKEN` and optionally `OPENART_BIN` (default `openart`) to use OpenArt; otherwise the CLI may use OAuth credentials at `$HOME/.openart/cli-credentials.json`. The server needs the OpenArt CLI installed: `curl -fsSL https://raw.githubusercontent.com/OpenArt-AI/cli/main/install.sh | sh`. Video allows two fleet-wide generations, one in flight per user and a 60-second cooldown after completion. Image generation has a separate per-user guard and 30-second cooldown. Videos up to 10 MiB are attached directly; larger results are published as a mobile-friendly app when app publishing is enabled.
 
 Slash commands are registered one at a time with `commands.create`, never with a bulk `commands.set`, so Discord's Activities Entry Point `launch` command survives. Published apps retain their Launch in Discord and Open in browser buttons. Reply to a persona webhook message to send your next request directly to that persona.
 
@@ -146,4 +150,4 @@ Logs: `journalctl -u disco -f`. State (queue, sessions, working folders) lives i
 
 ## Not built yet
 
-Slash commands over an HTTP Interactions Worker, Discord Worlds or Videos, WebRTC, and Composio tools.
+Slash commands over an HTTP Interactions Worker, Discord-native Worlds and Video Activities, WebRTC, and Composio tools.

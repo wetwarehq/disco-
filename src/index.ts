@@ -1,4 +1,5 @@
-import { mkdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { runHarness, withFallback } from './agent/harness.js';
@@ -13,7 +14,9 @@ import { SETUP_KEYS } from './http/setup.js';
 import { Queue, type Job } from './queue/queue.js';
 import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
+import { makeImage, type ImageInput } from './tools/image.js';
 import { rollImages, type RollInput } from './tools/roll.js';
+import { makeVideo, type VideoInput } from './tools/video.js';
 
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
@@ -33,6 +36,24 @@ const speech = rt.openrouterApiKey
       ttsUrl: rt.ttsUrl,
       ttsKey: rt.ttsKey,
       ttsUrlVoice: rt.ttsUrlVoice,
+  }
+  : null;
+const publishVideo = rt.appsToken
+  ? async (bytes: Buffer) => {
+      const appDir = join(rt.dataDir, 'tmp', `video-${randomUUID()}`);
+      mkdirSync(appDir, { recursive: true });
+      try {
+        writeFileSync(
+          join(appDir, 'index.html'),
+          '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Disco video</title><style>body{margin:0;background:#111;color:#fff;min-height:100dvh;display:grid;place-items:center}video{width:100%;max-height:100dvh}</style></head><body><video controls playsinline src="./video.mp4"></video></body></html>',
+        );
+        writeFileSync(join(appDir, 'video.mp4'), bytes);
+        const hash = appHash(appDir);
+        if (!hash) throw new Error('video app is missing index.html');
+        return await publishApp(rt, 'disco-video', appDir, hash);
+      } finally {
+        rmSync(appDir, { recursive: true, force: true });
+      }
     }
   : null;
 const bots = new Map(
@@ -50,6 +71,26 @@ const bots = new Map(
           return prompts;
         }
       : null;
+    const video = rt.openrouterApiKey
+      ? (input: VideoInput) =>
+          makeVideo(input, {
+            apiKey: rt.openrouterApiKey!,
+            klingApiKey: rt.klingApiKey,
+            models: fleet.defaults.video,
+            openartBin: rt.openartBin,
+            openartToken: rt.openartToken,
+          })
+      : null;
+    const image = rt.openrouterApiKey
+      ? (input: ImageInput) =>
+          makeImage(input, {
+            apiKey: rt.openrouterApiKey!,
+            producerModel: fleet.defaults.video.producer,
+            models: fleet.defaults.image,
+            openartBin: rt.openartBin,
+            openartToken: rt.openartToken,
+          })
+      : null;
     const bot = new BotClient(
       b,
       (e, mentioned) => {
@@ -60,6 +101,9 @@ const bots = new Map(
       (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) }),
       rt.appsUrl,
       roll,
+      video,
+      image,
+      publishVideo,
     );
     return [b.name, bot] as const;
   }),

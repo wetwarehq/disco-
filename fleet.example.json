@@ -4,7 +4,18 @@
     "model": "openrouter/prime-intellect/intellect-4",
     "harness": "pi",
     "specbases": ["wetwareorg/helix"],
-    "linearTeam": "WET"
+    "linearTeam": "WET",
+    "video": {
+      "producer": "openrouter/~anthropic/claude-opus-latest",
+      "photoreal": ["openart/muse-video-2", "openrouter/meta/muse-video-2"],
+      "pseudoreal": ["openart/happywan", "openrouter/alibaba/happywan"],
+      "anime": ["openart/kling-4-5-preview", "kling/kling-4.5-preview"]
+    },
+    "image": {
+      "photoreal": "openart/muse-image-2",
+      "pseudoreal": "openart/wan2-7-image",
+      "anime": "openart/kling-image-4"
+    }
   },
   "bots": [
     {

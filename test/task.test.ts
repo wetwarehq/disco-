@@ -13,10 +13,12 @@ describe('taskOf', () => {
     expect(taskOf('plan a 3d world')).toBe('simulation');
   });
 
-  it('routes visual and frontend requests to representation', () => {
-    expect(taskOf('build a page with a spinning disco ball')).toBe('representation');
+  it('routes apps and pages to simulation and video styles to representation', () => {
+    expect(taskOf('build a page with a spinning disco ball')).toBe('simulation');
+    expect(taskOf('build an app')).toBe('simulation');
     expect(taskOf('make a short anime video intro')).toBe('representation');
-    expect(taskOf('landing page roadmap')).toBe('representation');
+    expect(taskOf('make an anime clip')).toBe('representation');
+    expect(taskOf('landing page roadmap')).toBe('simulation');
   });
 
   it('routes planning requests before engineering cues', () => {
@@ -33,11 +35,12 @@ describe('taskOf', () => {
   });
 
   it('routes engineering requests based on code context or task language', () => {
+    expect(taskOf('fix the bug')).toBe('engineering');
     expect(taskOf('```ts\nconst value = 1;\n```')).toBe('engineering');
     expect(taskOf('Say `hello` exactly.')).toBe('engineering');
     expect(taskOf('fix the bug in index.ts')).toBe('engineering');
     expect(taskOf('inspect server.py')).toBe('engineering');
-    expect(taskOf('publish to ./public-app')).toBe('engineering');
+    expect(taskOf('publish to ./public-app')).toBe('simulation');
   });
 
   it('matches engineering words on boundaries', () => {

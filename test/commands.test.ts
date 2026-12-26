@@ -1,10 +1,10 @@
 import { ApplicationCommandOptionType, type ApplicationCommandDataResolvable } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
-import { COMMANDS, registerCommands, rollCommand, slashEnvelope } from '../src/discord/commands.js';
+import { COMMANDS, imageCommand, registerCommands, rollCommand, slashEnvelope, videoCommand } from '../src/discord/commands.js';
 
 describe('COMMANDS', () => {
-  it('defines ask, join, leave, and roll-images with the expected option types', () => {
-    expect(COMMANDS.map((command) => command.name)).toEqual(['ask', 'join', 'leave', 'roll-images']);
+  it('defines the slash commands with their expected option types', () => {
+    expect(COMMANDS.map((command) => command.name)).toEqual(['ask', 'join', 'leave', 'roll-images', 'video', 'image']);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
       { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
@@ -18,6 +18,30 @@ describe('COMMANDS', () => {
       { name: 'image', type: ApplicationCommandOptionType.Attachment },
       { name: 'count', type: ApplicationCommandOptionType.Integer, min_value: 1, max_value: 8 },
     ]);
+    expect(COMMANDS[4]!.options).toMatchObject([
+      { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
+      {
+        name: 'style',
+        type: ApplicationCommandOptionType.String,
+        choices: [
+          { name: 'Photoreal', value: 'photoreal' },
+          { name: 'Pseudoreal', value: 'pseudoreal' },
+          { name: 'Anime', value: 'anime' },
+        ],
+      },
+    ]);
+    expect(COMMANDS[5]!.options).toMatchObject([
+      { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
+      {
+        name: 'style',
+        type: ApplicationCommandOptionType.String,
+        choices: [
+          { name: 'Photoreal', value: 'photoreal' },
+          { name: 'Pseudoreal', value: 'pseudoreal' },
+          { name: 'Anime', value: 'anime' },
+        ],
+      },
+    ]);
   });
 });
 
@@ -28,7 +52,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(4);
+    expect(registrar.create).toHaveBeenCalledTimes(6);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -38,7 +62,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(4);
+    expect(create).toHaveBeenCalledTimes(6);
     expect(log).toHaveBeenCalledTimes(1);
   });
 });
@@ -59,6 +83,35 @@ describe('rollCommand', () => {
   it('returns null for other commands', () => {
     expect(rollCommand('<@123> join')).toBeNull();
     expect(rollCommand('<@123>, roll-images cat')).toBe('cat');
+  });
+});
+
+describe('videoCommand', () => {
+  it('parses a Discord mention and optional style prefix', () => {
+    expect(videoCommand('<@123> video make a spaceship')).toEqual({ text: 'make a spaceship' });
+    expect(videoCommand('<@!123> VIDEO anime: a fox jumps over a moon')).toEqual({
+      text: 'a fox jumps over a moon',
+      style: 'anime',
+    });
+  });
+
+  it('returns null for commands outside the video alias', () => {
+    expect(videoCommand('<@123> join')).toBeNull();
+    expect(videoCommand('<@123> video')).toEqual({ text: '' });
+  });
+});
+
+describe('imageCommand', () => {
+  it('parses an image alias and optional style prefix', () => {
+    expect(imageCommand('<@123> image a red fox')).toEqual({ text: 'a red fox' });
+    expect(imageCommand('<@!123> IMAGE pseudoreal: a glass forest')).toEqual({
+      text: 'a glass forest',
+      style: 'pseudoreal',
+    });
+  });
+
+  it('returns null for other aliases', () => {
+    expect(imageCommand('<@123> video a fox')).toBeNull();
   });
 });
 
