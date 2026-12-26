@@ -23,6 +23,9 @@ export function armor(name: string, record: SealedRecord, pub: PublicKeyJson): s
 }
 
 export function dearmor(text: string): { name: string; fpr: string; record: SealedRecord } {
+  if ((text.match(/-----BEGIN DISCO SEALED v1-----/g) ?? []).length > 1) {
+    throw new Error('multiple armored records');
+  }
   const match =
     /-----BEGIN DISCO SEALED v1-----\r?\nname:\s*([^\r\n]+)\r?\nkem:\s*([^\r\n]+)\r?\nfpr:\s*([^\r\n]+)\r?\n\r?\n([\s\S]*?)\r?\n-----END DISCO SEALED v1-----/.exec(
       text,

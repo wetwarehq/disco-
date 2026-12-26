@@ -83,6 +83,7 @@ describe('master-key sealing and armor', () => {
     const keys = generateKeys(MASTER_KEM);
     const record = seal(keys.publicKey, 'OPENROUTER_API_KEY', 'secret-value');
     const encoded = armor('OPENROUTER_API_KEY', record, keys.publicKey);
+    expect(() => dearmor(`${encoded}\n${encoded}`)).toThrow('multiple armored records');
     const pasted = `Comment from Linear\r\n\`\`\`text\r\n${encoded.replace(/\n/g, '\r\n')}\r\n\`\`\`\r\nmore text`;
     const decoded = dearmor(pasted);
 
