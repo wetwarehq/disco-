@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agyCommand, agyModel, parseAgy } from '../src/agent/agy.js';
 import { piCommand } from '../src/agent/pi.js';
@@ -238,6 +238,27 @@ describe('agyCommand', () => {
 describe('ephemeral runHarness', () => {
   const runnerFor = (name: HarnessName, runner: (rt: Runtime, run: AgentRun) => Promise<string>) =>
     name === 'pi' ? { pi: runner } : { agy: runner };
+
+  it('uses absolute temporary paths with a relative data directory', async () => {
+    const paths: string[] = [];
+    const runner = async (_rt: Runtime, input: AgentRun) => {
+      paths.push(input.sessionPath!, input.workPath!);
+      return 'done';
+    };
+    const relativeDataDir = relative(process.cwd(), dataDir);
+
+    await expect(
+      runHarness(
+        runtime({ dataDir: relativeDataDir }),
+        'pi',
+        run({ ephemeral: true }),
+        runnerFor('pi', runner),
+      ),
+    ).resolves.toBe('done');
+
+    expect(paths).toHaveLength(2);
+    expect(paths.every(isAbsolute)).toBe(true);
+  });
 
   it('removes orphaned ephemeral directories and ignores a missing temp directory', () => {
     const cleanupRoot = mkdtempSync(join(tmpdir(), 'disco-clean-eph-'));

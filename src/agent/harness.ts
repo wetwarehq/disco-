@@ -48,7 +48,7 @@ export async function runHarness(
   const execute = runners[name] ?? (name === 'agy' ? runAgy : runPi);
   if (!run.ephemeral) return execute(rt, run);
 
-  const tempDir = join(rt.dataDir, 'tmp');
+  const tempDir = resolve(rt.dataDir, 'tmp');
   mkdirSync(tempDir, { recursive: true, mode: 0o700 });
   let workPath: string | undefined;
   let sessionPath: string | undefined;
