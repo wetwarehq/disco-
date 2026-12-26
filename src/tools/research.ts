@@ -239,10 +239,11 @@ async function getAlphaxivPaperReports(fetchFn: Fetch, apiKey: string, text: str
         callAlphaxivTool(fetchFn, apiKey, 'get_paper_content', { url }, ALPHAXIV_PAPER_TIMEOUT_MS),
         callAlphaxivTool(fetchFn, apiKey, 'get_paper_code', { url }, ALPHAXIV_PAPER_TIMEOUT_MS),
       ]);
+      const cappedCode = code?.slice(0, MAX_ALPHAXIV_CODE_LENGTH) ?? null;
       return {
         id,
         report: report?.slice(0, MAX_ALPHAXIV_REPORT_LENGTH) ?? null,
-        code: code?.slice(0, MAX_ALPHAXIV_CODE_LENGTH) ?? null,
+        code: cappedCode && /https?:\/\/(www\.)?github\.com\//i.test(cappedCode) ? cappedCode : null,
       };
     }),
   );
@@ -277,7 +278,7 @@ export async function research(subject: string, deps: ResearchDeps, options: Res
         `\n### ${paper.id}${paper.report ? `\n${paper.report}` : ''}${paper.code ? `\n#### code\n${paper.code}` : ''}`,
     )
     .join('');
-  const reportSection = depth === 'deep' ? `\n\n## alphaXiv paper reports${paperReports}` : '';
+  const reportSection = depth === 'deep' && paperReports ? `\n\n## alphaXiv paper reports${paperReports}` : '';
   const sources = alphaxiv.text
     ? `## alphaXiv discover_papers\n${alphaxiv.text}${reportSection}\n\n## arXiv\n${sourceList(papers)}`
     : sourceList(papers);
