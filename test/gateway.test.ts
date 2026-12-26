@@ -353,7 +353,7 @@ describe('/research', () => {
       ...chunks,
       'Posted to **WET-198**: <https://linear.app/comment/1>',
     ]);
-    expect(mocks.editReply.mock.invocationCallOrder[0]).toBeLessThan(comment.mock.invocationCallOrder[0]);
+    expect(mocks.editReply.mock.invocationCallOrder[0]!).toBeLessThan(comment.mock.invocationCallOrder[0]!);
     expect(discordMessages.every((message) => message.content.length <= 2000)).toBe(true);
     expect(discordMessages.every((message) => Boolean(message.allowedMentions))).toBe(true);
     expect(mocks.editReply).toHaveBeenCalledWith({ content: chunks[0], allowedMentions: { parse: [] } });
@@ -376,7 +376,7 @@ describe('/research', () => {
       content: 'Linear comment failed.',
       allowedMentions: { parse: [] },
     });
-    expect(mocks.editReply.mock.invocationCallOrder[0]).toBeLessThan(mocks.followUp.mock.invocationCallOrder[0]);
+    expect(mocks.editReply.mock.invocationCallOrder[0]!).toBeLessThan(mocks.followUp.mock.invocationCallOrder[0]!);
     expect(log.mock.calls.flat().join(' ')).toContain('Linear unavailable');
   });
 
