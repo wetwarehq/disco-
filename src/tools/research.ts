@@ -220,7 +220,7 @@ export async function research(subject: string, deps: ResearchDeps): Promise<str
       model: deps.model.replace(/^openrouter\//, ''),
       messages: [
         { role: 'system', content: RESEARCH_PROMPT },
-        { role: 'user', content: userContent },
+        { role: 'user', content: userContent.toWellFormed() },
       ],
       plugins: [{ id: 'web', max_results: 8 }],
     }),
