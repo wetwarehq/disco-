@@ -1,15 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import {
-  chownSync,
-  chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fchmodSync,
+  fchownSync,
+  fsyncSync,
   linkSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { open, publicFromPrivate, seal, type PublicKeyJson, type SealedRecord } from './seal.js';
@@ -24,7 +28,8 @@ export interface KeystoreStore {
 
 export interface StoreWriteOptions {
   getuid?: () => number | undefined;
-  chown?: typeof chownSync;
+  fchown?: typeof fchownSync;
+  tempName?: string;
 }
 
 function validPublicKey(value: unknown): value is PublicKeyJson {
@@ -56,16 +61,48 @@ function requireName(name: string): void {
   if (!SECRET_NAME.test(name)) throw new Error(`invalid secret name "${name}"`);
 }
 
+function writeAll(fd: number, content: Buffer): void {
+  let offset = 0;
+  while (offset < content.length) {
+    const written = Number(writeSync(fd, content, offset, content.length - offset));
+    if (written === 0) throw new Error('unable to write keystore temp file');
+    offset += written;
+  }
+}
+
+function lstatIfExists(path: string) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return undefined;
+  }
+}
+
 function writeStore(path: string, store: KeystoreStore, options: StoreWriteOptions = {}): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const existing = existsSync(path) ? statSync(path) : undefined;
-  const temporary = join(dirname(path), `.${randomBytes(12).toString('hex')}.keystore.tmp`);
+  const existing = lstatIfExists(path);
+  const temporary = join(dirname(path), options.tempName ?? `.${randomBytes(12).toString('hex')}.keystore.tmp`);
+  let fd: number | undefined;
   try {
-    writeFileSync(temporary, JSON.stringify(store), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    chmodSync(temporary, 0o600);
-    if (existing && (options.getuid ?? (() => process.getuid?.()))() === 0) {
-      (options.chown ?? chownSync)(temporary, existing.uid, existing.gid);
-      chmodSync(temporary, 0o600);
+    try {
+      fd = openSync(
+        temporary,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        0o600,
+      );
+      writeAll(fd, Buffer.from(JSON.stringify(store), 'utf8'));
+      fchmodSync(fd, 0o600);
+      if (existing && (options.getuid ?? (() => process.getuid?.()))() === 0) {
+        (options.fchown ?? fchownSync)(fd, existing.uid, existing.gid);
+      }
+      fsyncSync(fd);
+    } finally {
+      if (fd !== undefined) {
+        const fileDescriptor = fd;
+        fd = undefined;
+        closeSync(fileDescriptor);
+      }
     }
     renameSync(temporary, path);
   } catch (error) {
@@ -80,13 +117,24 @@ export function createEmptyStore(path: string, publicKey: PublicKeyJson): void {
   if (!validPublicKey(publicKey)) throw new Error('invalid keystore public key');
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = join(dirname(path), `.${randomBytes(12).toString('hex')}.keystore.tmp`);
+  let fd: number | undefined;
   try {
-    writeFileSync(temporary, JSON.stringify({ v: 1, publicKey, secrets: {} }), {
-      encoding: 'utf8',
-      flag: 'wx',
-      mode: 0o600,
-    });
-    chmodSync(temporary, 0o600);
+    try {
+      fd = openSync(
+        temporary,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        0o600,
+      );
+      writeAll(fd, Buffer.from(JSON.stringify({ v: 1, publicKey, secrets: {} }), 'utf8'));
+      fchmodSync(fd, 0o600);
+      fsyncSync(fd);
+    } finally {
+      if (fd !== undefined) {
+        const fileDescriptor = fd;
+        fd = undefined;
+        closeSync(fileDescriptor);
+      }
+    }
     linkSync(temporary, path);
     unlinkSync(temporary);
   } catch (error) {

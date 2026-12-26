@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -82,13 +82,39 @@ describe('keystore store and CLI', () => {
     const keys = generateKeys();
     createEmptyStore(storePath, keys.publicKey);
     const existing = statSync(storePath);
-    const chown = vi.fn();
+    const fchown = vi.fn();
 
-    sealInto(storePath, { API_TOKEN: 'test-secret-value' }, { getuid: () => 0, chown });
+    sealInto(storePath, { API_TOKEN: 'test-secret-value' }, { getuid: () => 0, fchown });
 
-    expect(chown).toHaveBeenCalledOnce();
-    expect(chown).toHaveBeenCalledWith(expect.stringContaining('.keystore.tmp'), existing.uid, existing.gid);
+    expect(fchown).toHaveBeenCalledOnce();
+    expect(fchown).toHaveBeenCalledWith(expect.any(Number), existing.uid, existing.gid);
     expect(statSync(storePath).mode & 0o777).toBe(0o600);
+  });
+
+  it('does not follow a symlink at the store temp path', () => {
+    const directory = tempDir();
+    const storePath = join(directory, 'keystore.sealed');
+    const targetPath = join(directory, 'root-only-file');
+    const temporaryName = '.known.keystore.tmp';
+    const temporaryPath = join(directory, temporaryName);
+    const keys = generateKeys();
+    createEmptyStore(storePath, keys.publicKey);
+    writeFileSync(targetPath, 'root-only-target', { mode: 0o400 });
+    symlinkSync(targetPath, temporaryPath);
+    const originalStore = readFileSync(storePath, 'utf8');
+    const fchown = vi.fn();
+
+    expect(() =>
+      sealInto(
+        storePath,
+        { API_TOKEN: 'test-secret-value' },
+        { getuid: () => 0, fchown, tempName: temporaryName },
+      ),
+    ).toThrow();
+
+    expect(readFileSync(targetPath, 'utf8')).toBe('root-only-target');
+    expect(readFileSync(storePath, 'utf8')).toBe(originalStore);
+    expect(fchown).not.toHaveBeenCalled();
   });
 
   it('rejects a private key that does not match the store public key', () => {
