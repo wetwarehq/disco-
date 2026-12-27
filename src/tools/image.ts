@@ -15,11 +15,23 @@ export interface ImageOpts extends OpenArtOpts {
   models: ImageModels;
 }
 
+export interface ImageRenderOpts extends OpenArtOpts {
+  apiKey?: string;
+  style?: ImageStyle;
+}
+
 export interface ImageResult {
   style: ImageStyle;
   prompt: string;
   model: string;
   extension: string;
+  bytes: Buffer;
+}
+
+export interface ImageRenderResult {
+  model: string;
+  extension: string;
+  mimeType: string;
   bytes: Buffer;
 }
 
@@ -64,6 +76,96 @@ function boundedPrompt(value: unknown): string {
   return (space > 0 ? bounded.slice(0, space) : bounded).trim();
 }
 
+function stripMidjourneyFlags(prompt: string): string {
+  const flag = prompt.search(/\s+--[a-z][a-z0-9-]*(?=\s|$)/i);
+  return (flag < 0 ? prompt : prompt.slice(0, flag)).trim();
+}
+
+function extensionForMimeType(mimeType: string): string {
+  const subtype = mimeType.slice('image/'.length).toLowerCase();
+  if (subtype === 'jpeg') return 'jpg';
+  if (subtype === 'svg+xml') return 'svg';
+  return subtype;
+}
+
+function mimeTypeForExtension(extension: string): string {
+  if (extension === 'jpg' || extension === 'jpeg') return 'image/jpeg';
+  if (extension === 'svg') return 'image/svg+xml';
+  return `image/${extension}`;
+}
+
+async function openRouterImage(
+  prompt: string,
+  model: string,
+  opts: ImageRenderOpts,
+): Promise<ImageRenderResult> {
+  if (!opts.apiKey) throw new Error('image needs OPENROUTER_API_KEY');
+  const response = await (opts.fetchFn ?? fetch)(OPENROUTER_CHAT_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.apiKey}` },
+    body: JSON.stringify({
+      model: model.replace(/^openrouter\//, ''),
+      messages: [{ role: 'user', content: prompt }],
+      modalities: ['image', 'text'],
+    }),
+    redirect: 'error',
+    ...(opts.signal ? { signal: opts.signal } : {}),
+  });
+  if (!response.ok) throw new Error(`OpenRouter image render HTTP ${response.status}`);
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error('OpenRouter image render returned invalid JSON');
+  }
+  const choices = record(body).choices;
+  const message = Array.isArray(choices) ? record(choices[0]).message : undefined;
+  const images = record(message).images;
+  const imageUrl = Array.isArray(images) ? record(images[0]).image_url : undefined;
+  const dataUrl = record(imageUrl).url;
+  if (typeof dataUrl !== 'string') throw new Error('OpenRouter image render returned no image data URL');
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/]+={0,2})$/i.exec(dataUrl);
+  if (!match) throw new Error('OpenRouter image render returned an invalid image data URL');
+  const mimeType = match[1]!.toLowerCase();
+  return {
+    model,
+    extension: extensionForMimeType(mimeType),
+    mimeType,
+    bytes: Buffer.from(match[2]!, 'base64'),
+  };
+}
+
+export async function renderImagePrompt(
+  prompt: string,
+  models: string | string[],
+  opts: ImageRenderOpts,
+): Promise<ImageRenderResult> {
+  if (!prompt.trim()) throw new Error('image prompt is required');
+  const cleanPrompt = stripMidjourneyFlags(prompt);
+  const preferences = Array.isArray(models) ? models : [models];
+  let lastError: unknown;
+  for (const model of preferences) {
+    if (model.startsWith('openart/') && !hasOpenArtCredentials(opts)) continue;
+    try {
+      if (model.startsWith('openrouter/')) {
+        return await openRouterImage(cleanPrompt, model, opts);
+      }
+      if (model.startsWith('openart/')) {
+        const asset = await generateOpenArtAsset({ media: 'image', model, prompt: cleanPrompt }, opts);
+        const extension = new URL(asset.url).pathname.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? 'png';
+        return { model, extension, mimeType: mimeTypeForExtension(extension), bytes: asset.bytes };
+      }
+      throw new Error(`unsupported image model: ${model}`);
+    } catch (error) {
+      lastError = error;
+      logImageProvider(opts.style ?? 'photoreal', model, error);
+      if (opts.signal?.aborted) throw error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('image has no available provider model');
+}
+
 async function produce(input: ImageInput, opts: ImageOpts): Promise<{ style: ImageStyle; prompt: string }> {
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, AbortSignal.timeout(30_000)])
@@ -105,23 +207,14 @@ async function produce(input: ImageInput, opts: ImageOpts): Promise<{ style: Ima
 export async function makeImage(input: ImageInput, opts: ImageOpts): Promise<ImageResult> {
   if (!opts.apiKey) throw new Error('image needs OPENROUTER_API_KEY');
   if (!input.text.trim()) throw new Error('image prompt is required');
-  if (!hasOpenArtCredentials(opts)) throw new Error('image needs OPENART_TOKEN or OpenArt CLI credentials');
   const job = await produce(input, opts);
   const configured = opts.models[job.style];
   const models = Array.isArray(configured) ? configured : [configured];
-  let lastError: unknown;
-  for (const model of models) {
-    try {
-      const asset = await generateOpenArtAsset({ media: 'image', model, prompt: job.prompt }, opts);
-      const extension = new URL(asset.url).pathname.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? 'png';
-      return { ...job, model, extension, bytes: asset.bytes };
-    } catch (error) {
-      lastError = error;
-      logImageProvider(job.style, model, error);
-      if (opts.signal?.aborted) throw error;
-    }
+  if (models.every((model) => model.startsWith('openart/')) && !hasOpenArtCredentials(opts)) {
+    throw new Error('image needs OPENART_TOKEN or OpenArt CLI credentials');
   }
-  throw lastError instanceof Error ? lastError : new Error('image has no available OpenArt model');
+  const result = await renderImagePrompt(job.prompt, models, { ...opts, style: job.style });
+  return { ...job, model: result.model, extension: result.extension, bytes: result.bytes };
 }
 
 function logImageProvider(style: ImageStyle, model: string, error: unknown): void {

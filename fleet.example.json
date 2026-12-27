@@ -12,9 +12,9 @@
       "anime": ["openart/kling-4-5-preview", "kling/kling-4.5-preview"]
     },
     "image": {
-      "photoreal": "openart/muse-image-2",
-      "pseudoreal": "openart/wan2-7-image",
-      "anime": "openart/kling-image-4"
+      "photoreal": ["openart/muse-image-2", "openrouter/google/gemini-3-pro-image"],
+      "pseudoreal": ["openart/wan2-7-image", "openrouter/google/gemini-3.1-flash-image"],
+      "anime": ["openart/kling-image-4", "openrouter/google/gemini-3.1-flash-image"]
     }
   },
   "integrations": {
