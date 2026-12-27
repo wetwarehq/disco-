@@ -58,9 +58,15 @@ const defaultExecFile: ExecFileFn = (file, args, options) =>
 
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{2,48}$/;
 
-function sanitizeId(raw: string): string {
-  const clean = raw.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-  return SAFE_ID.test(clean) ? clean : `vm-${randomBytes(4).toString('hex')}`;
+function buildWorkspaceId(prefix: string, roomId: string, explicitName?: string): string {
+  if (explicitName) {
+    const clean = explicitName.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    return SAFE_ID.test(clean) ? clean : `${prefix}-${randomBytes(4).toString('hex')}`;
+  }
+  const slug = roomId.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+  const suffix = randomBytes(4).toString('hex');
+  const candidate = slug ? `${prefix}-${slug}-${suffix}` : `${prefix}-${suffix}`;
+  return SAFE_ID.test(candidate) ? candidate : `${prefix}-${suffix}`;
 }
 
 function shellQuote(value: string): string {
@@ -136,12 +142,13 @@ export class FirecrackerWorkspaceProvider implements WorkspaceProvider {
     if (!this.isAvailable()) {
       throw new Error('firecracker: ssh-hypervisor host is unavailable (check SSH_HYPERVISOR_HOST and /dev/kvm)');
     }
-    const id = sanitizeId(spec.name ?? `fc-${spec.roomId}-${randomBytes(3).toString('hex')}`);
+    const id = buildWorkspaceId('fc', spec.roomId, spec.name);
+    const readyToken = `disco-ready-${randomBytes(6).toString('hex')}`;
     const probe = await this.execFile(this.sshBin, this.sshArgs(id), {
       timeout: this.timeoutMs,
-      input: 'true\nexit $?\n',
+      input: `printf '%s\\n' ${readyToken}\nexit 0\n`,
     });
-    if (probe.exitCode !== 0) {
+    if (probe.exitCode !== 0 || !probe.stdout.includes(readyToken)) {
       throw new Error(`firecracker: failed to boot microVM ${id}: ${probe.stderr.trim() || `exit ${probe.exitCode}`}`);
     }
     return {
@@ -201,7 +208,7 @@ export class DockerWorkspaceProvider implements WorkspaceProvider {
   }
 
   async provision(spec: WorkspaceSpec): Promise<WorkspaceHandle> {
-    const id = sanitizeId(spec.name ?? `dk-${spec.roomId}-${randomBytes(3).toString('hex')}`);
+    const id = buildWorkspaceId('dk', spec.roomId, spec.name);
     const res = await this.execFile(
       this.dockerBin,
       ['run', '-d', '--rm', '--name', id, '--entrypoint', 'sleep', this.options.image, '7200'],

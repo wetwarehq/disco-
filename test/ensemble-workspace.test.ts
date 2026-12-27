@@ -12,7 +12,8 @@ describe('Firecracker (ssh-hypervisor) & Docker workspace providers [/A]', () =>
     const calls: Array<{ file: string; args: readonly string[]; input?: string }> = [];
     const execFile: ExecFileFn = vi.fn(async (file, args, options) => {
       calls.push({ file, args, input: options.input });
-      return { stdout: 'ok\n', stderr: '', exitCode: 0 };
+      const tokenMatch = options.input?.match(/disco-ready-[0-9a-f]+/);
+      return { stdout: tokenMatch ? `${tokenMatch[0]}\n` : 'ok\n', stderr: '', exitCode: 0 };
     });
     const provider = new FirecrackerWorkspaceProvider({
       host: 'kvm.getwetware.xyz',
@@ -29,7 +30,7 @@ describe('Firecracker (ssh-hypervisor) & Docker workspace providers [/A]', () =>
     expect(calls[0]?.file).toBe('ssh');
     expect(calls[0]?.args).toContain('-T');
     expect(calls[0]?.args).toContain('StrictHostKeyChecking=yes');
-    expect(calls[0]?.input).toContain('true');
+    expect(calls[0]?.input).toContain('disco-ready-');
 
     const res = await provider.exec(handle, 'echo hi', { OPENROUTER_API_KEY: 'sk-test' });
     expect(res.exitCode).toBe(0);
@@ -38,6 +39,21 @@ describe('Firecracker (ssh-hypervisor) & Docker workspace providers [/A]', () =>
 
     await provider.destroy(handle);
     expect(calls[2]?.input).toContain('poweroff || true');
+  });
+
+  it('rejects boots that exit 0 without echoing the readiness token and preserves unique IDs for long room IDs', async () => {
+    const failingBoot: ExecFileFn = vi.fn(async () => ({ stdout: 'hypervisor rejected boot\n', stderr: '', exitCode: 0 }));
+    const failProvider = new FirecrackerWorkspaceProvider({ host: 'kvm.getwetware.xyz', execFile: failingBoot });
+    await expect(failProvider.provision({ roomId: 'ens-fail' })).rejects.toThrow(/failed to boot microVM/);
+
+    const okBoot: ExecFileFn = vi.fn(async (_f, _a, opts) => {
+      const m = opts.input?.match(/disco-ready-[0-9a-f]+/);
+      return { stdout: m ? `${m[0]}\n` : '', stderr: '', exitCode: 0 };
+    });
+    const okProvider = new FirecrackerWorkspaceProvider({ host: 'kvm.getwetware.xyz', execFile: okBoot });
+    const a = await okProvider.provision({ roomId: 'ens-very-long-shared-prefix-room-identifier-alpha' });
+    const b = await okProvider.provision({ roomId: 'ens-very-long-shared-prefix-room-identifier-beta' });
+    expect(a.id).not.toBe(b.id);
   });
 
   it('requires /dev/kvm for localhost Firecracker and falls back to Docker', () => {
@@ -61,7 +77,10 @@ describe('Firecracker (ssh-hypervisor) & Docker workspace providers [/A]', () =>
   });
 
   it('persists workspaceId on EnsembleManager and destroys workspace on close', async () => {
-    const execFile: ExecFileFn = vi.fn(async () => ({ stdout: 'cid\n', stderr: '', exitCode: 0 }));
+    const execFile: ExecFileFn = vi.fn(async (_f, _a, opts) => {
+      const m = opts.input?.match(/disco-ready-[0-9a-f]+/);
+      return { stdout: m ? `${m[0]}\n` : 'cid\n', stderr: '', exitCode: 0 };
+    });
     const provider = new FirecrackerWorkspaceProvider({ host: 'kvm.getwetware.xyz', execFile });
     const manager = new EnsembleManager({
       dbPath: ':memory:',
