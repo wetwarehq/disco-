@@ -318,7 +318,8 @@ export class MemoryService {
         digest: this.digest,
       });
       const byVid = new Map(views.map((v) => [v.vid, v]));
-      const hits = this.store.searchMemoriesFts(list, opts.query, limit * 3);
+      const candidateLimit = Math.max(limit * 4, state.payloads.size);
+      const hits = this.store.searchMemoriesFts(list, opts.query, candidateLimit);
 
       for (const hit of hits) {
         const view = byVid.get(hit.vid);
