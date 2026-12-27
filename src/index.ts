@@ -9,6 +9,7 @@ import { ephemeralFrontendResponse, isFrontend, saveSnapshot, withFrontendSandbo
 import { publishPromptBook as publishPromptBookApp } from './apps/prompt-book.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
+import { createReplySummarizer } from './discord/reply-chain.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
@@ -149,6 +150,12 @@ const nameThreadRunner = rt.openrouterApiKey
         apiKey: rt.openrouterApiKey!,
         model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
       })
+  : null;
+const replySummarizer = rt.openrouterApiKey
+  ? createReplySummarizer({
+      apiKey: rt.openrouterApiKey,
+      model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
+    })
   : null;
 const waterRollRunner = (input: WaterRollInput) => runWaterRoll(input, { waterPath: rt.waterPath });
 const rollConversationModel = (fleet.defaults.models?.conversation ?? fleet.defaults.model).replace(
@@ -433,6 +440,7 @@ const bots = new Map(
       ensemble,
       publishEnsembleSurface,
       walletService,
+      replySummarizer,
     );
     return [b.name, bot] as const;
   }),
