@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,7 @@ import {
   openBaoConfigFromEnv,
   openOpenBaoStore,
   sealIntoOpenBao,
+  waitForOpenBaoReady,
   type OpenBaoConfig,
 } from '../src/keystore/openbao.js';
 import { generateKeys, KEM, MASTER_KEM } from '../src/keystore/seal.js';
@@ -94,6 +95,7 @@ async function startMockBao(mount = 'secret', prefix = 'disco'): Promise<MockBao
       }
 
       const dataPrefix = `/v1/${mount}/data/${prefix}/`;
+      const metaPrefix = `/v1/${mount}/metadata/${prefix}/`;
       const metaListPath = `/v1/${mount}/metadata/${prefix}`;
 
       if (url.pathname === metaListPath && (req.method === 'LIST' || url.searchParams.get('list') === 'true')) {
@@ -102,6 +104,14 @@ async function startMockBao(mount = 'secret', prefix = 'disco'): Promise<MockBao
           return;
         }
         send(200, { data: { keys: [...records.keys()] } });
+        return;
+      }
+
+      if (url.pathname.startsWith(metaPrefix) && req.method === 'DELETE') {
+        const key = url.pathname.slice(metaPrefix.length);
+        records.delete(key);
+        res.writeHead(204);
+        res.end();
         return;
       }
 
@@ -357,5 +367,61 @@ describe('OpenBao + P==BQP lattice keystore', () => {
     expect(opened.DISCO_WALLET_EVM_KEY).toMatch(/^0x[0-9a-f]{64}$/);
     expect(opened.DISCO_WALLET_SOLANA_KEY).toBeTruthy();
     expect(opened.LEDGER_SIGNING_KEY).toBeTruthy();
+  });
+
+  it('enforces https for non-loopback OpenBao, bounds hung health checks, rolls back partial writes, and falls back to KEYSTORE_KEY_FILE', async () => {
+    expect(() => openBaoConfigFromEnv({ OPENBAO_ADDR: 'http://bao.example.com:8200' })).toThrow(/must use https/);
+    expect(openBaoConfigFromEnv({ OPENBAO_ADDR: 'https://bao.example.com:8200' })?.addr).toBe(
+      'https://bao.example.com:8200',
+    );
+
+    const started = Date.now();
+    await expect(
+      waitForOpenBaoReady({
+        addr: 'http://127.0.0.1:8200',
+        mount: 'secret',
+        path: 'disco',
+        healthTimeoutMs: 60,
+        pollIntervalMs: 10,
+        fetchImpl: (_input, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')));
+          }),
+      }),
+    ).rejects.toThrow(/openbao not ready/);
+    expect(Date.now() - started).toBeLessThan(500);
+
+    // Partial multi-key write rolls back earlier keys so retry without --rotate succeeds
+    const bao = await startMockBao();
+    const keys = generateKeys(MASTER_KEM);
+    const config: OpenBaoConfig = { addr: bao.addr, mount: 'secret', path: 'disco', token: bao.token };
+    await initOpenBaoStore(config, keys.publicKey);
+    const failingConfig: OpenBaoConfig = {
+      ...config,
+      fetchImpl: (input, init) => {
+        if (String(input).endsWith('/DISCO_WALLET_SOLANA_KEY') && init?.method === 'POST') {
+          return Promise.resolve(new Response(JSON.stringify({ errors: ['injected failure'] }), { status: 500 }));
+        }
+        return fetch(input, init);
+      },
+    };
+    await expect(runInvestKeyAsync([], () => {}, { openbao: failingConfig })).rejects.toThrow(/injected failure/);
+    await expect(listOpenBaoSecrets(config)).resolves.toEqual([]);
+
+    // CREDENTIALS_DIRECTORY containing only openbao.token falls back to KEYSTORE_KEY_FILE
+    const dir = tempDir();
+    const credDir = join(dir, 'creds');
+    const keyFile = join(dir, 'disco.keystore.key');
+    mkdirSync(credDir, { recursive: true });
+    writeFileSync(join(credDir, 'openbao.token'), `${bao.token}\n`);
+    writeFileSync(keyFile, `${keys.privateKey}\n`);
+    await sealIntoOpenBao(config, { OPENROUTER_API_KEY: 'fallback-key-ok' });
+    const env: NodeJS.ProcessEnv = {
+      OPENBAO_ADDR: bao.addr,
+      CREDENTIALS_DIRECTORY: credDir,
+      KEYSTORE_KEY_FILE: keyFile,
+    };
+    await applyKeystore(env, () => {});
+    expect(env.OPENROUTER_API_KEY).toBe('fallback-key-ok');
   });
 });
