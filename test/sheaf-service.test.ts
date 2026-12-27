@@ -130,6 +130,16 @@ describe('ThreadSheafService', () => {
       await sheaf.updateThread(dm, 'Also never stored.');
       expect(await sheaf.mutualContext(dm)).toBeNull();
 
+      const priv = makeEnvelope({
+        channelId: 'thread-priv',
+        threadId: 'thread-priv',
+        privateThread: true,
+        text: 'Confidential private thread decision about WET-198.',
+      });
+      await sheaf.updateThread(priv, 'Must never be stored or leaked to public sibling threads.');
+      expect(sheaf.inspect(threadKeyOf(priv)!).stalk).toBeNull();
+      expect(await sheaf.mutualContext(priv)).toBeNull();
+
       // Store in chan-1, verify chan-2 does not see it under default channel scope.
       const t1 = makeEnvelope({
         parentChannelId: 'chan-1',

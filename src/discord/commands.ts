@@ -594,6 +594,7 @@ export function slashEnvelope(
     channelId: string;
     parentId: string | null;
     isThread: boolean;
+    isPrivateThread?: boolean;
     userId: string;
     userName: string;
     prompt: string;
@@ -607,6 +608,7 @@ export function slashEnvelope(
     channelId: interaction.channelId,
     parentChannelId: interaction.isThread ? (interaction.parentId ?? interaction.channelId) : interaction.channelId,
     threadId: interaction.isThread ? interaction.channelId : null,
+    ...(interaction.isPrivateThread ? { privateThread: true } : {}),
     userId: interaction.userId,
     userName: interaction.userName,
     text: interaction.prompt,

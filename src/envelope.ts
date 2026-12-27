@@ -14,6 +14,8 @@ export interface Envelope {
   /** Parent channel when the message is in a thread, else the channel itself. */
   parentChannelId: string;
   threadId: string | null;
+  /** True when the message originated inside a Discord private thread. */
+  privateThread?: boolean;
   userId: string;
   userName: string;
   text: string;

@@ -154,7 +154,7 @@ export class ThreadSheafService {
    * kernels and projects only mutual context + detected conflicts for `<turn-context>`.
    */
   async mutualContext(e: Envelope): Promise<MutualContextResult | null> {
-    if (!this.config.enabled || e.ephemeral) return null;
+    if (!this.config.enabled || e.ephemeral || e.privateThread) return null;
     const threadId = threadKeyOf(e);
     if (!threadId || !e.guildId) return null;
 
@@ -244,7 +244,7 @@ export class ThreadSheafService {
    * and refreshes incident sheaf edges. Skips ephemeral/temp turns and DMs.
    */
   enqueueUpdate(e: Envelope, assistantText: string): Promise<void> {
-    if (!this.config.enabled || e.ephemeral || !e.guildId) return Promise.resolve();
+    if (!this.config.enabled || e.ephemeral || e.privateThread || !e.guildId) return Promise.resolve();
     this.writeChain = this.writeChain
       .then(() => this.updateThread(e, assistantText))
       .catch(() => {});
@@ -252,7 +252,7 @@ export class ThreadSheafService {
   }
 
   async updateThread(e: Envelope, assistantText: string): Promise<void> {
-    if (!this.config.enabled || e.ephemeral || !e.guildId) return;
+    if (!this.config.enabled || e.ephemeral || e.privateThread || !e.guildId) return;
     const threadId = threadKeyOf(e);
     if (!threadId) return;
 
