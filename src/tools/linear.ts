@@ -44,7 +44,7 @@ const ISSUE_VIEW = `query($id: String!) {
     cycle { number }
     parent { identifier }
     children(first: 100) { nodes { identifier title state { name } } }
-    comments(last: 10) { nodes { id url body createdAt user { name displayName } } }
+    comments(first: 10) { nodes { id url body createdAt user { name displayName } } }
     attachments(first: 100) { nodes { title url } }
   }
 }`;

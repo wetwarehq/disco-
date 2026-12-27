@@ -244,7 +244,7 @@ describe('LinearClient', () => {
       attachments: [{ title: 'Screenshot', url: 'https://example.test/image.png' }],
     });
     expect(callBody(calls, 0).variables).toEqual({ id: 'WET-198' });
-    expect(callBody(calls, 0).query).toContain('comments(last: 10)');
+    expect(callBody(calls, 0).query).toContain('comments(first: 10)');
   });
 
   it('builds search filters and uses the text-search operation when a term is provided', async () => {
