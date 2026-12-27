@@ -1588,7 +1588,7 @@ export class BotClient {
         : (emoji.name ?? emoji.toString());
       let users: string[] | undefined;
       if (includeUsers) {
-        const names = new Set<string>();
+        const byId = new Map<string, string>();
         const hasNormal = reaction.countDetails ? reaction.countDetails.normal > 0 : true;
         const hasBurst = (reaction.countDetails?.burst ?? 0) > 0;
         let fetchedAny = false;
@@ -1598,7 +1598,7 @@ export class BotClient {
             .catch(() => null);
           if (normalUsers) {
             fetchedAny = true;
-            for (const u of normalUsers.values()) names.add(u.username);
+            for (const [id, u] of normalUsers.entries()) byId.set(u.id ?? id, u.username);
           }
         }
         if (hasBurst) {
@@ -1607,11 +1607,11 @@ export class BotClient {
             .catch(() => null);
           if (burstUsers) {
             fetchedAny = true;
-            for (const u of burstUsers.values()) names.add(u.username);
+            for (const [id, u] of burstUsers.entries()) byId.set(u.id ?? id, u.username);
           }
         }
         if (fetchedAny) {
-          users = [...names];
+          users = [...byId.values()];
         }
       }
       results.push({

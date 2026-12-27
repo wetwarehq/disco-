@@ -245,14 +245,17 @@ describe('BotClient read-write emojis & /emote command', () => {
     const removeUser = vi.fn(async () => {});
     const reactionEntry = {
       emoji: { id: null, name: '🪩', animated: false, toString: () => '🪩' },
-      count: 2,
-      countDetails: { normal: 1, burst: 1 },
+      count: 3,
+      countDetails: { normal: 2, burst: 1 },
       me: true,
       users: {
         fetch: vi.fn(async (opts?: { type?: number }) =>
           opts?.type === 1
-            ? new Map([['2', { username: 'superfan' }]])
-            : new Map([['1', { username: 'mc' }]]),
+            ? new Map([['2', { id: '2', username: 'superfan' }]])
+            : new Map([
+                ['1', { id: '1', username: 'mc' }],
+                ['3', { id: '3', username: 'mc' }],
+              ]),
         ),
         remove: removeUser,
       },
@@ -275,7 +278,7 @@ describe('BotClient read-write emojis & /emote command', () => {
 
     const reactions = await bot.getMessageReactions('444444444444444444', '333333333333333333', true);
     expect(reactions).toEqual([
-      { emoji: '🪩', id: null, name: '🪩', animated: false, count: 2, me: true, users: ['mc', 'superfan'] },
+      { emoji: '🪩', id: null, name: '🪩', animated: false, count: 3, me: true, users: ['mc', 'mc', 'superfan'] },
     ]);
 
     const added = await bot.reactToMessage('444444444444444444', '333333333333333333', '🪩');
