@@ -3337,6 +3337,25 @@ export class BotClient {
       return;
     }
 
+    if (modeOverride) {
+      if (interaction.options.getString('issue')) {
+        await interaction.reply({
+          content: 'The `issue` option is only supported when `mode` is `research`.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if ((command === 'explain' || command === 'check') && interaction.options.getString('depth')) {
+        await interaction.reply({
+          content: 'The `depth` option is only supported when `mode` is `research` or `confirm`.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    }
+
     const input = modeOverride
       ? interaction.options.getString('subject', true)
       : command === 'confirm'

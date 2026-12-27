@@ -124,11 +124,11 @@ export const COMMANDS = [
           { name: 'Check defects', value: 'check' },
         ),
     )
-    .addStringOption((option) => option.setName('issue').setDescription('Optionally add the report to a Linear issue'))
+    .addStringOption((option) => option.setName('issue').setDescription('Optionally add the report to a Linear issue (research mode only)'))
     .addStringOption((option) =>
       option
         .setName('depth')
-        .setDescription('quick: abstracts only; deep: read top papers')
+        .setDescription('quick: abstracts only; deep: read top papers (research & confirm modes)')
         .addChoices(
           { name: 'quick', value: 'quick' },
           { name: 'deep', value: 'deep' },
