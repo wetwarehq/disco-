@@ -106,6 +106,13 @@ export interface ThreadSheafOptions {
   now?: () => number;
 }
 
+const MAX_EMBED_PROSE_CHARS = 4000;
+
+function recentProseWindow(prose: string): string {
+  const trimmed = prose.trim();
+  return trimmed.length > MAX_EMBED_PROSE_CHARS ? trimmed.slice(-MAX_EMBED_PROSE_CHARS).trim() : trimmed;
+}
+
 export class ThreadSheafService {
   readonly config: ResolvedSheafConfig;
   private store: SheafStore;
@@ -128,19 +135,21 @@ export class ThreadSheafService {
     this.store.close();
   }
 
-  private async embedProse(prose: string, proseHash: string): Promise<Float32Array | null> {
-    if (!this.apiKey || prose.length < 12) return null;
-    const cached = this.store.getCachedEmbedding(this.config.embeddingModel, proseHash);
+  private async embedProse(prose: string): Promise<Float32Array | null> {
+    const window = recentProseWindow(prose);
+    if (!this.apiKey || window.length < 12) return null;
+    const windowHash = createHash('sha256').update(window, 'utf8').digest('hex');
+    const cached = this.store.getCachedEmbedding(this.config.embeddingModel, windowHash);
     if (cached && cached.length > 0) return cached;
     try {
-      const [vector] = await openRouterEmbed(prose.slice(0, 4000), {
+      const [vector] = await openRouterEmbed(window, {
         apiKey: this.apiKey,
         model: this.config.embeddingModel,
         fetchFn: this.fetchFn,
         timeoutMs: 8_000,
       });
       if (vector && vector.length > 0) {
-        this.store.setCachedEmbedding(this.config.embeddingModel, proseHash, vector, this.now());
+        this.store.setCachedEmbedding(this.config.embeddingModel, windowHash, vector, this.now());
         return vector;
       }
       return null;
@@ -172,13 +181,13 @@ export class ThreadSheafService {
     const querySplit = splitNomenclature(e.text, this.nomenclatureOptions);
 
     const combinedNomenclature = [...new Set([...(existing?.nomenclature ?? []), ...querySplit.tokens])].sort();
-    const combinedProse = [existing?.prose ?? '', querySplit.prose].filter(Boolean).join(' ').trim();
+    const combinedProse = recentProseWindow([existing?.prose ?? '', querySplit.prose].filter(Boolean).join(' '));
     const combinedProseHash = createHash('sha256').update(combinedProse, 'utf8').digest('hex');
 
     const queryEmbedding =
       existing && combinedProseHash === existing.proseHash && existing.embedding
         ? existing.embedding
-        : await this.embedProse(combinedProse, combinedProseHash);
+        : await this.embedProse(combinedProse);
 
     const activeStalk: ThreadStalk = existing
       ? {
@@ -278,14 +287,14 @@ export class ThreadSheafService {
     const { graph, rootHex, activeAtoms } = buildThreadGraph(threadId, e.guildId, e.parentChannelId, allAtoms);
 
     const nomenclature = [...new Set(activeAtoms.flatMap((a) => a.nomenclature))].sort();
-    const prose = activeAtoms.map((a) => a.prose).filter(Boolean).join(' ').trim();
+    const prose = recentProseWindow(activeAtoms.map((a) => a.prose).filter(Boolean).join(' '));
     const proseHash = createHash('sha256').update(prose, 'utf8').digest('hex');
 
     const existing = this.store.getStalk(threadId);
     const embedding =
       existing && existing.proseHash === proseHash && existing.embedding
         ? existing.embedding
-        : await this.embedProse(prose, proseHash);
+        : await this.embedProse(prose);
 
     const label = existing?.label ?? (e.threadId ? `thread ${e.threadId}` : `channel ${e.channelId}`);
     const updatedNextRank = Math.max(nextRank + newAtoms.length, ...allAtoms.map((a) => a.rank + 1));
