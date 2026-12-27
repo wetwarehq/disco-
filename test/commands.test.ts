@@ -12,72 +12,39 @@ import {
 import { ISSUE_ID } from '../src/tools/linear.js';
 
 describe('COMMANDS', () => {
-  it('defines the slash commands with their expected option types', () => {
+  it('defines the simplified slash commands with their expected option types', () => {
     expect(COMMANDS.map((command) => command.name)).toEqual([
       'ask',
-      'join',
-      'leave',
+      'voice',
       'roll',
-      'video',
-      'image',
       'issue',
       'research',
-      'explain',
-      'confirm',
-      'check',
       'build',
-      'recurse',
       'analyse',
       'explore',
-      'stop',
       'wallet',
       'event',
-      'memory',
-      'emote',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
       { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
       { name: 'image', type: ApplicationCommandOptionType.Attachment },
     ]);
-    expect(COMMANDS[1]!.options).toEqual([]);
-    expect(COMMANDS[2]!.options).toEqual([]);
-    expect(COMMANDS[3]!.description).toBe('Read a scene into a branching physics story');
-    expect(COMMANDS[3]!.options).toMatchObject([
+    const voice = COMMANDS[1]!;
+    expect(voice.options?.map((option) => option.name)).toEqual(['join', 'leave']);
+    const roll = COMMANDS[2]!;
+    expect(roll.description).toBe('Read a scene into a branching physics story (anime/film, image/video)');
+    expect(roll.options).toMatchObject([
       { name: 'scene', type: ApplicationCommandOptionType.String },
       { name: 'image', type: ApplicationCommandOptionType.Attachment },
       { name: 'count', type: ApplicationCommandOptionType.Integer, min_value: 1, max_value: 8 },
     ]);
-    expect(COMMANDS[3]!.options?.find((option) => option.name === 'count')?.description).toBe(
+    expect(roll.options?.find((option) => option.name === 'count')?.description).toBe(
       'Shot prompt count (default 3)',
     );
-    expect(COMMANDS[4]!.options).toMatchObject([
-      { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
-      {
-        name: 'style',
-        type: ApplicationCommandOptionType.String,
-        choices: [
-          { name: 'Photoreal', value: 'photoreal' },
-          { name: 'Pseudoreal', value: 'pseudoreal' },
-          { name: 'Anime', value: 'anime' },
-        ],
-      },
-    ]);
-    expect(COMMANDS[5]!.options).toMatchObject([
-      { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
-      {
-        name: 'style',
-        type: ApplicationCommandOptionType.String,
-        choices: [
-          { name: 'Photoreal', value: 'photoreal' },
-          { name: 'Pseudoreal', value: 'pseudoreal' },
-          { name: 'Anime', value: 'anime' },
-        ],
-      },
-    ]);
-    const issue = COMMANDS[6]!;
+    const issue = COMMANDS[3]!;
     expect(issue.options?.map((option) => option.name)).toEqual([
-      'create', 'comment', 'view', 'search', 'update', 'edit-comment', 'archive', 'unarchive', 'projects', 'cycles', 'docs',
+      'create', 'comment', 'view', 'search', 'update', 'archive',
     ]);
     const createSub = issue.options?.find((option) => option.name === 'create');
     if (!createSub || createSub.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing create subcommand');
@@ -125,62 +92,50 @@ describe('COMMANDS', () => {
     expect(view.options).toMatchObject([
       { name: 'issue', type: ApplicationCommandOptionType.String, required: true },
     ]);
-    expect(COMMANDS[7]!.options).toMatchObject([
-      { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 500 },
+    expect(COMMANDS[4]!.options).toMatchObject([
+      { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
+      {
+        name: 'mode',
+        type: ApplicationCommandOptionType.String,
+        choices: [
+          { name: 'Research', value: 'research' },
+          { name: 'Explain', value: 'explain' },
+          { name: 'Confirm claim', value: 'confirm' },
+          { name: 'Check defects', value: 'check' },
+        ],
+      },
       { name: 'issue', type: ApplicationCommandOptionType.String },
       {
         name: 'depth',
         type: ApplicationCommandOptionType.String,
-        description: 'quick: abstracts only; deep (default): read top papers',
         choices: [
           { name: 'quick', value: 'quick' },
           { name: 'deep', value: 'deep' },
         ],
       },
     ]);
-    expect(COMMANDS[8]!.options).toMatchObject([
-      { name: 'target', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
-    ]);
-    expect(COMMANDS[9]!.options).toMatchObject([
-      { name: 'claim', type: ApplicationCommandOptionType.String, required: true, max_length: 1000 },
-      {
-        name: 'depth',
-        type: ApplicationCommandOptionType.String,
-        choices: [
-          { name: 'quick', value: 'quick' },
-          { name: 'deep', value: 'deep' },
-        ],
-      },
-    ]);
-    expect(COMMANDS[10]!.options).toMatchObject([
-      { name: 'target', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
-    ]);
-    expect(COMMANDS[11]!.options).toMatchObject([
-      { name: 'repo', type: ApplicationCommandOptionType.String, required: true },
+    expect(COMMANDS[5]!.options).toMatchObject([
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
-    ]);
-    expect(COMMANDS[12]!.options).toMatchObject([
-      { name: 'feature', type: ApplicationCommandOptionType.String, required: true },
+      { name: 'repo', type: ApplicationCommandOptionType.String },
       {
         name: 'source',
         type: ApplicationCommandOptionType.String,
-        required: true,
         choices: [
           { name: 'Antigravity', value: 'antigravity' },
           { name: 'Prime Intellect', value: 'prime-intellect' },
         ],
       },
-      { name: 'repo', type: ApplicationCommandOptionType.String },
     ]);
-    expect(COMMANDS[13]!.options).toMatchObject([
+    expect(COMMANDS[6]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
       { name: 'target', type: ApplicationCommandOptionType.String, max_length: 1000 },
       { name: 'data', type: ApplicationCommandOptionType.Attachment },
     ]);
-    expect(COMMANDS[14]!.options).toMatchObject([
-      { name: 'topic', type: ApplicationCommandOptionType.String, max_length: 500 },
+    expect(COMMANDS[7]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
+    expect(COMMANDS[8]!.options?.map((option) => option.name)).toEqual(['pay', 'connect', 'status', 'disconnect']);
+    expect(COMMANDS[9]!.options?.map((option) => option.name)).toEqual([
+      'list', 'view', 'create', 'update', 'guests', 'invite',
     ]);
-    expect(COMMANDS[15]!.options).toEqual([]);
     expect(ISSUE_ID.test('WET-198')).toBe(true);
     expect(ISSUE_ID.test('wet198')).toBe(false);
     expect(ISSUE_ID.test('WET-')).toBe(false);
@@ -194,7 +149,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(20);
+    expect(registrar.create).toHaveBeenCalledTimes(10);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -204,7 +159,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(20);
+    expect(create).toHaveBeenCalledTimes(10);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -221,6 +176,17 @@ describe('registerCommands', () => {
           ['com', { id: 'com', name: 'comment' }],
           ['old-invest', { id: 'old-invest', name: 'invest' }],
           ['old-flip', { id: 'old-flip', name: 'flip' }],
+          ['old-join', { id: 'old-join', name: 'join' }],
+          ['old-leave', { id: 'old-leave', name: 'leave' }],
+          ['old-image', { id: 'old-image', name: 'image' }],
+          ['old-video', { id: 'old-video', name: 'video' }],
+          ['old-explain', { id: 'old-explain', name: 'explain' }],
+          ['old-confirm', { id: 'old-confirm', name: 'confirm' }],
+          ['old-check', { id: 'old-check', name: 'check' }],
+          ['old-stop', { id: 'old-stop', name: 'stop' }],
+          ['old-recurse', { id: 'old-recurse', name: 'recurse' }],
+          ['old-memory', { id: 'old-memory', name: 'memory' }],
+          ['old-emote', { id: 'old-emote', name: 'emote' }],
           ['launch', { id: 'launch', name: 'launch' }],
         ]),
       delete: remove,
@@ -232,8 +198,19 @@ describe('registerCommands', () => {
       ['com'],
       ['old-invest'],
       ['old-flip'],
+      ['old-join'],
+      ['old-leave'],
+      ['old-image'],
+      ['old-video'],
+      ['old-explain'],
+      ['old-confirm'],
+      ['old-check'],
+      ['old-stop'],
+      ['old-recurse'],
+      ['old-memory'],
+      ['old-emote'],
     ]);
-    expect(create).toHaveBeenCalledTimes(20);
+    expect(create).toHaveBeenCalledTimes(10);
   });
 });
 

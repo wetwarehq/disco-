@@ -711,6 +711,7 @@ describe('research', () => {
       apiKey: 'openrouter-key',
       model: 'planning-model',
       fetchFn,
+      now: () => new Date('2026-12-26T12:00:00.000Z'),
     });
 
     expect(calls).not.toContain(ALPHAXIV_URL);

@@ -286,9 +286,6 @@ describe('Config, commands, /hook, and /webhooks/luma', () => {
       'update',
       'guests',
       'invite',
-      'add-guest',
-      'guest-status',
-      'calendar',
     ]);
 
     const fleet = parseFleet({
