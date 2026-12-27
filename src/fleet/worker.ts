@@ -81,7 +81,7 @@ export class ContextGate {
       try {
         memoryContext = this.memory.recallForTurn({
           userId: e.userId,
-          channelId: e.parentChannelId,
+          channelId: e.channelId,
           query: e.text,
         });
       } catch {

@@ -1320,7 +1320,7 @@ export class BotClient {
       if (sub === 'search') {
         const query = interaction.options.getString('query', true).trim();
         const mode = (interaction.options.getString('mode') ?? 'hybrid') as SearchMode;
-        const namespaces = rawNs ? [rawNs] : [defaultUserNs, `channel:${parentChannelId}`];
+        const namespaces = rawNs ? [rawNs] : [defaultUserNs, currentChannelNs];
         const results = this.memory.search(namespaces, { query, mode, limit: 8, includeRelated: true });
         const body = results.length
           ? results.map((r) => `- **[${r.kind}]** \`${r.vid.slice(0, 10)}\` ${r.text}`).join('\n')

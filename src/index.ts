@@ -663,7 +663,7 @@ async function run(job: Job): Promise<void> {
       void memoryService
         .ingestTurn({
           userId: e.userId,
-          channelId: e.parentChannelId,
+          channelId: e.channelId,
           turnId: e.id,
           userName: e.userName,
           userText: e.text,
