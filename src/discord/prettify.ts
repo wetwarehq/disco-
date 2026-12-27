@@ -120,7 +120,7 @@ function fenceDiffs(text: string): string {
       } else if (inHunk && /^(?:[ +\-\\]|$)/.test(line)) {
         if (!/^[+\\]/.test(line)) before--;
         if (!/^[-\\]/.test(line)) after--;
-      } else if (!line.trim() || inHunk || (hunks > 0 && !/^(?:diff --git |\\ |index |--- |\+\+\+ |(?:new|deleted|old) (?:file )?mode |similarity |rename |Binary files )/.test(line))) {
+      } else if (!line.trim() || inHunk || (hunks > 0 && !/^(?:diff --git |\\ |index |--- |\+\+\+ |(?:new|deleted|old) (?:file )?mode |(?:dis)?similarity index |rename |copy |Binary files )/.test(line))) {
         break;
       }
     }

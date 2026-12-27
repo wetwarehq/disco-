@@ -82,6 +82,15 @@ it('stops an indented patch at the next list item', () => {
   expect(prettify(input)).toBe(`- Patch:\n${block('diff', patch.join('\n'))}\n- Next`);
 });
 
+it('keeps copied and rewritten files in one patch', () => {
+  const patch = [
+    'diff --git a/x b/x', '@@ -1 +1 @@', '-a = "$x=1$"', '+a = "$x=2$"',
+    'diff --git a/x b/y', 'similarity index 90%', 'copy from x', 'copy to y', '@@ -1 +1 @@', '-b = "$y=1$"', '+b = "$y=2$"',
+    'diff --git a/z b/z', 'dissimilarity index 80%', '@@ -1 +1 @@', '-c = "$z=1$"', '+c = "$z=2$"',
+  ];
+  expect(prettify(`Patch:\n${patch.join('\n')}`)).toBe(`Patch:\n${block('diff', patch.join('\n'))}`);
+});
+
 describe('outgoing messages', () => {
   it('keeps chunks within the limit with balanced fences', () => {
     const parts = chunk(`$$\n${'x_1 + y^2 = z\n'.repeat(400)}$$`);
