@@ -232,6 +232,7 @@ export class HyperliquidAdapter implements VenueAdapter {
       amountInput: trade.amountInput,
       resolvedAmount: baseSize,
       amountUnit: 'base',
+      ...(trade.limitPrice ? { limitPrice: trade.limitPrice } : {}),
       estimatedPrice: price,
       estimatedUsd,
       estimatedOutput: isBuy ? baseSize : estimatedUsd,

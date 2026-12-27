@@ -161,6 +161,7 @@ export function previewHash(preview: QuotePreview): string {
     quoteAsset: preview.quoteAsset,
     resolvedAmount: preview.resolvedAmount,
     amountUnit: preview.amountUnit,
+    limitPrice: preview.limitPrice ?? null,
     estimatedPrice: preview.estimatedPrice,
     estimatedUsd: preview.estimatedUsd,
     estimatedFeeUsd: preview.estimatedFeeUsd ?? null,

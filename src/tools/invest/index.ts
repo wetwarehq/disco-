@@ -245,6 +245,7 @@ export class InvestService {
         : ({ kind: 'fixed', value: rec.amountInput } as const),
       resolvedAmount: rec.resolvedAmount,
       amountUnit: rec.preview.amountUnit,
+      ...(rec.preview.limitPrice ? { limitPrice: rec.preview.limitPrice } : {}),
     };
     try {
       const receipt = await adapter.execute(resolved, rec.preview, rec.idempotencyKey);

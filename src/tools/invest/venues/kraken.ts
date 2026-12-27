@@ -150,6 +150,11 @@ export class KrakenAdapter implements VenueAdapter {
   }
 
   async quote(trade: ResolvedTrade): Promise<QuotePreview> {
+    if (!['USD', 'USDC', 'USDT'].includes(trade.quoteAsset.toUpperCase())) {
+      throw new Error(
+        `Kraken spend caps require a USD-pegged quote currency (USD, USDC, or USDT); got "${trade.quoteAsset}".`,
+      );
+    }
     const pair = this.pairFor(trade);
     const ticker = await this.publicGet<Record<string, { c?: string[]; a?: string[]; b?: string[] }>>(
       `/0/public/Ticker?pair=${encodeURIComponent(pair)}`,
@@ -167,12 +172,13 @@ export class KrakenAdapter implements VenueAdapter {
       trade.amountUnit === 'quote' ? trade.resolvedAmount : mulDecimal(volume, price);
     // Validate-only preview against Kraken private API when credentials are configured
     if (this.configured()) {
+      const useIocCap = isBuy && !trade.limitPrice;
       await this.privatePost('/0/private/AddOrder', {
         pair,
         type: isBuy ? 'buy' : 'sell',
-        ordertype: trade.limitPrice ? 'limit' : 'market',
+        ordertype: trade.limitPrice || useIocCap ? 'limit' : 'market',
         volume,
-        ...(trade.limitPrice ? { price: trade.limitPrice } : {}),
+        ...(trade.limitPrice ? { price: trade.limitPrice } : useIocCap ? { price, timeinforce: 'IOC' } : {}),
         validate: 'true',
       });
     }
@@ -185,10 +191,11 @@ export class KrakenAdapter implements VenueAdapter {
       amountInput: trade.amountInput,
       resolvedAmount: volume,
       amountUnit: 'base',
+      ...(trade.limitPrice ? { limitPrice: trade.limitPrice } : {}),
       estimatedPrice: price,
       estimatedUsd,
       estimatedOutput: isBuy ? volume : estimatedUsd,
-      routeSummary: `Kraken ${pair} (${trade.limitPrice ? 'LIMIT' : 'MARKET'}, validated)`,
+      routeSummary: `Kraken ${pair} (${trade.limitPrice ? 'LIMIT' : isBuy ? 'LIMIT IOC (capped)' : 'MARKET'}, validated)`,
       rawPayload: { pair, volume, isBuy },
     };
   }
@@ -196,12 +203,18 @@ export class KrakenAdapter implements VenueAdapter {
   async execute(trade: ResolvedTrade, preview: QuotePreview, idempotencyKey: string): Promise<OrderReceipt> {
     const pair = this.pairFor(trade);
     const isBuy = trade.side === 'buy' || trade.side === 'long';
+    // Cap market buys as IOC limit orders at the approved preview price so fills cannot exceed budget/USD cap
+    const useIocCap = isBuy && !trade.limitPrice;
     const res = await this.privatePost<{ txid?: string[]; descr?: { order?: string } }>('/0/private/AddOrder', {
       pair,
       type: isBuy ? 'buy' : 'sell',
-      ordertype: trade.limitPrice ? 'limit' : 'market',
+      ordertype: trade.limitPrice || useIocCap ? 'limit' : 'market',
       volume: preview.resolvedAmount,
-      ...(trade.limitPrice ? { price: trade.limitPrice } : {}),
+      ...(trade.limitPrice
+        ? { price: trade.limitPrice }
+        : useIocCap
+          ? { price: preview.estimatedPrice, timeinforce: 'IOC' }
+          : {}),
       cl_ord_id: idempotencyKey,
     });
     const txid = res.txid?.[0] ?? idempotencyKey;

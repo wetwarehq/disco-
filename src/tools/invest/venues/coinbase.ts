@@ -145,9 +145,13 @@ export class CoinbaseAdapter implements VenueAdapter {
 
   private orderConfiguration(trade: ResolvedTrade): Record<string, unknown> {
     if (trade.limitPrice) {
+      const baseSize =
+        trade.amountUnit === 'quote'
+          ? divDecimal(trade.resolvedAmount, trade.limitPrice, 8)
+          : trade.resolvedAmount;
       return {
         limit_limit_gtc: {
-          base_size: trade.resolvedAmount,
+          base_size: baseSize,
           limit_price: trade.limitPrice,
         },
       };
@@ -159,6 +163,11 @@ export class CoinbaseAdapter implements VenueAdapter {
   }
 
   async quote(trade: ResolvedTrade): Promise<QuotePreview> {
+    if (!['USD', 'USDC', 'USDT'].includes(trade.quoteAsset.toUpperCase())) {
+      throw new Error(
+        `Coinbase spend caps require a USD-pegged quote currency (USD, USDC, or USDT); got "${trade.quoteAsset}".`,
+      );
+    }
     const productId = `${trade.asset}-${trade.quoteAsset}`;
     const product = await this.request<{ price?: string }>('GET', `/api/v3/brokerage/products/${encodeURIComponent(productId)}`);
     const price = normalizeDecimal(trade.limitPrice ?? product.price ?? '0');
@@ -201,6 +210,7 @@ export class CoinbaseAdapter implements VenueAdapter {
       amountInput: trade.amountInput,
       resolvedAmount: trade.resolvedAmount,
       amountUnit: trade.amountUnit,
+      ...(trade.limitPrice ? { limitPrice: trade.limitPrice } : {}),
       estimatedPrice: price,
       estimatedUsd,
       estimatedFeeUsd: preview.commission_total ? normalizeDecimal(preview.commission_total) : undefined,

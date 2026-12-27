@@ -92,6 +92,7 @@ export interface QuotePreview {
   amountInput: string;
   resolvedAmount: string;
   amountUnit: 'base' | 'quote';
+  limitPrice?: string;
   estimatedPrice: string;
   estimatedUsd: string;
   estimatedFeeUsd?: string;
