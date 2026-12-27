@@ -166,6 +166,17 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).toContain('- [ ] Open\n- [x] Done\n- Plain');
   });
 
+  it('does not treat checkboxes inside removed subtrees as list task markers', () => {
+    const result = htmlToMarkdown(
+      '<ul><li><form><input type="checkbox"></form>Form</li>' +
+        '<li><iframe><input type="checkbox"></iframe>Frame</li>' +
+        '<li><svg><input type="checkbox"></svg>Vector</li></ul>',
+      baseUrl,
+    );
+
+    expect(result.markdown).toBe('- Form\n- Frame\n- Vector');
+  });
+
   it('preserves list code blocks, paragraphs, and marker-width continuations', () => {
     const result = htmlToMarkdown(
       '<ol start="10"><li>Step<p>Paragraph</p>' +

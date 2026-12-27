@@ -632,7 +632,7 @@ function renderList(node: HtmlElement, context: RenderContext, indent: string): 
 
 function findCheckbox(item: HtmlElement): HtmlElement | null {
   for (const child of item.children) {
-    if (child.kind !== 'element' || child.tag === 'li') continue;
+    if (child.kind !== 'element' || child.tag === 'li' || REMOVED_ELEMENTS.has(child.tag)) continue;
     if (child.tag === 'input' && child.attributes.get('type')?.toLowerCase() === 'checkbox') return child;
     const nested = findCheckbox(child);
     if (nested) return nested;
