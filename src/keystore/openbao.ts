@@ -196,6 +196,10 @@ function kvDataUrl(config: OpenBaoConfig, key: string): string {
   return `${config.addr}/v1/${config.mount}/data/${config.path}/${key}`;
 }
 
+function kvMetadataUrl(config: OpenBaoConfig, key: string): string {
+  return `${config.addr}/v1/${config.mount}/metadata/${config.path}/${key}`;
+}
+
 function kvMetadataListUrl(config: OpenBaoConfig): string {
   return `${config.addr}/v1/${config.mount}/metadata/${config.path}?list=true`;
 }
@@ -265,6 +269,24 @@ export async function listOpenBaoSecrets(config: OpenBaoConfig, token?: string):
   return names.sort();
 }
 
+async function readSecretPayload(
+  fetcher: typeof fetch,
+  config: OpenBaoConfig,
+  token: string,
+  name: string,
+): Promise<SecretPayload | undefined> {
+  const response = await fetcher(kvDataUrl(config, name), {
+    method: 'GET',
+    headers: baseHeaders(config, token),
+  });
+  if (response.status === 404) return undefined;
+  const body = await parseJsonBody<OpenBaoResponse<Kv2ReadData<SecretPayload>>>(response);
+  if (!response.ok) return undefined;
+  const payload = body?.data?.data;
+  if (!payload || payload.v !== 1 || !validRecord(payload.record)) return undefined;
+  return payload;
+}
+
 export async function sealIntoOpenBao(config: OpenBaoConfig, entries: Record<string, string>): Promise<void> {
   const pairs = Object.entries(entries);
   if (pairs.length === 0) return;
@@ -276,17 +298,40 @@ export async function sealIntoOpenBao(config: OpenBaoConfig, entries: Record<str
   const token = await resolveOpenBaoToken(config);
   const publicKey = await readOpenBaoPublicKey(config, token);
   const fetcher = config.fetchImpl ?? fetch;
-  for (const [name, value] of pairs) {
-    const record = seal(publicKey, name, value);
-    const response = await fetcher(kvDataUrl(config, name), {
-      method: 'POST',
-      headers: { ...baseHeaders(config, token), 'content-type': 'application/json' },
-      body: JSON.stringify({ data: { v: 1, record } satisfies SecretPayload }),
-    });
-    const body = await parseJsonBody<OpenBaoResponse>(response);
-    if (!response.ok) {
-      throw new Error(formatBaoError(response.status, body, `write ${name}`));
+  const written: Array<{ name: string; previous?: SecretPayload }> = [];
+  try {
+    for (const [name, value] of pairs) {
+      const previous = pairs.length > 1 ? await readSecretPayload(fetcher, config, token, name) : undefined;
+      const record = seal(publicKey, name, value);
+      const response = await fetcher(kvDataUrl(config, name), {
+        method: 'POST',
+        headers: { ...baseHeaders(config, token), 'content-type': 'application/json' },
+        body: JSON.stringify({ data: { v: 1, record } satisfies SecretPayload }),
+      });
+      const body = await parseJsonBody<OpenBaoResponse>(response);
+      if (!response.ok) {
+        throw new Error(formatBaoError(response.status, body, `write ${name}`));
+      }
+      written.push({ name, previous });
     }
+  } catch (error) {
+    for (const entry of written.reverse()) {
+      try {
+        if (entry.previous) {
+          await fetcher(kvDataUrl(config, entry.name), {
+            method: 'POST',
+            headers: { ...baseHeaders(config, token), 'content-type': 'application/json' },
+            body: JSON.stringify({ data: entry.previous }),
+          });
+        } else {
+          await fetcher(kvMetadataUrl(config, entry.name), {
+            method: 'DELETE',
+            headers: baseHeaders(config, token),
+          });
+        }
+      } catch {}
+    }
+    throw error;
   }
 }
 
