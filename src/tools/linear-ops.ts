@@ -67,7 +67,7 @@ export function formatWriteResult(result: { identifier: string; url: string; sum
 }
 
 function signature(actor: LinearActor): string {
-  return `— ${actor.name} via disco`;
+  return `— ${actor.name}${actor.discordId ? ` (discord:${actor.discordId})` : ''} via disco`;
 }
 
 function logFailure(options: LinearOpsOptions, message: string, error: unknown): void {

@@ -27,7 +27,10 @@ describe('LinearOps', () => {
     expect(client.resolveUser).toHaveBeenCalledWith('micah@example.test');
     expect(client.userForDiscord).not.toHaveBeenCalled();
     expect(client.update).toHaveBeenCalledWith('WET-198', { state: 'Done', assignee: 'id:mapped-id' });
-    expect(client.comment).toHaveBeenCalledWith('WET-198', '- status → Done\n\n— Micah via disco');
+    expect(client.comment).toHaveBeenCalledWith(
+      'WET-198',
+      '- status → Done\n\n— Micah (discord:discord-1) via disco',
+    );
   });
 
   it('falls back from Discord name matching to the viewer for hook actors', async () => {
@@ -39,6 +42,7 @@ describe('LinearOps', () => {
     expect(client.userForDiscord).toHaveBeenCalledWith('hook');
     expect(client.viewerId).toHaveBeenCalledOnce();
     expect(client.update).toHaveBeenCalledWith('WET-198', { assignee: 'id:viewer-id' });
+    expect(client.comment).toHaveBeenCalledWith('WET-198', '- status → Done\n\n— hook via disco');
   });
 
   it('resolves me by Discord name before viewer fallback and errors when unknown', async () => {
