@@ -12,11 +12,14 @@ export interface AgentRun {
   workdir: string;
   /** Absolute working path override for isolated runs. */
   workPath?: string;
+  /** Absolute session path override for isolated runs. */
+  sessionPath?: string;
   session: string;
   model: string;
   effort?: Effort;
   prompt: { system: string; user: string };
   signal?: AbortSignal;
+  ephemeral?: boolean;
 }
 
 export type PiRun = AgentRun;

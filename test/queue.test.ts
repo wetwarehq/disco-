@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { delegate, handoff, laneOf, MAX_HOPS, type Envelope } from '../src/envelope.js';
 import { Queue } from '../src/queue/queue.js';
 
@@ -6,6 +10,20 @@ const env = (id: string, over: Partial<Envelope> = {}): Envelope => ({
   id, bot: 'a', guildId: 'g', channelId: 'c1', parentChannelId: 'c1', threadId: null,
   userId: 'u', userName: 'u', text: 'hi', attachments: [], hops: 0, ...over,
 });
+
+function withFileQueue(test: (queue: Queue, db: Database.Database) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'disco-queue-'));
+  const path = join(dir, 'queue.db');
+  const queue = new Queue(path);
+  const db = new Database(path);
+  try {
+    test(queue, db);
+  } finally {
+    db.close();
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe('Queue', () => {
   it('dedupes redelivered messages', () => {
@@ -42,6 +60,112 @@ describe('Queue', () => {
     q.done(b.rowid);
     expect(q.claim(5)).toBeNull();
   });
+
+  it('keeps ephemeral jobs in memory with negative rowids and dedupes without SQLite writes', () => {
+    withFileQueue((q, db) => {
+      const ephemeral = env('ephemeral', { ephemeral: true });
+      expect(q.enqueue(ephemeral)).toBe(true);
+      expect(q.enqueue(ephemeral)).toBe(false);
+      expect((db.prepare('SELECT count(*) AS n FROM jobs').get() as { n: number }).n).toBe(0);
+      expect(q.recover()).toEqual({ interrupted: [], resume: [] });
+
+      const job = q.claim(1)!;
+      expect(job.rowid).toBeLessThan(0);
+      q.setResponse(job.rowid, 'answer');
+      q.markSent(job.rowid, 1);
+      expect(job).toMatchObject({ response: 'answer', sent: 1 });
+      expect(q.claim(1)).toBeNull();
+      q.done(job.rowid);
+      expect(q.enqueue(ephemeral)).toBe(true);
+      const redelivery = q.claim(1)!;
+      q.fail(redelivery.rowid, 'failure');
+      expect(q.enqueue(ephemeral)).toBe(true);
+      q.done(q.claim(1)!.rowid);
+      expect(q.claim(1)).toBeNull();
+      expect((db.prepare('SELECT count(*) AS n FROM jobs').get() as { n: number }).n).toBe(0);
+    });
+  });
+
+  it('preserves FIFO across DB and ephemeral enqueues', () => {
+    const q = new Queue(':memory:');
+    q.enqueue(env('A', { channelId: 'c-a' }));
+    q.enqueue(env('E', { channelId: 'c-e', ephemeral: true }));
+    q.enqueue(env('B', { channelId: 'c-b' }));
+
+    for (const expected of ['A', 'E', 'B']) {
+      const job = q.claim(1)!;
+      expect(job.envelope.id).toBe(expected);
+      q.done(job.rowid);
+    }
+    expect(q.claim(1)).toBeNull();
+  });
+
+  it('uses timestamp rowids whose longest supported delivery nonce fits Discord', () => {
+    const now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const q = new Queue(':memory:');
+    try {
+      q.enqueue(env('ephemeral', { ephemeral: true }));
+      const rowid = q.claim(1)!.rowid;
+      expect(rowid).toBe(-now);
+      expect(`${rowid}-9999999999`).toHaveLength(25);
+    } finally {
+      q.close();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('serializes a lane shared by ephemeral and database jobs', () => {
+    const q = new Queue(':memory:');
+    q.enqueue(env('ephemeral', { ephemeral: true }));
+    q.enqueue(env('database'));
+
+    const first = q.claim(4)!;
+    expect(first.rowid).toBeLessThan(0);
+    expect(q.claim(4)).toBeNull();
+
+    q.done(first.rowid);
+    const second = q.claim(4)!;
+    expect(second.envelope.id).toBe('database');
+    q.done(second.rowid);
+    expect(q.claim(4)).toBeNull();
+  });
+
+  it('counts running jobs on both sides toward the cap', () => {
+    const q = new Queue(':memory:');
+    q.enqueue(env('ephemeral', { ephemeral: true }));
+    q.enqueue(env('database', { channelId: 'c2' }));
+
+    expect(q.claim(2)?.envelope.id).toBe('ephemeral');
+    expect(q.claim(2)?.envelope.id).toBe('database');
+    q.enqueue(env('waiting', { channelId: 'c3', ephemeral: true }));
+    expect(q.claim(2)).toBeNull();
+  });
+
+  it('claims the oldest queued job across memory and SQLite', () => {
+    const q = new Queue(':memory:');
+    q.enqueue(env('database'));
+    q.enqueue(env('ephemeral', { channelId: 'c2', ephemeral: true }));
+
+    const first = q.claim(1)!;
+    expect(first.envelope.id).toBe('database');
+    q.done(first.rowid);
+    expect(q.claim(1)?.envelope.id).toBe('ephemeral');
+  });
+
+  it('drops ephemeral entries on done and fail', () => {
+    const q = new Queue(':memory:');
+    q.enqueue(env('done', { ephemeral: true }));
+    const done = q.claim(1)!;
+    q.done(done.rowid);
+
+    q.enqueue(env('failed', { ephemeral: true }));
+    const failed = q.claim(1)!;
+    q.fail(failed.rowid, 'failure');
+
+    q.enqueue(env('next', { ephemeral: true }));
+    expect(q.claim(1)?.envelope.id).toBe('next');
+  });
 });
 
 describe('handoff', () => {
@@ -50,6 +174,10 @@ describe('handoff', () => {
     for (let i = 0; i < MAX_HOPS; i++) e = handoff(e!, 'b', 'go');
     expect(e!.hops).toBe(MAX_HOPS);
     expect(handoff(e!, 'a', 'go')).toBeNull();
+  });
+
+  it('never hands off an ephemeral envelope', () => {
+    expect(handoff(env('ephemeral', { ephemeral: true }), 'b', 'go')).toBeNull();
   });
 });
 
@@ -80,5 +208,9 @@ describe('delegate', () => {
     expect(delegate(env('1', { persona: 'planner' }), 'engineer', 'Fix this.', 0)).toBeNull();
     expect(delegate(env('2', { hops: MAX_HOPS - 1 }), 'planner', 'Plan this.', 0)?.hops).toBe(MAX_HOPS);
     expect(delegate(env('3', { hops: MAX_HOPS }), 'planner', 'Plan this.', 0)).toBeNull();
+  });
+
+  it('never delegates an ephemeral envelope', () => {
+    expect(delegate(env('ephemeral', { ephemeral: true }), 'planner', 'Plan this.', 0)).toBeNull();
   });
 });

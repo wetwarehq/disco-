@@ -12,7 +12,13 @@ import {
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isFrontend, saveSnapshot, withFrontendEnv, withFrontendSandbox } from '../src/apps/frontend.js';
+import {
+  ephemeralFrontendResponse,
+  isFrontend,
+  saveSnapshot,
+  withFrontendEnv,
+  withFrontendSandbox,
+} from '../src/apps/frontend.js';
 import { loadRuntime } from '../src/fleet/config.js';
 
 const roots: string[] = [];
@@ -34,6 +40,14 @@ describe('frontend routing and runtime', () => {
     expect(isFrontend('engineering')).toBe(false);
     expect(isFrontend('simulation')).toBe(true);
     expect(isFrontend('representation')).toBe(true);
+  });
+
+  it('refuses app generation in temp mode', () => {
+    const response =
+      "Temp mode doesn't build apps, since nothing is kept. Send it without the '.' prefix in a server channel.";
+    expect(ephemeralFrontendResponse('simulation')).toBe(response);
+    expect(ephemeralFrontendResponse('representation')).toBe(response);
+    expect(ephemeralFrontendResponse('conversation')).toBeNull();
   });
 
   it('uses the explicit frontend image or falls back to the Pi image', () => {

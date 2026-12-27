@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Events, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
 import { chunk, DISCORD_LIMIT } from '../src/discord/chunk.js';
-import { BotClient, launchRow, personaForUsername, prefixPersonaChunk, voiceCommand } from '../src/discord/gateway.js';
+import {
+  BotClient,
+  launchRow,
+  parseDotCallsign,
+  personaForUsername,
+  prefixPersonaChunk,
+  voiceCommand,
+  voiceEnvelope,
+} from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { VideoResult } from '../src/tools/video.js';
@@ -41,6 +49,107 @@ describe('voiceCommand', () => {
     expect(voiceCommand('<@123> hello')).toBeNull();
     expect(voiceCommand('<@123>, join')).toBe('join');
     expect(voiceCommand('<@123>: leave voice')).toBe('leave');
+  });
+});
+
+describe('temp mode ingress', () => {
+  const clients: BotClient[] = [];
+
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((client) => client.destroy()));
+    vi.restoreAllMocks();
+  });
+
+  const makeBot = (onMessage = vi.fn(), messageOwner = true) => {
+    const bot = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      onMessage,
+      null,
+      undefined,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      messageOwner,
+    );
+    clients.push(bot);
+    return { bot, onMessage };
+  };
+
+  const message = (content: string, guildId: string | null = 'guild') => ({
+    id: `message-${content}`,
+    author: { bot: false, id: 'user', username: 'alice' },
+    system: false,
+    content,
+    cleanContent: content,
+    channel: { isThread: () => false },
+    channelId: 'channel',
+    guildId,
+    mentions: { has: () => false },
+    attachments: new Map(),
+    reference: null,
+  });
+
+  it.each(['.hi', '. hi'])('treats %s as an ephemeral addressed guild message', (content) => {
+    expect(parseDotCallsign(content)).toBe('hi');
+    const { bot, onMessage } = makeBot();
+
+    bot.client.emit(Events.MessageCreate, message(content) as never);
+
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'hi', ephemeral: true }), true);
+  });
+
+  it.each(['...', '.', '..x'])('does not parse %s as a guild callsign', (content) => {
+    expect(parseDotCallsign(content)).toBeNull();
+    const { bot, onMessage } = makeBot();
+
+    bot.client.emit(Events.MessageCreate, message(content) as never);
+
+    expect(onMessage).toHaveBeenCalledOnce();
+    expect(onMessage.mock.calls[0]?.[0]).toMatchObject({ text: content });
+    expect(onMessage.mock.calls[0]?.[0]).not.toHaveProperty('ephemeral');
+    expect(onMessage.mock.calls[0]?.[1]).toBe(false);
+  });
+
+  it('routes guild dot callsigns only through the first-bot owner', () => {
+    const first = makeBot();
+    const other = makeBot(vi.fn(), false);
+    const incoming = message('. hi');
+
+    first.bot.client.emit(Events.MessageCreate, incoming as never);
+    other.bot.client.emit(Events.MessageCreate, incoming as never);
+
+    expect(first.onMessage).toHaveBeenCalledOnce();
+    expect(other.onMessage).not.toHaveBeenCalled();
+  });
+
+  it('marks DM messages ephemeral and strips a dot prefix', () => {
+    const { bot, onMessage } = makeBot();
+    bot.client.emit(Events.MessageCreate, message('. hi', null) as never);
+
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'hi', ephemeral: true }), true);
+
+    const plain = makeBot();
+    plain.bot.client.emit(Events.MessageCreate, message('hello', null) as never);
+    expect(plain.onMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'hello', ephemeral: true }), false);
+  });
+
+  it('marks voice envelopes ephemeral', () => {
+    expect(voiceEnvelope('disco', 'guild', 'voice', 'user', 'alice', 'hello')).toMatchObject({
+      guildId: 'guild',
+      channelId: 'voice',
+      text: 'hello',
+      voice: true,
+      ephemeral: true,
+    });
   });
 });
 
@@ -129,6 +238,33 @@ describe('/ask permissions', () => {
       allowedMentions: { parse: [] },
     });
     expect(onMessage).not.toHaveBeenCalled();
+  });
+  it('marks a DM slash /ask envelope ephemeral', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const interaction = {
+      commandName: 'ask',
+      id: 'dm-ask',
+      guildId: null,
+      channelId: 'dm-channel',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: () => true },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Answer privately', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ChatInputCommandInteraction;
+    const handleChatInput = (
+      client as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput.bind(client);
+
+    await handleChatInput(interaction);
+
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ guildId: null, text: 'Answer privately', ephemeral: true }),
+      true,
+    );
   });
 
   it('parses slash /ask URLs before enqueueing and sends a Markdown follow-up', async () => {
@@ -318,6 +454,44 @@ describe('/ask permissions', () => {
 
     expect(interaction.followUp).not.toHaveBeenCalled();
     expect(onMessage.mock.calls[0]?.[0].context).toBeUndefined();
+  });
+
+  it('keeps parsed context ephemeral for a DM slash /ask', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'Example page',
+      pages: [{ url: 'https://example.com/page', title: 'Example page', markdown: 'Page body' }],
+      markdown: '# Example page\n\nPage body',
+      truncated: false,
+    };
+    (client as unknown as { parse: (url: string) => Promise<ParseResult> }).parse = async () => parsed;
+    const interaction = {
+      id: 'dm-ask-parsed',
+      commandName: 'ask',
+      guildId: null,
+      channelId: 'dm-channel',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: vi.fn().mockReturnValue(true) },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+      followUp: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ChatInputCommandInteraction;
+    const handle = (
+      client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> }
+    ).handleChatInput.bind(client);
+
+    await handle(interaction);
+
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ephemeral: true,
+        context: { url: parsed.url, title: parsed.title, markdown: parsed.markdown },
+      }),
+      true,
+    );
   });
 });
 
@@ -1537,10 +1711,10 @@ describe('/explain, /check and /confirm', () => {
     vi.restoreAllMocks();
   });
 
-  const makeClient = (analyze: AnalyzeRunners | null) =>
+  const makeClient = (analyze: AnalyzeRunners | null, onMessage = () => {}) =>
     new BotClient(
       { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
-      () => {},
+      onMessage,
       null,
       undefined,
       undefined,
@@ -1556,12 +1730,12 @@ describe('/explain, /check and /confirm', () => {
       analyze,
     );
 
-  const makeInteraction = (commandName: 'explain' | 'check' | 'confirm') => {
+  const makeInteraction = (commandName: 'explain' | 'check' | 'confirm', target = 'a target') => {
     const mocks = {
       commandName,
       options: {
         getString: (name: string) =>
-          name === 'claim' ? 'a claim' : name === 'target' ? 'a target' : null,
+          name === 'claim' ? 'a claim' : name === 'target' ? target : null,
       },
       reply: vi.fn(async (_options: unknown) => {}),
       deferReply: vi.fn(async () => {}),
@@ -1603,6 +1777,25 @@ describe('/explain, /check and /confirm', () => {
     if (command === 'explain') expect(analyze.explain).toHaveBeenCalledWith('a target');
     if (command === 'check') expect(analyze.check).toHaveBeenCalledWith('a target');
     if (command === 'confirm') expect(analyze.confirm).toHaveBeenCalledWith('a claim', { depth: 'quick' });
+  });
+
+  it('routes a natural-language DM /explain directly without enqueueing a turn', async () => {
+    const input = 'What are the tradeoffs of vector databases?';
+    const onMessage = vi.fn();
+    const analyze: AnalyzeRunners = {
+      explain: vi.fn(async () => ({ text: 'Explained.' })),
+      check: vi.fn(async () => ({ text: 'Checked.' })),
+      confirm: vi.fn(async () => ({ text: 'Confirmed.' })),
+    };
+    client = makeClient(analyze, onMessage);
+    const { interaction, mocks } = makeInteraction('explain', input);
+    Object.assign(mocks, { guildId: null });
+
+    await handle(client, interaction);
+
+    expect(analyze.explain).toHaveBeenCalledWith(input);
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(mocks.editReply).toHaveBeenCalledWith({ content: 'Explained.', allowedMentions: { parse: [] } });
   });
 
   it('attaches parsed Markdown to the first analysis reply when permitted', async () => {
