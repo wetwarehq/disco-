@@ -195,6 +195,8 @@ This prints only the public EVM (`0x...`) and Solana (base58) addresses and seal
 
 A target with `auto` is bought on that schedule without asking, within the same caps, and each run is reported in `channel`. `/wallet invest` with no ticker shows the targets, the schedule and recent runs, with a button that pauses or resumes all scheduled buying; an unconfirmed swap pauses its ticker until someone resumes. The ticker field suggests the allowed tickers. `disco wallet invest TICKER --usd USD --channel ID` lets Disco itself propose a purchase with the same buttons. Fund Disco's wallet with USDC and a little of the chain's own coin (ETH, POL, BNB or SOL) for network fees on each chain it buys on. `rpcUrls` is optional; set it if the public endpoints rate-limit.
 
+`/wallet retrieve ticker: [address:]` sells everything Disco holds of a ticker back to USDC by the same kind of route and pays the USDC straight to the main wallet (`MAIN_PAYOUT` in `src/tools/wallet/autoinvest/index.ts`), after an allowed person presses **Approve and sell**. `address` may only be the main wallet or one listed in `integrations.wallet.autoinvest.payoutAddresses`; any other address is refused. It works on the KyberSwap chains, not on Solana yet, and does not count towards the spend caps.
+
 `/wallet balance [chain:]` shows what Disco's wallet holds, and `/wallet receive [chain:]` shows the address to fund. Without `chain` they cover every chain Disco has a key for. Base, Polygon, Ethereum, BNB Chain (`bsc`) and Solana are built in; add any other EVM or Solana-type chain in `fleet.json`:
 
 ```json
