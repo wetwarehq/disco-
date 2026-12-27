@@ -104,23 +104,29 @@ export function parseFromTo(params: {
   let quoteAsset: string;
 
   if (fromIsUsd && !toIsUsd) {
-    // e.g. FROM $25 USDC -> TO ETH  ==>  BUY ETH with USDC
-    if (params.side && params.side !== 'buy' && params.side !== 'long') {
+    // e.g. FROM $25 USDC -> TO ETH  ==>  BUY ETH with USDC (accept explicit swap as buy)
+    if (params.side && params.side !== 'buy' && params.side !== 'long' && params.side !== 'swap') {
       throw new Error(
-        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (spending ${fromAsset} for ${toAsset} is a buy/long).`,
+        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (spending ${fromAsset} for ${toAsset} is a buy/long/swap).`,
       );
     }
-    side = params.side ?? 'buy';
+    side = params.side === 'long' ? 'long' : 'buy';
     asset = toAsset;
     quoteAsset = fromAsset;
   } else if (!fromIsUsd && toIsUsd) {
-    // e.g. FROM 50% SOL -> TO USDC  ==>  SELL SOL for USDC
-    if (params.side && params.side !== 'sell' && params.side !== 'short' && params.side !== 'close') {
+    // e.g. FROM 50% SOL -> TO USDC  ==>  SELL SOL for USDC (accept explicit swap as sell)
+    if (
+      params.side &&
+      params.side !== 'sell' &&
+      params.side !== 'short' &&
+      params.side !== 'close' &&
+      params.side !== 'swap'
+    ) {
       throw new Error(
-        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (spending ${fromAsset} for ${toAsset} is a sell/short/close).`,
+        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (spending ${fromAsset} for ${toAsset} is a sell/short/close/swap).`,
       );
     }
-    side = params.side ?? 'sell';
+    side = params.side && params.side !== 'swap' ? params.side : 'sell';
     asset = fromAsset;
     quoteAsset = toAsset;
   } else if (fromIsUsd && toIsUsd) {
