@@ -18,6 +18,7 @@ export interface Envelope {
   userName: string;
   text: string;
   attachments: Attachment[];
+  context?: { url: string; title: string; markdown: string };
   /** Spoken in a voice channel: the reply is also read aloud. */
   voice?: boolean;
   /** Number of bot/persona handoffs that produced this envelope. */

@@ -52,6 +52,7 @@ async function listen(options: {
   hook?: Partial<HookDeps> | null;
   fleet?: FleetConfig;
   answer?: HttpDeps['answer'];
+  parse?: HttpDeps['parse'];
 } = {}) {
   const answer =
     options.answer ??
@@ -60,6 +61,7 @@ async function listen(options: {
     token: httpToken,
     fleet: options.fleet ?? fleet,
     answer,
+    ...(options.parse ? { parse: options.parse } : {}),
     ...(options.hook === null ? {} : { hook: makeHookDeps(options.hook) }),
   });
   await new Promise<void>((resolve, reject) => {
@@ -118,8 +120,32 @@ describe('POST /hook', () => {
     await jsonError(await postHook(configured.url, { cmd: 'ask', args: { text: 'hello' } }, { auth: false }), 401, 'unauthorized');
   });
 
+  it('returns parsed page Markdown as context_md for hook asks', async () => {
+    const parsed = {
+      url: 'https://example.com/page',
+      title: 'Example page',
+      pages: [{ url: 'https://example.com/page', title: 'Example page', markdown: 'Page body' }],
+      markdown: '# Example page\n\nPage body',
+      truncated: false,
+    };
+    const answer = vi.fn(async (_envelope: Envelope) => ({ text: 'answer text' }));
+    const { url } = await listen({ answer, parse: async () => parsed });
+    const response = await postHook(url, {
+      cmd: 'ask',
+      args: { text: 'Explain https://example.com/page', session: 'parsed', bot: 'disco' },
+    });
+
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      cmd: 'ask',
+      reply: 'answer text',
+      context_md: parsed.markdown,
+    });
+    expect(answer.mock.calls[0]?.[0].context).toMatchObject({ url: parsed.url, markdown: parsed.markdown });
+  });
+
   it('validates JSON, command, channel, and research issue IDs before running tools', async () => {
-    const research = vi.fn(async () => 'must not run');
+    const research = vi.fn(async () => ({ text: 'must not run' }));
     const { url } = await listen({ hook: { research } });
     await jsonError(await postHook(url, '{'), 400, 'invalid JSON');
     await jsonError(await postHook(url, { cmd: 'unknown' }), 400, 'unknown command');
@@ -186,7 +212,7 @@ describe('POST /hook', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { url } = await listen({
       hook: {
-        research: vi.fn(async () => 'full report'),
+        research: vi.fn(async () => ({ text: 'full report' })),
         notifyFile: vi.fn(async () => {
           throw new Error('Discord unavailable');
         }),
@@ -205,7 +231,17 @@ describe('POST /hook', () => {
   });
 
   it('runs quick and default-deep research, validating issue IDs before execution', async () => {
-    const research = vi.fn(async (subject: string, _options?: ResearchOptions) => `report for ${subject}`);
+    const context = {
+      url: 'https://example.com/page',
+      title: 'Page title',
+      pages: 1,
+      markdown: '# Page title\n\nPage body',
+      fileName: 'context-example.com-page-title.md',
+    };
+    const research = vi.fn(async (subject: string, _options?: ResearchOptions) => ({
+      text: `report for ${subject}`,
+      context,
+    }));
     const linear = makeLinear();
     const { url } = await listen({ hook: { research, linear } });
 
@@ -218,6 +254,7 @@ describe('POST /hook', () => {
       ok: true,
       cmd: 'research',
       report: 'report for agentic routing',
+      context_md: context.markdown,
       linear: { url: 'https://linear.app/comment/1' },
     });
     expect(research).toHaveBeenNthCalledWith(1, 'agentic routing', { depth: 'deep' });
@@ -237,7 +274,7 @@ describe('POST /hook', () => {
     linear.comment.mockRejectedValueOnce(new Error('private Linear failure'));
     const { url } = await listen({
       hook: {
-        research: vi.fn(async () => 'finished report'),
+        research: vi.fn(async () => ({ text: 'finished report' })),
         linear,
       },
     });
@@ -260,7 +297,7 @@ describe('POST /hook', () => {
   it('attaches research reports to Discord using the shared filename', async () => {
     const notifyFile = vi.fn(async () => {});
     const { url } = await listen({
-      hook: { research: vi.fn(async () => 'the complete report'), notifyFile },
+      hook: { research: vi.fn(async () => ({ text: 'the complete report' })), notifyFile },
     });
     const response = await postHook(url, {
       cmd: 'research',
@@ -518,7 +555,7 @@ describe('POST /hook', () => {
     const research = vi.fn(async () => {
       markStarted();
       await pending;
-      return 'done';
+      return { text: 'done' };
     });
     const { url } = await listen({ hook: { research } });
 
@@ -547,6 +584,13 @@ describe('rubric hook commands', () => {
     overall: 0.75,
     scores: [{ id: 'WET-189', title: 'Core work', score: 0.75, reason: 'Advances core work.', cites: 'core work' }],
     weakest: { id: 'WET-189', title: 'Core work', score: 0.75, reason: 'Advances core work.', cites: 'core work' },
+    context: {
+      url: 'https://example.com/page',
+      title: 'Page title',
+      pages: 1,
+      markdown: '# Page title\n\nPage body',
+      fileName: 'context-example.com-page-title.md',
+    },
   };
 
   it('scores a named rubric and returns formatted markdown', async () => {
@@ -563,6 +607,7 @@ describe('rubric hook commands', () => {
       weakest: result.weakest,
       scores: result.scores,
       markdown: expect.stringContaining('### :from-core — 0.75'),
+      context_md: result.context!.markdown,
     });
     expect(rubric).toHaveBeenCalledWith('from-core', 'x');
   });
@@ -603,10 +648,17 @@ describe('rubric hook commands', () => {
 
 describe('analysis hook commands', () => {
   it('runs explain, check and confirm and echoes their primary outputs', async () => {
+    const context = {
+      url: 'https://example.com/page',
+      title: 'Page title',
+      pages: 1,
+      markdown: '# Page title\n\nPage body',
+      fileName: 'context-example.com-page-title.md',
+    };
     const analyze: AnalyzeRunners = {
-      explain: vi.fn(async (target) => `explanation: ${target}`),
-      check: vi.fn(async (target) => `check: ${target}`),
-      confirm: vi.fn(async (claim, options) => `${options?.depth}: ${claim}`),
+      explain: vi.fn(async (target) => ({ text: `explanation: ${target}`, context })),
+      check: vi.fn(async (target) => ({ text: `check: ${target}` })),
+      confirm: vi.fn(async (claim, options) => ({ text: `${options?.depth}: ${claim}` })),
     };
     const notify = vi.fn(async () => {});
     const { url } = await listen({ hook: { analyze, notify } });
@@ -621,6 +673,7 @@ describe('analysis hook commands', () => {
       ok: true,
       cmd: 'explain',
       output: 'explanation: GitHub PR',
+      context_md: context.markdown,
       echo: 'sent',
     });
 
@@ -669,8 +722,8 @@ describe('analysis hook commands', () => {
       explain: vi.fn(async () => {
         throw new Error('private upstream failure');
       }),
-      check: vi.fn(async () => 'checked'),
-      confirm: vi.fn(async () => 'confirmed'),
+      check: vi.fn(async () => ({ text: 'checked' })),
+      confirm: vi.fn(async () => ({ text: 'confirmed' })),
     };
     const configured = await listen({ hook: { analyze } });
     const failed = await postHook(configured.url, { cmd: 'explain', args: { target: 'x' } });
@@ -690,12 +743,12 @@ describe('analysis hook commands', () => {
     const pending = new Promise<void>((resolve) => (release = resolve));
     const started = new Promise<void>((resolve) => (markStarted = resolve));
     const analyze: AnalyzeRunners = {
-      explain: vi.fn(async () => 'explained'),
-      check: vi.fn(async () => 'checked'),
+      explain: vi.fn(async () => ({ text: 'explained' })),
+      check: vi.fn(async () => ({ text: 'checked' })),
       confirm: vi.fn(async () => {
         markStarted();
         await pending;
-        return 'confirmed';
+        return { text: 'confirmed' };
       }),
     };
     const { url } = await listen({ hook: { analyze } });

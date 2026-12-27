@@ -1,5 +1,7 @@
 import type { Fetch } from '../context/github.js';
 import { RESEARCH_PROMPT } from './research-prompt.js';
+import type { ParseResult } from './parse.js';
+import { citedPageBlock, parseFirstUrl, parsedContext, type ParsedTextResult } from './parse-run.js';
 
 const ARXIV_URL = 'https://export.arxiv.org/api/query';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
@@ -27,6 +29,7 @@ export interface ResearchDeps {
   alphaxivApiKey?: string;
   fetchFn?: Fetch;
   now?: () => Date;
+  parse?: (url: string) => Promise<ParseResult>;
 }
 
 export interface ResearchOptions {
@@ -289,10 +292,19 @@ export async function gatherSources(
   return { sources, hasCodeText };
 }
 
-export async function research(subject: string, deps: ResearchDeps, options: ResearchOptions = {}): Promise<string> {
+export async function research(
+  subject: string,
+  deps: ResearchDeps,
+  options: ResearchOptions = {},
+): Promise<ParsedTextResult> {
   const fetchFn = deps.fetchFn ?? fetch;
   const depth = options.depth ?? 'deep';
-  const { sources, hasCodeText } = await gatherSources(subject, deps, depth);
+  const [gathered, parsed] = await Promise.all([
+    gatherSources(subject, deps, depth),
+    deps.parse ? parseFirstUrl(subject, deps.parse).catch(() => null) : Promise.resolve(null),
+  ]);
+  const sources = [parsed ? citedPageBlock(parsed) : '', gathered.sources].filter(Boolean).join('\n\n');
+  const { hasCodeText } = gathered;
   const date = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
   const userContent =
     `SUBJECT: ${subject}\nDATE: ${date}\n\nSOURCES:\n${sources}` +
@@ -321,5 +333,5 @@ export async function research(subject: string, deps: ResearchDeps, options: Res
   }
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content.trim()) throw new Error('empty OpenRouter response');
-  return content.trim();
+  return { text: content.trim(), ...(parsed ? { context: parsedContext(parsed) } : {}) };
 }

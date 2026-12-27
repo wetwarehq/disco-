@@ -7,6 +7,7 @@ import type { FleetConfig } from '../fleet/config.js';
 import { formatGitHubEvent } from '../integrations/github-events.js';
 import { formatLinearEvent } from '../integrations/linear-events.js';
 import type { Route } from '../router/rules.js';
+import type { ParseResult } from '../tools/parse.js';
 import { runHttpAsk } from './ask.js';
 import { handleHookRequest, type HookDeps } from './hook.js';
 import { authorized, HttpError, MAX_BODY, readBody, readJson, sendJson, type AnswerResult } from './shared.js';
@@ -20,6 +21,7 @@ export interface HttpDeps {
   hook?: HookDeps;
   fleet: FleetConfig;
   answer: (e: Envelope, r: Route) => Promise<AnswerResult>;
+  parse?: (url: string) => Promise<ParseResult>;
   setup?: SetupDeps;
   linearWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   githubWebhook?: { secret: string; notify: (content: string) => Promise<void> };
@@ -195,7 +197,13 @@ async function handle(
     return;
   }
   if (pathname === '/hook') {
-    await handleHookRequest(req, res, deps.hook, { fleet: deps.fleet, answer: deps.answer }, busy);
+    await handleHookRequest(
+      req,
+      res,
+      deps.hook,
+      { fleet: deps.fleet, answer: deps.answer, ...(deps.parse ? { parse: deps.parse } : {}) },
+      busy,
+    );
     return;
   }
   if (pathname !== '/ask') {

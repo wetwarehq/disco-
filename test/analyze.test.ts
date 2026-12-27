@@ -1,9 +1,10 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CHECK_PROMPT, CONFIRM_PROMPT, EXPLAIN_PROMPT } from '../src/tools/analyze-prompts.js';
 import { check, confirm, explain, extractUrl } from '../src/tools/analyze.js';
 import { fetchPublicText, nodeFetchForTest } from '../src/tools/fetch-url.js';
+import type { ParseResult } from '../src/tools/parse.js';
 
 function chatResponse(content: string): Response {
   return Response.json({ choices: [{ message: { content } }] });
@@ -12,6 +13,14 @@ function chatResponse(content: string): Response {
 function atomEntry(id: string, title: string, summary: string): string {
   return `<entry><id>https://arxiv.org/abs/${id}</id><title>${title}</title><published>2024-01-02T00:00:00Z</published><summary>${summary}</summary></entry>`;
 }
+
+const parsedPage: ParseResult = {
+  url: 'https://example.com/article',
+  title: 'Example article',
+  pages: [{ url: 'https://example.com/article', title: 'Example article', markdown: 'Page content.' }],
+  markdown: '# Example article\n\nPage content.',
+  truncated: false,
+};
 
 describe('analyze tools', () => {
   it.each([
@@ -25,6 +34,7 @@ describe('analyze tools', () => {
   it('resolves a pull request and explains it with the conversation model', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     let chatBody: Record<string, unknown> | undefined;
+    const parse = vi.fn(async () => parsedPage);
     const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       calls.push({ url, init });
@@ -44,8 +54,9 @@ describe('analyze tools', () => {
         model: 'openrouter/conversation-model',
         githubToken: 'github-token',
         fetchFn,
+        parse,
       }),
-    ).resolves.toBe('A plain-language explanation.');
+    ).resolves.toEqual({ text: 'A plain-language explanation.' });
 
     const messages = chatBody?.messages as { role: string; content: string }[];
     expect(chatBody).toMatchObject({ model: 'conversation-model', temperature: 0 });
@@ -62,6 +73,73 @@ describe('analyze tools', () => {
       'https://openrouter.ai/api/v1/chat/completions',
     ]);
     expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe('Bearer github-token');
+    expect(parse).not.toHaveBeenCalled();
+  });
+
+  it('uses parsed Markdown for a URL in a sentence and returns its context without web search', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const parse = async (url: string) => {
+      expect(url).toBe(parsedPage.url);
+      return parsedPage;
+    };
+    const fetchFn = (async (_request: string | URL | Request, init?: RequestInit) => {
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Parsed explanation.');
+    }) as typeof fetch;
+
+    await expect(
+      explain('Please explain this https://example.com/article.', {
+        apiKey: 'key',
+        model: 'conversation',
+        fetchFn,
+        parse,
+      }),
+    ).resolves.toEqual({
+      text: 'Parsed explanation.',
+      context: {
+        url: parsedPage.url,
+        title: parsedPage.title,
+        pages: 1,
+        markdown: parsedPage.markdown,
+        fileName: 'context-example.com-example-article.md',
+      },
+    });
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toContain('REQUEST: Please explain this https://example.com/article.');
+    expect(messages[1]?.content).toContain('TARGET (page: Example article):');
+    expect(messages[1]?.content).toContain('Page content.');
+    expect(chatBody).not.toHaveProperty('plugins');
+  });
+
+  it('falls back from a failed parser and fetch to the web plugin', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const errors: string[] = [];
+    const originalError = console.error;
+    console.error = (message: unknown) => errors.push(String(message));
+    const fetchFn = (async (request: string | URL | Request, init?: RequestInit) => {
+      if (String(request) === 'https://example.com/article') throw new Error('public fetch failed');
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Web fallback.');
+    }) as typeof fetch;
+    try {
+      const result = await explain('Explain https://example.com/article', {
+        apiKey: 'key',
+        model: 'conversation',
+        fetchFn,
+        parse: async () => {
+          throw new Error('parser failed');
+        },
+      });
+      expect(result).toEqual({ text: 'Web fallback.' });
+    } finally {
+      console.error = originalError;
+    }
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toBe(
+      'REQUEST: Explain https://example.com/article\n\nThe linked page could not be fetched directly; use web results for it.',
+    );
+    expect(chatBody).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
+    expect(errors).toEqual(['parser failed', 'public fetch failed']);
   });
 
   it('fetches a URL in a sentence and sends its page as a target without web search', async () => {
@@ -77,7 +155,9 @@ describe('analyze tools', () => {
       return chatResponse('Explained page.');
     }) as typeof fetch;
 
-    await expect(explain(input, { apiKey: 'key', model: 'conversation', fetchFn })).resolves.toBe('Explained page.');
+    await expect(explain(input, { apiKey: 'key', model: 'conversation', fetchFn })).resolves.toEqual({
+      text: 'Explained page.',
+    });
     const messages = chatBody?.messages as { role: string; content: string }[];
     expect(messages[1]?.content).toContain(`REQUEST: ${input}`);
     expect(messages[1]?.content).toContain('TARGET (page: Example article):');
@@ -388,7 +468,7 @@ describe('analyze tools', () => {
         linear,
         fetchFn,
       }),
-    ).resolves.toBe('### check: no issues found');
+    ).resolves.toEqual({ text: '### check: no issues found' });
 
     const messages = chatBody?.messages as { role: string; content: string }[];
     expect(chatBody).toMatchObject({ model: 'engineering-model', temperature: 0 });
@@ -396,6 +476,30 @@ describe('analyze tools', () => {
     expect(messages[1]?.content).toContain('TARGET (issue: WET-189: Core work):');
     expect(messages[1]?.content).toContain('The issue design.');
     expect(chatBody).not.toHaveProperty('plugins');
+  });
+
+  it('checks a parsed URL as a page target and returns context', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Page check.');
+    }) as typeof fetch;
+    const parse = async () => parsedPage;
+
+    await expect(
+      check('https://example.com/article', {
+        apiKey: 'key',
+        model: 'engineering',
+        fetchFn,
+        parse,
+      }),
+    ).resolves.toMatchObject({
+      text: 'Page check.',
+      context: { url: parsedPage.url, title: parsedPage.title, markdown: parsedPage.markdown },
+    });
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toContain('TARGET (page: Example article):');
+    expect(messages[1]?.content).toContain('Page content.');
   });
 
   it('confirms a claim with gathered sources, the planning model and web search', async () => {
@@ -419,7 +523,7 @@ describe('analyze tools', () => {
           now: () => new Date('2025-10-02T12:00:00.000Z'),
         },
       ),
-    ).resolves.toBe('### confirm: Confirmed');
+    ).resolves.toEqual({ text: '### confirm: Confirmed' });
 
     const messages = chatBody?.messages as { role: string; content: string }[];
     expect(chatBody).toMatchObject({
@@ -430,6 +534,28 @@ describe('analyze tools', () => {
     expect(messages[0]).toEqual({ role: 'system', content: CONFIRM_PROMPT });
     expect(messages[1]?.content).toContain('CLAIM: Neural systems improve planning\nDATE: 2025-10-02\n\nSOURCES:');
     expect(messages[1]?.content).toContain('[arXiv 2401.12345] A relevant paper');
+  });
+
+  it('prepends a cited parsed page to confirmation sources and returns context', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).startsWith('https://export.arxiv.org/')) return new Response('<feed></feed>');
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Confirmed with the page.');
+    }) as typeof fetch;
+    const result = await confirm(
+      'Check this page https://example.com/article',
+      {
+        apiKey: 'key',
+        model: 'planning',
+        fetchFn,
+        parse: async () => parsedPage,
+      },
+    );
+
+    expect(result.context).toMatchObject({ url: parsedPage.url, title: parsedPage.title });
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(messages[1]?.content).toContain(`CITED PAGE (${parsedPage.title}, ${parsedPage.url}):\n${parsedPage.markdown}`);
   });
 
   it.each([

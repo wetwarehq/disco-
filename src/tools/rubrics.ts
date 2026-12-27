@@ -1,6 +1,9 @@
 import type { LinearClient } from './linear.js';
 import { ISSUE_ID } from './linear.js';
 import { RUBRIC_PROMPT } from './rubric-prompt.js';
+import { parseFirstUrl, parsedContext, type ParsedContext } from './parse-run.js';
+import type { ParseResult } from './parse.js';
+import { extractUrl } from './url-utils.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const GITHUB_API_URL = 'https://api.github.com';
@@ -29,6 +32,7 @@ export interface RubricTarget {
   kind: 'text' | 'issue' | 'pr' | 'repo' | 'post' | 'page';
   label: string;
   text: string;
+  context?: ParsedContext;
 }
 
 export interface RubricScore {
@@ -46,6 +50,7 @@ export interface RubricResult {
   overall: number;
   scores: RubricScore[];
   weakest: RubricScore;
+  context?: ParsedContext;
 }
 
 type RubricLinear = Pick<LinearClient, 'issueComments' | 'issue'>;
@@ -219,11 +224,13 @@ export async function resolveTarget(
     githubToken?: string;
     fetchFn?: typeof fetch;
     linear?: IssueLinear;
+    parse?: (url: string) => Promise<ParseResult>;
   } = {},
 ): Promise<RubricTarget> {
   const target = input.trim();
   if (!target) throw new Error('empty target');
   const fetchFn = options.fetchFn ?? fetch;
+  const urlInput = extractUrl(target) ?? target;
 
   if (ISSUE_ID.test(target.toUpperCase()) && options.linear) {
     try {
@@ -245,7 +252,7 @@ export async function resolveTarget(
 
   let url: URL | null = null;
   try {
-    url = new URL(target);
+    url = new URL(urlInput);
   } catch {}
   if (url?.protocol === 'https:' && url.hostname.toLowerCase() === 'github.com') {
     const pull = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/(?:files|commits|checks)(?:\/.*)?)?\/?$/.exec(url.pathname);
@@ -283,6 +290,20 @@ export async function resolveTarget(
         text: cappedTarget(await readme.text(), MAX_TARGET_TEXT),
       };
     }
+  }
+
+  if (options.parse) {
+    try {
+      const parsed = await parseFirstUrl(target, options.parse);
+      if (parsed) {
+        return {
+          kind: 'page',
+          label: parsed.title,
+          text: cappedTarget(parsed.markdown, MAX_TARGET_TEXT),
+          context: parsedContext(parsed),
+        };
+      }
+    } catch {}
   }
 
   return { kind: 'text', label: capped(target, 60), text: cappedTarget(target, MAX_TARGET_TEXT) };
@@ -389,6 +410,7 @@ export async function scoreRubric(
     overall,
     scores,
     weakest,
+    ...(target.context ? { context: target.context } : {}),
   };
 }
 

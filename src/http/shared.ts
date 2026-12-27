@@ -8,6 +8,7 @@ export const MAX_BODY = 64 * 1024;
 export interface AnswerResult {
   text: string;
   app?: { id: string; url: string };
+  context?: Envelope['context'];
 }
 
 export class HttpError extends Error {

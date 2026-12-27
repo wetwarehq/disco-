@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchPublicText, isPublicAddress } from '../src/tools/fetch-url.js';
+import { fetchPublicDocument, fetchPublicText, isPublicAddress } from '../src/tools/fetch-url.js';
 
 function response(
   body: string | null,
@@ -95,6 +95,22 @@ describe('public URL fetching', () => {
       text: 'Fish & Chips Hello <world> 😀',
     });
     expect(userAgent).toBe('disco-explain/1.0 (+https://github.com/wetwarehq/disco-)');
+  });
+
+  it('returns the final URL, media type and decoded body from fetchPublicDocument', async () => {
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/start') {
+        return response(null, 'text/html', 302, { location: '/final' });
+      }
+      return response('<title>Page</title><p>Body</p>', 'text/html; charset=utf-8');
+    };
+
+    await expect(fetchPublicDocument('https://93.184.216.34/start', fetchImpl)).resolves.toEqual({
+      url: 'https://93.184.216.34/final',
+      contentType: 'text/html',
+      body: '<title>Page</title><p>Body</p>',
+    });
   });
 
   it('strips many unclosed script tags in linear time', async () => {

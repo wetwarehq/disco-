@@ -184,6 +184,32 @@ describe('resolveTarget', () => {
     await expect(resolveTarget('GPT-4', { linear: empty as never })).resolves.toEqual(expected);
   });
 
+  it('parses ordinary URL targets as pages and carries context through scoring', async () => {
+    const parsed = {
+      url: 'https://example.com/page',
+      title: 'Page title',
+      pages: [{ url: 'https://example.com/page', title: 'Page title', markdown: 'Body' }],
+      markdown: '# Page title\n\nBody',
+      truncated: false,
+    };
+    const target = await resolveTarget('Please read https://example.com/page.', {
+      parse: async () => parsed,
+    });
+
+    expect(target).toMatchObject({
+      kind: 'page',
+      label: 'Page title',
+      text: '# Page title\n\nBody',
+      context: {
+        url: parsed.url,
+        title: parsed.title,
+        pages: 1,
+        markdown: parsed.markdown,
+        fileName: 'context-example.com-page-title.md',
+      },
+    });
+  });
+
   it.each([
     '/files',
     '/commits',
