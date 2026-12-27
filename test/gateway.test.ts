@@ -1025,11 +1025,14 @@ describe('/issue and /comment', () => {
       linear,
     );
 
-  const makeInteraction = (commandName: string, values: Record<string, string | null>) => ({
+  const makeInteraction = (subcommand: string, values: Record<string, string | null>) => ({
     interaction: {
-      commandName,
+      commandName: 'issue',
       user: { username: 'alice' },
-      options: { getString: (name: string) => values[name] ?? null },
+      options: {
+        getSubcommand: () => subcommand,
+        getString: (name: string) => values[name] ?? null,
+      },
       reply: vi.fn(async (_options: unknown) => {}),
       deferReply: vi.fn(async () => {}),
       editReply: vi.fn(async (_options: unknown) => {}),
@@ -1047,7 +1050,7 @@ describe('/issue and /comment', () => {
     const createIssue = vi.fn(async () => ({ identifier: 'WET-123', url: 'https://linear.app/issue/WET-123' }));
     const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
     client = makeClient({ client: { createIssue, comment }, teamKey: 'WET' });
-    const { interaction } = makeInteraction('issue', { title: 'A title', description: 'A description' });
+    const { interaction } = makeInteraction('create', { title: 'A title', description: 'A description' });
 
     await handle(client, interaction);
 
@@ -1094,7 +1097,7 @@ describe('/issue and /comment', () => {
 
     await client.destroy();
     client = makeClient(null);
-    const unconfigured = makeInteraction('issue', { title: 'A title', description: null });
+    const unconfigured = makeInteraction('create', { title: 'A title', description: null });
     await handle(client, unconfigured.interaction);
     expect(unconfigured.interaction.reply).toHaveBeenCalledWith({
       content: "Linear isn't configured.",
@@ -1112,7 +1115,7 @@ describe('/issue and /comment', () => {
       comment: vi.fn(async () => ({ url: 'https://linear.app/comment/1' })),
     };
     client = makeClient({ client: api, teamKey: 'WET' });
-    const { interaction } = makeInteraction('issue', { title: 'A title', description: null });
+    const { interaction } = makeInteraction('create', { title: 'A title', description: null });
 
     await handle(client, interaction);
 
@@ -3476,12 +3479,13 @@ describe('/linear and natural-language Linear writes', () => {
 
   function interaction(subcommand: string, values: Record<string, string | null>) {
     return {
-      commandName: 'linear',
+      commandName: 'issue',
       user: { id: 'discord-user', username: 'alice', globalName: 'Alice' },
       options: {
         getSubcommand: () => subcommand,
         getString: (name: string) => values[name] ?? null,
       },
+      reply: vi.fn(async () => {}),
       deferReply: vi.fn(async () => {}),
       editReply: vi.fn(async () => {}),
       followUp: vi.fn(async () => {}),

@@ -46,17 +46,21 @@ export const COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName('issue')
-    .setDescription('Create a Linear issue')
-    .addStringOption((option) => option.setName('title').setDescription('Issue title').setRequired(true).setMaxLength(200))
-    .addStringOption((option) => option.setName('description').setDescription('Issue description').setMaxLength(4000)),
-  new SlashCommandBuilder()
-    .setName('comment')
-    .setDescription('Comment on a Linear issue')
-    .addStringOption((option) => option.setName('issue').setDescription('Issue identifier, such as WET-198').setRequired(true))
-    .addStringOption((option) => option.setName('text').setDescription('Comment text').setRequired(true).setMaxLength(4000)),
-  new SlashCommandBuilder()
-    .setName('linear')
-    .setDescription('Read and update Linear issues')
+    .setDescription('Create, read, comment on, and update Linear issues')
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('create')
+        .setDescription('Create a Linear issue')
+        .addStringOption((option) => option.setName('title').setDescription('Issue title').setRequired(true).setMaxLength(200))
+        .addStringOption((option) => option.setName('description').setDescription('Issue description').setMaxLength(4000)),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('comment')
+        .setDescription('Comment on a Linear issue')
+        .addStringOption((option) => option.setName('issue').setDescription('Issue identifier, such as WET-198').setRequired(true))
+        .addStringOption((option) => option.setName('text').setDescription('Comment text').setRequired(true).setMaxLength(4000)),
+    )
     .addSubcommand((subcommand) =>
       subcommand
         .setName('view')
@@ -438,78 +442,9 @@ export const COMMANDS = [
     .addSubcommand((sub) => sub.setName('limits').setDescription('Show spend caps, 24h usage, and pause state'))
     .addSubcommand((sub) => sub.setName('pause').setDescription('Pause all trading writes'))
     .addSubcommand((sub) => sub.setName('resume').setDescription('Resume trading writes')),
-  new SlashCommandBuilder()
-    .setName('ensemble')
-    .setDescription('Manage collaborative [agent]ensemble rooms')
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('start')
-        .setDescription('Create an ensemble room for this channel or thread')
-        .addStringOption((option) => option.setName('topic').setDescription('Optional room topic').setMaxLength(300))
-        .addStringOption((option) => option.setName('room').setDescription('Optional custom room ID (lowercase slug)')),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('status')
-        .setDescription('Show active ensemble room details')
-        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand.setName('list').setDescription('List active ensemble rooms'),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('pad-read')
-        .setDescription('Read the shared rustpad scratchpad for a room')
-        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('pad-append')
-        .setDescription('Append text to the shared rustpad scratchpad')
-        .addStringOption((option) => option.setName('text').setDescription('Text to append').setRequired(true).setMaxLength(4000))
-        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('tunnel')
-        .setDescription('Expose a local port via bore [A2A] for this room')
-        .addIntegerOption((option) =>
-          option
-            .setName('port')
-            .setDescription('Local TCP port to tunnel (1-65535)')
-            .setRequired(true)
-            .setMinValue(1)
-            .setMaxValue(65535),
-        )
-        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('terminal')
-        .setDescription('Start a shared sshx [A2A:code] terminal for this room')
-        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('surface')
-        .setDescription('Publish a Percival [A2H] + JAX.js [Aa] Activity notebook for this room')
-        .addStringOption((option) => option.setName('title').setDescription('Optional notebook title').setMaxLength(120))
-        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('workspace')
-        .setDescription('Provision a Firecracker [/A] (or Docker fallback) workspace for this room')
-        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
-    )
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName('stop')
-        .setDescription('Close an active ensemble room')
-        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
-    ),
 ].map((command) => command.toJSON());
+
+const OBSOLETE_COMMANDS = new Set(['roll-images', 'ensemble', 'linear', 'comment']);
 
 export async function registerCommands(commands: {
   create(def: ApplicationCommandDataResolvable): Promise<unknown>;
@@ -520,14 +455,25 @@ export async function registerCommands(commands: {
     try {
       const registered = await commands.fetch();
       for (const command of registered.values()) {
-        if (command.name === 'roll-images') await commands.delete(command.id);
+        if (!OBSOLETE_COMMANDS.has(command.name)) continue;
+        try {
+          await commands.delete(command.id);
+        } catch (error) {
+          console.log(
+            JSON.stringify({
+              t: new Date().toISOString(),
+              msg: 'obsolete slash command removal failed',
+              command: command.name,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
       }
     } catch (error) {
       console.log(
         JSON.stringify({
           t: new Date().toISOString(),
           msg: 'obsolete slash command removal failed',
-          command: 'roll-images',
           error: error instanceof Error ? error.message : String(error),
         }),
       );

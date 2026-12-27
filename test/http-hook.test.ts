@@ -467,6 +467,43 @@ describe('POST /hook', () => {
     await jsonError(await postHook(url, { cmd: 'linear', args: { op: 'remove' } }), 400, 'unknown linear op');
   });
 
+  it('folds Linear comment and managed operations under cmd: issue', async () => {
+    const ops = {
+      comment: vi.fn(async () => ({ url: 'https://linear.app/comment/folded' })),
+      update: vi.fn(async () => ({
+        identifier: 'WET-198',
+        url: 'https://linear.app/issue/WET-198',
+        summary: ['state → In Review'],
+      })),
+    } as unknown as LinearOps;
+    const { url } = await listen({ hook: { linearOps: ops } });
+
+    const commentRes = await postHook(url, {
+      cmd: 'issue',
+      args: { op: 'comment', issue: 'wet-198', text: 'Folded comment' },
+    });
+    expect(commentRes.status).toBe(200);
+    expect(await commentRes.json()).toEqual({
+      ok: true,
+      cmd: 'issue',
+      url: 'https://linear.app/comment/folded',
+    });
+    expect(ops.comment).toHaveBeenCalledWith({ name: 'hook' }, 'WET-198', 'Folded comment');
+
+    const updateRes = await postHook(url, {
+      cmd: 'issue',
+      args: { op: 'update', issue: 'WET-198', status: 'In Review' },
+    });
+    expect(updateRes.status).toBe(200);
+    expect(await updateRes.json()).toMatchObject({
+      ok: true,
+      cmd: 'issue',
+      identifier: 'WET-198',
+      summary: ['state → In Review'],
+    });
+    expect(ops.update).toHaveBeenCalledWith({ name: 'hook' }, 'WET-198', { state: 'In Review' });
+  });
+
   it('returns 503 when command dependencies or the Linear team are missing', async () => {
     const { url } = await listen();
     const unavailable = [

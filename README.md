@@ -68,8 +68,7 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `research` | `subject`, optional `depth` (`quick` or `deep`) and Linear `issue` |
 | `rubric` | rubric `name` and a text, Linear issue ID, GitHub PR, or repository URL |
 | `rubrics` | list configured rubric callsigns |
-| `issue` | `title`, optional `description` |
-| `comment` | Linear `issue` and `text` |
+| `issue` | `op` (`create`, `comment`, `view`, `search`, `update`, `edit-comment`, `archive`, `unarchive`, `projects`, `cycles`, `docs`; defaults to `create`) and operation args (`title`, `description`, `issue`, `text`, etc.) |
 | `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
 | `recurse` | `feature`, `source` (`antigravity` or `prime-intellect`), optional allowed `repo` |
 | `invest` | `op` (`wallet`, `limits`, `balances`, `positions`, `orders`, `quote`, `status`), optional `venue` (`coinbase`, `rainbow`, `hyperliquid`), `asset`, `amount` (fixed or `%`), `side`, `quote`, `id` |
@@ -216,9 +215,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/roll scene? image? count?` | Read a physics scene into an interactive branching story; `count` defaults to 3 deterministic shot prompts. |
 | `/video prompt style?` | Produce a short photoreal, pseudoreal, or anime video. |
 | `/image prompt style?` | Generate a photoreal, pseudoreal, or anime image. |
-| `/issue title description?` | Create an issue in `defaults.linearTeam`. |
-| `/comment issue text` | Add a comment to a Linear issue. |
-| `/linear view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Read and update Linear issues, projects, cycles and documents. |
+| `/issue create|comment|view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Create, comment on, read, and update Linear issues, projects, cycles and documents. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/recurse feature source repo?` | Research a feature from Antigravity or Prime Intellect, publish a spec, then build it in an allowed repository. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
@@ -237,11 +234,13 @@ Research threads use three kebab-case slug words followed by one emoji, for exam
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll <scene>` for a screenplay-style narrative roll, `@disco roll-images <text>` to keep the image-only prompt behavior, or `@disco video <text>` / `@disco image <text>` to create media. `/roll` uses the pinned Water checkout at `/opt/disco/vendor/water` by default (`WATER_PATH` can override it); its deterministic shot prompts appear with each Fountain scene, and the closing message attaches Markdown and Fountain screenplays. If Water cannot read a moving body, the command falls back to image-only prompts. Prefix video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style.
 
-`/issue`, `/comment`, and `/linear` require `LINEAR_API_KEY`; `/issue` also requires `defaults.linearTeam`. `/linear update` resolves status, assignee, labels, projects, cycles and parent issues by name, and `none` clears nullable fields. Archive is the strongest available action; Disco has no delete operation.
+`/issue` requires `LINEAR_API_KEY`; `/issue create` also requires `defaults.linearTeam`. `/issue update` resolves status, assignee, labels, projects, cycles and parent issues by name, and `none` clears nullable fields. Archive is the strongest available action; Disco has no delete operation.
 
 When a mentioned request clearly asks to change a named Linear issue, Disco can plan up to five update, archive, unarchive or comment operations. Questions and ambiguous requests continue through ordinary chat. Writes are attributed with `— <actor> via disco`; update/archive actions also add an audit comment, and the Linear webhook echoes its events. To map Discord accounts for the `"me"` assignee, configure `integrations.linear.users` as Discord user IDs to Linear names or email addresses. Hook actors use the Linear viewer as `"me"` when no mapping exists.
 
-The same operations are available from the authenticated hook as `{"cmd":"linear","args":{"op":"view","issue":"WET-1"}}` and from the CLI, for example `disco linear update WET-1 --status "In Review" --add-label bug`. The CLI accepts repeatable `--add-label` and `--remove-label` flags; hook label arguments accept arrays or comma-separated strings. Optional hook channel echo is available with `--channel ID`.
+The same operations are available from the authenticated hook as `{"cmd":"issue","args":{"op":"view","issue":"WET-1"}}` (with legacy `comment` and `linear` aliases retained) and from the CLI, for example `disco issue update WET-1 --status "In Review" --add-label bug`. The CLI accepts repeatable `--add-label` and `--remove-label` flags; hook label arguments accept arrays or comma-separated strings. Optional hook channel echo is available with `--channel ID`.
+
+Ensemble rooms run automatically in the background (no explicit `/ensemble` Discord slash command): when a coordinator delegates to personas in a non-ephemeral turn, Disco provisions or reuses a channel/thread room, mirrors handoffs to the shared Rustpad when `RUSTPAD_URL` is configured, injects room context into delegated turns, and periodically prunes expired rooms and resources.
 
 `/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel. `/recurse` accepts a feature, source (`antigravity` or `prime-intellect`), and optional allowed repository (default `wetwareorg/web`). It posts its research spec in a thread, asks GitHubBuilds to implement it, records a lesson and optional Git1 ledger entry, then runs `/check` on the opened PR. Both commands are unavailable in temp mode.
 
