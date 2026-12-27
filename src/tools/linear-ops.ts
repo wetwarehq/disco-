@@ -156,7 +156,7 @@ export class LinearOps {
     }
     const byName = await this.client.userForDiscord(actor.name);
     if (byName) return `id:${byName.id}`;
-    if (actor.name.toLowerCase() === 'hook') return `id:${await this.client.viewerId()}`;
+    if (!actor.discordId) return `id:${await this.client.viewerId()}`;
     throw new LinearResolveError("I don't know your Linear account; name the person instead.");
   }
 

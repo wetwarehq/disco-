@@ -49,9 +49,19 @@ describe('LinearOps', () => {
     expect(matched.update).toHaveBeenCalledWith('WET-198', { assignee: 'id:name-id' });
 
     const unknown = fakeClient({ userForDiscord: vi.fn(async () => null) });
-    await expect(new LinearOps(unknown).update({ name: 'someone' }, 'WET-198', { assignee: 'me' })).rejects.toThrow(
-      "I don't know your Linear account; name the person instead.",
-    );
+    await expect(
+      new LinearOps(unknown).update({ name: 'someone', discordId: 'discord-unknown' }, 'WET-198', { assignee: 'me' }),
+    ).rejects.toThrow("I don't know your Linear account; name the person instead.");
+  });
+
+  it('does not use the viewer fallback for a Discord user named hook', async () => {
+    const client = fakeClient({ userForDiscord: vi.fn(async () => null) });
+    const ops = new LinearOps(client);
+
+    await expect(
+      ops.update({ name: 'hook', discordId: 'discord-1' }, 'WET-198', { assignee: 'me' }),
+    ).rejects.toThrow("I don't know your Linear account; name the person instead.");
+    expect(client.viewerId).not.toHaveBeenCalled();
   });
 
   it('keeps a successful write result and marks audit comment failures', async () => {
