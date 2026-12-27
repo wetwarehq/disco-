@@ -3,6 +3,7 @@ import {
   ApplicationFlagsBitField,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   Client,
   ComponentType,
   EmbedBuilder,
@@ -358,6 +359,7 @@ export function personaForUsername(username: string, personas: PersonaConfig[]):
 export function toEnvelope(bot: string, m: Message): Envelope {
   const thread = m.channel.isThread() ? m.channel : null;
   const isDm = m.guildId === null;
+  const isPrivateThread = thread?.type === ChannelType.PrivateThread;
   return {
     id: `${bot}:${m.id}`,
     bot,
@@ -370,6 +372,7 @@ export function toEnvelope(bot: string, m: Message): Envelope {
     text: isDm ? stripDotPrefix(m.cleanContent) : m.cleanContent,
     attachments: [...m.attachments.values()].map((a) => ({ name: a.name, url: a.url, contentType: a.contentType ?? undefined })),
     ...(isDm ? { ephemeral: true } : {}),
+    ...(isPrivateThread ? { privateThread: true } : {}),
     hops: 0,
   };
 }

@@ -154,7 +154,7 @@ export class ThreadSheafService {
    * refreshes exact nomenclature + masked-prose embedding, and persists to SQLite.
    */
   updateThread(e: Envelope, reply: string, opts: { title?: string } = {}): Promise<ThreadStalk | null> {
-    if (!this.config.enabled || e.ephemeral || e.voice || !e.guildId) {
+    if (!this.config.enabled || e.ephemeral || e.privateThread || e.voice || !e.guildId) {
       return Promise.resolve(null);
     }
     const key = threadKeyOf(e);
@@ -258,7 +258,7 @@ export class ThreadSheafService {
    */
   async mutualContext(e: Envelope): Promise<MutualContextResult> {
     const empty: MutualContextResult = { markdown: '', neighbors: [], totalEnergy: 0, diffusedStalk: null };
-    if (!this.config.enabled || e.ephemeral || !e.guildId) return empty;
+    if (!this.config.enabled || e.ephemeral || e.privateThread || !e.guildId) return empty;
     const selfKey = threadKeyOf(e);
     if (!selfKey) return empty;
 
