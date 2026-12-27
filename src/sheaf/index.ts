@@ -482,12 +482,18 @@ export class ThreadSheafService {
   }
 
   unlink(keyOrIdA: string, keyOrIdB: string, guildId?: string): boolean {
-    const resolve = (keyOrId: string): string =>
-      this.inspect(keyOrId, guildId)?.threadKey ??
-      (guildId && !keyOrId.startsWith('thread:') ? `thread:${guildId}:${keyOrId}` : keyOrId);
-    const a = resolve(keyOrIdA);
-    const b = resolve(keyOrIdB);
-    if (a === b) return false;
+    const stalkA = this.inspect(keyOrIdA, guildId);
+    const stalkB = this.inspect(keyOrIdB, guildId);
+    const resolvedGuild = guildId ?? stalkA?.guildId ?? stalkB?.guildId;
+    const resolve = (keyOrId: string, stalk: ThreadStalk | null): string | null => {
+      if (stalk) return stalk.threadKey;
+      if (keyOrId.startsWith('thread:')) return keyOrId;
+      if (resolvedGuild) return `thread:${resolvedGuild}:${keyOrId}`;
+      return null;
+    };
+    const a = resolve(keyOrIdA, stalkA);
+    const b = resolve(keyOrIdB, stalkB);
+    if (!a || !b || a === b) return false;
     this.store.unlink(a, b, this.now());
     return true;
   }

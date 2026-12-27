@@ -975,7 +975,9 @@ async function runCommand(
       const b = requiredString(args, 'b', 128).trim();
       const guild = optionalString(args, 'guild', 32);
       const ok = deps.sheaf.unlink(a, b, guild);
-      if (!ok) throw new HttpError(400, 'cannot unlink a thread from itself');
+      if (!ok) {
+        throw new HttpError(400, 'cannot unlink threads (provide guild when unlinking unindexed thread IDs)');
+      }
       const primary = `Unlinked threads ${a} and ${b}.`;
       return { status: 200, fields: { unlinked: true, output: primary }, primary };
     }
