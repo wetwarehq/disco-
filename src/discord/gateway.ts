@@ -493,6 +493,9 @@ export class BotClient {
     > | null = null,
     private routesWithoutMention: (e: Envelope) => boolean = () => false,
     private ensemble: EnsembleManager | null = null,
+    private publishEnsembleSurface:
+      | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
+      | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -1322,10 +1325,32 @@ export class BotClient {
         return;
       }
       if (sub === 'terminal') {
-        await interaction.deferReply();
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const { session } = await this.ensemble.openTerminal(roomId);
         await interaction.editReply({
           content: `Started shared sshx terminal for \`${roomId}\`: ${session.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'surface') {
+        if (!this.publishEnsembleSurface) {
+          await interaction.reply({
+            content: 'Activity publishing is not configured on this fleet.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        await interaction.deferReply();
+        const title = interaction.options.getString('title') ?? undefined;
+        const { url } = await this.ensemble.publishSurface(
+          roomId,
+          (dir, r) => this.publishEnsembleSurface!(dir, r.id, interaction.channelId),
+          { title },
+        );
+        await interaction.editReply({
+          content: `Published Percival + JAX.js surface for \`${roomId}\`: ${url}`,
           allowedMentions: { parse: [] },
         });
         return;

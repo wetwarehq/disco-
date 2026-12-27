@@ -254,6 +254,13 @@ export const COMMANDS = [
     )
     .addSubcommand((subcommand) =>
       subcommand
+        .setName('surface')
+        .setDescription('Publish a Percival [A2H] + JAX.js [Aa] Activity notebook for this room')
+        .addStringOption((option) => option.setName('title').setDescription('Optional notebook title').setMaxLength(120))
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
         .setName('stop')
         .setDescription('Close an active ensemble room')
         .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),

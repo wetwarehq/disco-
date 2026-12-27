@@ -1,0 +1,294 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { EnsembleRoom } from './types.js';
+
+export type PercivalCellKind = 'markdown' | 'datalog' | 'plot' | 'jax';
+
+export interface PercivalNotebookCell {
+  id: string;
+  kind: PercivalCellKind;
+  title?: string;
+  source: string;
+}
+
+export interface EnsembleSurfaceSpec {
+  room: EnsembleRoom;
+  title?: string;
+  cells?: PercivalNotebookCell[];
+}
+
+export function defaultEnsembleCells(room: EnsembleRoom): PercivalNotebookCell[] {
+  const topic = room.topic ?? `Ensemble room ${room.id}`;
+  return [
+    {
+      id: 'intro',
+      kind: 'markdown',
+      title: 'Room Overview',
+      source: `# ${topic}\nRoom \`${room.id}\` · Participants: ${room.participants.join(', ') || 'none'}`,
+    },
+    {
+      id: 'facts',
+      kind: 'datalog',
+      title: 'Percival Datalog Query [A2H]',
+      source: [
+        '% Declarative facts & rules evaluated reactively in a local Web Worker',
+        ...room.participants.map((p, i) => `participant("${p.replace(/"/g, '')}", ${i + 1}).`),
+        `room("${room.id}", "${room.status}").`,
+        'active_member(Name, Order) :- participant(Name, Order).',
+      ].join('\n'),
+    },
+    {
+      id: 'compute',
+      kind: 'jax',
+      title: 'JAX.js Tensor Kernel [Aa]',
+      source: [
+        '// Pure-JS / @jax-js/jax compatible numerical kernel (WebGPU -> WASM -> CPU)',
+        'const xs = [0, 1, 2, 3, 4, 5];',
+        'const ys = xs.map((x) => Number((Math.sin(x * 0.7) * x + 1).toFixed(3)));',
+        'return { points: xs.map((x, i) => ({ x, y: ys[i] })), mean: ys.reduce((a, b) => a + b, 0) / ys.length };',
+      ].join('\n'),
+    },
+    {
+      id: 'viz',
+      kind: 'plot',
+      title: 'Reactive Plot [A2H]',
+      source: 'plot(compute.points, { x: "x", y: "y", label: "Ensemble Signal" })',
+    },
+  ];
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function safeJsonScript(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+}
+
+/**
+ * Local Web Worker script that evaluates Percival-style Datalog facts/rules
+ * without any external CDN dependencies (Discord Activity CSP-safe).
+ */
+export const PERCIVAL_WORKER_JS = `self.onmessage = (event) => {
+  const { id, source } = event.data || {};
+  try {
+    const facts = [];
+    const rules = [];
+    for (const raw of String(source || '').split(/\\r?\\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('%')) continue;
+      if (line.includes(':-')) {
+        const [head, body] = line.split(':-').map((s) => s.trim());
+        rules.push({ head, body: body.replace(/\\.$/, '') });
+      } else {
+        const m = /^([a-z_][a-z0-9_]*)\\((.*)\\)\\.?$/i.exec(line);
+        if (m) {
+          const args = m[2].split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
+          facts.push({ predicate: m[1], args });
+        }
+      }
+    }
+    const derived = [];
+    for (const rule of rules) {
+      const bm = /^([a-z_][a-z0-9_]*)\\(/i.exec(rule.body);
+      const hm = /^([a-z_][a-z0-9_]*)\\(/i.exec(rule.head);
+      if (!bm || !hm) continue;
+      for (const f of facts) {
+        if (f.predicate === bm[1]) derived.push({ predicate: hm[1], args: f.args });
+      }
+    }
+    self.postMessage({ id, ok: true, facts, derived });
+  } catch (err) {
+    self.postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });
+  }
+};
+`;
+
+/**
+ * Renders a self-contained, mobile-first, zero-CDN Discord Activity HTML surface
+ * combining Percival ([A2H]) reactive Datalog/plot cells, JAX.js ([Aa]) compute,
+ * and same-origin proxied rustpad ([A2A:nl]) / sshx ([A2A:code]) links.
+ */
+export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
+  const { room } = spec;
+  const title = spec.title ?? room.topic ?? `Ensemble ${room.id}`;
+  const cells = spec.cells ?? defaultEnsembleCells(room);
+  const padPath = `/ensemble/pad/${encodeURIComponent(room.rustpadDocId)}`;
+  const sshxHref = room.sshxUrl ?? '';
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>${escapeHtml(title)} — [agent]ensemble</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0b0e14; --panel: #131924; --border: #253045; --fg: #e8eef7; --muted: #8ea0ba; --accent: #7cc4ff; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; min-height: 100dvh; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, sans-serif; }
+    body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); display: flex; flex-direction: column; }
+    header { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+    header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .meta { font-size: 12px; color: var(--muted); }
+    nav { display: flex; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+    nav button, .btn { min-height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); color: var(--fg); font: inherit; cursor: pointer; touch-action: manipulation; }
+    nav button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); }
+    main { flex: 1; padding: 16px; display: grid; gap: 14px; max-width: 960px; width: 100%; margin: 0 auto; }
+    .cell { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .cell-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    textarea { width: 100%; min-height: 110px; background: #0a0e16; color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    pre { margin: 10px 0 0; padding: 10px; background: #0a0e16; border-radius: 8px; overflow-x: auto; font-size: 12px; }
+    svg.plot { width: 100%; height: 220px; display: block; background: #0a0e16; border-radius: 8px; touch-action: none; }
+    iframe.surface-frame { width: 100%; min-height: 62dvh; border: 1px solid var(--border); border-radius: 12px; background: #0a0e16; }
+    .hidden { display: none; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>${escapeHtml(title)}</h1>
+      <div class="meta">Room <code>${escapeHtml(room.id)}</code> · Backend: <span id="jax-backend">detecting…</span></div>
+    </div>
+    <button class="btn" id="run-all" type="button">Run Notebook</button>
+  </header>
+  <nav role="tablist">
+    <button role="tab" data-tab="notebook" aria-selected="true" type="button">Percival + JAX.js</button>
+    <button role="tab" data-tab="pad" aria-selected="false" type="button">Pad [A2A:nl]</button>
+    ${sshxHref ? `<button role="tab" data-tab="terminal" aria-selected="false" type="button">Terminal [A2A:code]</button>` : ''}
+  </nav>
+  <main id="tab-notebook"></main>
+  <main id="tab-pad" class="hidden">
+    <iframe class="surface-frame" src="${escapeHtml(padPath)}" title="Collaborative rustpad"></iframe>
+  </main>
+  ${
+    sshxHref
+      ? `<main id="tab-terminal" class="hidden">
+    <iframe class="surface-frame" src="${escapeHtml(sshxHref)}" title="Collaborative sshx terminal"></iframe>
+  </main>`
+      : ''
+  }
+  <script id="ensemble-notebook-data" type="application/json">${safeJsonScript({ roomId: room.id, cells })}</script>
+  <script>
+    (function () {
+      const data = JSON.parse(document.getElementById('ensemble-notebook-data').textContent || '{}');
+      const cells = Array.isArray(data.cells) ? data.cells : [];
+      const backendEl = document.getElementById('jax-backend');
+      const backend = navigator.gpu ? 'webgpu' : (typeof WebAssembly !== 'undefined' ? 'wasm' : 'cpu');
+      backendEl.textContent = backend;
+
+      const root = document.getElementById('tab-notebook');
+      const worker = typeof Worker !== 'undefined' ? new Worker('./worker.js') : null;
+      const outputs = {};
+
+      function renderPlot(svg, points) {
+        while (svg.firstChild) svg.removeChild(svg.firstChild);
+        if (!Array.isArray(points) || points.length === 0) return;
+        const w = 600, h = 220, pad = 28;
+        svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+        const xs = points.map((p) => Number(p.x) || 0);
+        const ys = points.map((p) => Number(p.y) || 0);
+        const minX = Math.min(...xs), maxX = Math.max(...xs) || 1;
+        const minY = Math.min(...ys), maxY = Math.max(...ys) || 1;
+        const sx = (x) => pad + ((x - minX) / (maxX - minX || 1)) * (w - pad * 2);
+        const sy = (y) => h - pad - ((y - minY) / (maxY - minY || 1)) * (h - pad * 2);
+        const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+        poly.setAttribute('fill', 'none');
+        poly.setAttribute('stroke', '#7cc4ff');
+        poly.setAttribute('stroke-width', '2.5');
+        poly.setAttribute('points', points.map((p) => sx(p.x) + ',' + sy(p.y)).join(' '));
+        svg.appendChild(poly);
+      }
+
+      const nodes = new Map();
+      for (const cell of cells) {
+        const box = document.createElement('section');
+        box.className = 'cell';
+        const head = document.createElement('div');
+        head.className = 'cell-head';
+        head.textContent = (cell.title || cell.id) + ' · ' + cell.kind;
+        box.appendChild(head);
+        const ta = document.createElement('textarea');
+        ta.value = cell.source;
+        box.appendChild(ta);
+        let out;
+        if (cell.kind === 'plot') {
+          out = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          out.setAttribute('class', 'plot');
+        } else {
+          out = document.createElement('pre');
+        }
+        box.appendChild(out);
+        root.appendChild(box);
+        nodes.set(cell.id, { cell, ta, out });
+      }
+
+      function runAll() {
+        for (const [id, entry] of nodes.entries()) {
+          const src = entry.ta.value;
+          if (entry.cell.kind === 'markdown') {
+            entry.out.textContent = src;
+          } else if (entry.cell.kind === 'datalog' && worker) {
+            worker.postMessage({ id, source: src });
+          } else if (entry.cell.kind === 'jax') {
+            try {
+              const fn = new Function(src);
+              const res = fn();
+              outputs[id] = res;
+              entry.out.textContent = JSON.stringify({ backend, result: res }, null, 2);
+            } catch (err) {
+              entry.out.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+            }
+          }
+        }
+        for (const [, entry] of nodes.entries()) {
+          if (entry.cell.kind === 'plot') {
+            const firstWithPoints = Object.values(outputs).find((v) => v && Array.isArray(v.points));
+            renderPlot(entry.out, firstWithPoints ? firstWithPoints.points : []);
+          }
+        }
+      }
+
+      if (worker) {
+        worker.onmessage = (event) => {
+          const msg = event.data || {};
+          const entry = nodes.get(msg.id);
+          if (!entry) return;
+          entry.out.textContent = msg.ok ? JSON.stringify(msg, null, 2) : 'Error: ' + msg.error;
+        };
+      }
+
+      document.getElementById('run-all').addEventListener('click', runAll);
+      for (const btn of document.querySelectorAll('nav button[data-tab]')) {
+        btn.addEventListener('click', () => {
+          const tab = btn.getAttribute('data-tab');
+          for (const b of document.querySelectorAll('nav button[data-tab]')) {
+            b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
+          }
+          for (const panel of document.querySelectorAll('main[id^="tab-"]')) {
+            panel.classList.toggle('hidden', panel.id !== 'tab-' + tab);
+          }
+        });
+      }
+      runAll();
+    })();
+  </script>
+</body>
+</html>
+`;
+}
+
+/** Write a complete static Percival + JAX.js Activity bundle to `dir` for `publishApp`. */
+export function writeEnsembleSurface(dir: string, spec: EnsembleSurfaceSpec): { files: string[] } {
+  mkdirSync(dir, { recursive: true });
+  const cells = spec.cells ?? defaultEnsembleCells(spec.room);
+  const html = renderEnsembleSurfaceHtml({ ...spec, cells });
+  writeFileSync(join(dir, 'index.html'), html, 'utf8');
+  writeFileSync(join(dir, 'worker.js'), PERCIVAL_WORKER_JS, 'utf8');
+  writeFileSync(join(dir, 'notebook.json'), JSON.stringify({ roomId: spec.room.id, cells }, null, 2), 'utf8');
+  return { files: ['index.html', 'worker.js', 'notebook.json'] };
+}

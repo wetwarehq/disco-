@@ -59,6 +59,7 @@ export interface HookDeps {
   rubric: HookRubric | null;
   listRubrics: (() => Promise<RubricDef[]>) | null;
   ensemble?: EnsembleManager | null;
+  publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
 }
@@ -796,6 +797,21 @@ async function runCommand(
         const { room, session } = await deps.ensemble.openTerminal(roomId);
         const primary = `Started sshx terminal for \`${room.id}\`: ${session.url}`;
         return { status: 200, fields: { room, session, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'surface') {
+      if (!deps.publishEnsembleSurface) throw new HttpError(503, 'activity publishing is not configured');
+      const title = optionalString(args, 'title', 120);
+      try {
+        const result = await deps.ensemble.publishSurface(
+          roomId,
+          (dir, r) => deps.publishEnsembleSurface!(dir, r.id, channel),
+          { title },
+        );
+        const primary = `Published Percival + JAX.js surface for \`${result.room.id}\`: ${result.url}`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
       } catch (error) {
         return toolFailed(cmd, error);
       }
