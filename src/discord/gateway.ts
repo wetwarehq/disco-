@@ -3026,22 +3026,24 @@ export class BotClient {
         return;
       }
       const { uri, linked } = await this.wallet.connect(interaction.user.id);
-      const [result] = await Promise.allSettled([
-        linked,
-        QRCode.toBuffer(uri, { width: 512, margin: 4 }).then((qr) =>
-          show(
-            [
-              'Scan this with your wallet app and approve the connection.',
-              'On your phone? Copy this link into the WalletConnect screen of your wallet:',
-              `\`\`\`\n${uri}\n\`\`\``,
-              `It expires <t:${Math.floor((Date.now() + PAIRING_TTL_MS) / 1000)}:R>. Do not share it.`,
-            ].join('\n'),
-            [{ attachment: qr, name: 'walletconnect.png' }],
-          ),
-        ),
-      ]);
-      if (result.status === 'rejected') throw result.reason;
-      await show(formatWalletInfo(result.value));
+      // Awaited after delivery so the outcome always replaces the pairing link.
+      linked.catch(() => {});
+      const link = [
+        `\`\`\`\n${uri}\n\`\`\``,
+        `It expires <t:${Math.floor((Date.now() + PAIRING_TTL_MS) / 1000)}:R>. Do not share it.`,
+      ].join('\n');
+      try {
+        const qr = await QRCode.toBuffer(uri, { width: 512, margin: 4 });
+        await show(
+          `Scan this with your wallet app and approve the connection.\nOn your phone? Copy this link into the WalletConnect screen of your wallet:\n${link}`,
+          [{ attachment: qr, name: 'walletconnect.png' }],
+        );
+      } catch {
+        await show(
+          `The QR code could not be sent. Copy this link into the WalletConnect screen of your wallet:\n${link}`,
+        );
+      }
+      await show(formatWalletInfo(await linked));
     } catch (error) {
       await show(`/wallet ${sub} failed: ${errorMessage(error)}`);
     }

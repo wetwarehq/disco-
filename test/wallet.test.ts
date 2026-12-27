@@ -204,11 +204,13 @@ describe('integrations.wallet', () => {
 });
 
 describe('/wallet', () => {
-  const run = async (sub: string, guildId: string | null = '1') => {
+  const run = async (sub: string, guildId: string | null = '1', uploadError?: Error) => {
     const bot = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
     (bot as unknown as { wallet: WalletService }).wallet = service;
     const deferReply = vi.fn(async () => {});
-    const editReply = vi.fn(async (_payload: { content: string; files: { name: string }[]; attachments: [] }) => {});
+    const editReply = vi.fn(async (payload: { content: string; files: { name: string }[]; attachments: [] }) => {
+      if (uploadError && payload.files.length > 0) throw uploadError;
+    });
     const interaction = { user: { id: USER }, guildId, options: { getSubcommand: () => sub }, deferReply, editReply };
     const done = (
       bot as unknown as { handleWalletCommand(i: ChatInputCommandInteraction): Promise<void> }
@@ -229,6 +231,17 @@ describe('/wallet', () => {
     expect(last).toMatchObject({ files: [], attachments: [] });
     expect(last.content).toContain(ADDRESS);
     expect(last.content).not.toContain('symKey');
+  });
+
+  it('sends the link as text when Discord rejects the QR upload', async () => {
+    const fake = fakeClient();
+    start(fake.client);
+    const { done, editReply } = await run('connect', '1', new Error('Missing Permissions'));
+    await vi.waitFor(() => expect(editReply).toHaveBeenCalledTimes(2));
+    expect(editReply.mock.calls[1]![0]).toMatchObject({ files: [], content: expect.stringContaining('wc:test@2') });
+    fake.approvals[0]!.approve(session('t1'));
+    await done;
+    expect(editReply.mock.calls.at(-1)![0].content).toContain(ADDRESS);
   });
 
   it('refuses to pair in a DM', async () => {
