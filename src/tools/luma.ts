@@ -244,6 +244,31 @@ export function normalizeLumaDateTime(raw: string, timezone: string): string {
   const offset1 = offsetMinutesForTimeZone(guessUtc, timezone);
   const refinedUtc = guessUtc - offset1 * 60_000;
   const offset2 = offsetMinutesForTimeZone(refinedUtc, timezone);
+  const finalUtc = guessUtc - offset2 * 60_000;
+  const verifiedParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(finalUtc));
+  const pv = (type: string) => Number(verifiedParts.find((p) => p.type === type)?.value ?? NaN);
+  const vHour = pv('hour') === 24 ? 0 : pv('hour');
+  if (
+    pv('year') !== year ||
+    pv('month') !== month ||
+    pv('day') !== day ||
+    vHour !== hour ||
+    pv('minute') !== minute ||
+    pv('second') !== second
+  ) {
+    throw new LumaResolveError(
+      `Local time "${trimmed}" does not exist in timezone "${timezone}" (skipped by daylight saving transition).`,
+    );
+  }
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${localMatch[1]}-${localMatch[2]}-${localMatch[3]}T${pad(hour)}:${pad(minute)}:${pad(second)}${formatOffset(offset2)}`;
 }

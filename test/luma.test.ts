@@ -32,6 +32,8 @@ describe('Luma helpers & formatters', () => {
     expect(normalizeLumaDateTime('2026-07-15 09:30', 'Australia/Sydney')).toBe('2026-07-15T09:30:00+10:00');
     expect(() => normalizeLumaDateTime('not-a-date', 'UTC')).toThrow(LumaResolveError);
     expect(() => normalizeLumaDateTime('2026-02-31 10:00', 'UTC')).toThrow(LumaResolveError);
+    // 2026-10-04 02:30 is skipped in Australia/Sydney spring-forward DST transition
+    expect(() => normalizeLumaDateTime('2026-10-04 02:30', 'Australia/Sydney')).toThrow(LumaResolveError);
   });
 
   it('parses and deduplicates email lists', () => {
