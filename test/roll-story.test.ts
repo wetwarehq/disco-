@@ -211,6 +211,18 @@ describe('roll story template and hinge selection', () => {
     expect(incipitFor(state)).toContain('EXT. WOOD RAMP — DAY');
   });
 
+  it('labels vertical planes as walls and no-floor fluids as depths', async () => {
+    const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
+    state.environment = {
+      static_bodies: [{ name: 'wall', shape: 'plane', material: 'concrete', normal: [1, 0, 0] }],
+      fluids: [],
+    };
+    expect(incipitFor(state)).toContain('EXT. CONCRETE WALL — DAY');
+
+    state.environment = { static_bodies: [], fluids: [{ medium: 'honey' }] };
+    expect(incipitFor(state)).toContain('EXT. HONEY DEPTHS — DAY');
+  });
+
   it('omits shots whose required observations are absent', async () => {
     const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
     state.body.height = undefined;

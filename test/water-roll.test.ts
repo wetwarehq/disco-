@@ -129,7 +129,7 @@ waterDescribe('water roll subprocess', () => {
   it('uses Water air and ramp observations for the setting', async () => {
     const air = await runWaterRoll({ scene: 'A light ball floats in air.', rewrites: [] }, { waterPath });
     expect(air.environment?.fluids).toContainEqual({ medium: 'air' });
-    expect(incipitFor(air).split('\n')[0]).toBe('INT. VOID');
+    expect(incipitFor(air).split('\n')[0]).toBe('EXT. AIR DEPTHS — DAY');
 
     const ramp = await runWaterRoll(
       { scene: 'A ball is dropped from 5 m above a 30 degree ramp.', rewrites: [] },
