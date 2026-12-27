@@ -18,8 +18,11 @@ export interface Envelope {
   userName: string;
   text: string;
   attachments: Attachment[];
+  context?: { url: string; title: string; markdown: string };
   /** Spoken in a voice channel: the reply is also read aloud. */
   voice?: boolean;
+  /** This turn exists only in memory and is discarded after the reply. */
+  ephemeral?: boolean;
   /** Number of bot/persona handoffs that produced this envelope. */
   hops: number;
 }
@@ -35,13 +38,13 @@ export function laneOf(e: Pick<Envelope, 'bot' | 'persona' | 'channelId' | 'thre
 
 /** A handoff is a new envelope for another bot, never a channel message. */
 export function handoff(e: Envelope, toBot: string, text: string): Envelope | null {
-  if (e.hops + 1 > MAX_HOPS) return null;
+  if (e.ephemeral || e.hops + 1 > MAX_HOPS) return null;
   return { ...e, id: `${e.id}>${toBot}#${e.hops + 1}`, bot: toBot, text, attachments: [], hops: e.hops + 1 };
 }
 
 /** A delegated job is a separate lane for one specialist persona. */
 export function delegate(e: Envelope, persona: string, text: string, seq: number): Envelope | null {
-  if (e.persona !== undefined || e.hops + 1 > MAX_HOPS) return null;
+  if (e.ephemeral || e.persona !== undefined || e.hops + 1 > MAX_HOPS) return null;
   return {
     ...e,
     id: `${e.id}>${persona}#${e.hops + 1}.${seq}`,

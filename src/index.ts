@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
-import { runHarness, withFallback } from './agent/harness.js';
-import { isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
+import { cleanEphemeralDirs, runHarness, withFallback } from './agent/harness.js';
+import { ephemeralFrontendResponse, isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { threadName } from './discord/thread-name.js';
@@ -25,15 +25,19 @@ import {
 import { makeImage, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
+import { LinearOps } from './tools/linear-ops.js';
+import { planLinearWrites } from './tools/linear-intent.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
+import { parseUrl } from './tools/parse-run.js';
 
 applyKeystore(process.env);
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
+cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
@@ -43,6 +47,7 @@ const researchRunner = rt.openrouterApiKey
         apiKey: rt.openrouterApiKey!,
         model: fleet.defaults.models?.planning ?? fleet.defaults.model,
         alphaxivApiKey: rt.alphaxivApiKey,
+        parse: parseUrl,
       }, options)
   : null;
 const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
@@ -52,15 +57,22 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
           ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
+          ...(rt.xBearerToken ? { xBearerToken: rt.xBearerToken } : {}),
           ...(linearClient ? { linear: linearClient } : {}),
+          parse: parseUrl,
         }),
-      check: (target) =>
-        analyzeCheck(target, {
+      check: (target) => {
+        const workDir = join(rt.dataDir, 'tmp');
+        mkdirSync(workDir, { recursive: true });
+        return analyzeCheck(target, {
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.engineering ?? fleet.defaults.model,
           ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
           ...(linearClient ? { linear: linearClient } : {}),
-        }),
+          parse: parseUrl,
+          workDir,
+        });
+      },
       confirm: (claim, options) =>
         analyzeConfirm(
           claim,
@@ -68,6 +80,7 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
             apiKey: rt.openrouterApiKey!,
             model: fleet.defaults.models?.planning ?? fleet.defaults.model,
             ...(rt.alphaxivApiKey ? { alphaxivApiKey: rt.alphaxivApiKey } : {}),
+            parse: parseUrl,
           },
           options,
         ),
@@ -89,7 +102,11 @@ const rubricRunner =
     ? async (name: string, input: string): Promise<RubricResult | null> => {
         const rubric = await rubricRegistry.get(name);
         if (!rubric) return null;
-        const target = await resolveTarget(input, { githubToken: rt.githubToken, linear: linearClient });
+        const target = await resolveTarget(input, {
+          githubToken: rt.githubToken,
+          linear: linearClient,
+          parse: parseUrl,
+        });
         return scoreRubric(rubric, target, {
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.planning ?? fleet.defaults.model,
@@ -104,6 +121,23 @@ const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 const firstBotName = fleet.bots[0]!.name;
+const linearOps = linearClient
+  ? new LinearOps(linearClient, {
+      users: fleet.integrations?.linear?.users,
+      eventsChannelId: fleet.integrations?.linear?.eventsChannelId,
+      notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
+      log: (msg, extra) => log(msg, extra),
+    })
+  : null;
+const linearPlan = rt.openrouterApiKey
+  ? (request: string, context: { today: string; requester: string }, validationText: string) =>
+      planLinearWrites(request, {
+        apiKey: rt.openrouterApiKey!,
+        model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
+        today: context.today,
+        requester: context.requester,
+      }, validationText)
+  : null;
 const githubBuilds = new GitHubBuilds({
   runtime: rt,
   fleet,
@@ -221,12 +255,21 @@ const bots = new Map(
       imageRunner,
       publishVideo,
       (channelId, appId) => setChannelApp(rt, channelId, appId),
-      linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
+      linearClient
+        ? {
+            client: linearClient,
+            teamKey: fleet.defaults.linearTeam,
+            ...(linearOps ? { ops: linearOps } : {}),
+            ...(linearPlan ? { plan: linearPlan } : {}),
+          }
+        : null,
       githubBuilds,
       researchRunner,
       b.name === firstBotName ? rubricAccess : null,
       analyzeRunners,
       nameThreadRunner,
+      b.name === firstBotName,
+      parseUrl,
     );
     return [b.name, bot] as const;
   }),
@@ -250,6 +293,35 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
 
 async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model, effort: r.effort });
+  if (e.ephemeral) {
+    const frontendResponse = ephemeralFrontendResponse(r.task);
+    if (frontendResponse) return { text: frontendResponse };
+    const prompt = await gate.prompt(e, r, { delegate: false });
+    const text = await withFallback(
+      (model) =>
+        runHarness(rt, r.harness, {
+          workdir: r.workdir,
+          session: r.session,
+          model,
+          effort: r.effort,
+          prompt,
+          signal: stop.signal,
+          ephemeral: true,
+        }),
+      r.model,
+      r.fallback,
+      stop.signal,
+      () =>
+        log('model fallback', {
+          bot: r.bot.name,
+          session: r.session,
+          task: r.task,
+          from: r.model,
+          to: r.fallback,
+        }),
+    );
+    return { text };
+  }
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -377,15 +449,15 @@ async function run(job: Job): Promise<void> {
   const typing = setInterval(() => void bot.typing(e.threadId ?? e.channelId).catch(() => {}), 8000);
   void bot.typing(e.threadId ?? e.channelId).catch(() => {});
   try {
-    const result = await answer(e, r, { delegate: true });
-    const parsed = e.persona === undefined && r.bot.personas?.length
+    const result = await answer(e, r, { delegate: !e.ephemeral });
+    const parsed = !e.ephemeral && e.persona === undefined && r.bot.personas?.length
       ? parseDelegations(result.text, r.bot.personas)
       : { visible: result.text, delegations: [] };
     const visible = parsed.visible;
-    const text = result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
+    const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
-    if (e.voice) void bot.say(e.channelId, visible);
+    if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
     await deliver(job, text, 0);
     for (const [index, delegation] of parsed.delegations.entries()) {
       const pe = delegate(e, delegation.persona, delegation.text, index);
@@ -394,7 +466,7 @@ async function run(job: Job): Promise<void> {
         pump();
       }
     }
-    if (result.app) {
+    if (result.app && !e.ephemeral) {
       const channels = new Set([e.channelId, e.threadId].filter((id): id is string => id !== null));
       for (const channelId of channels) {
         try {
@@ -420,7 +492,7 @@ async function run(job: Job): Promise<void> {
   } catch (err) {
     clearInterval(typing);
     const message = err instanceof Error ? err.message : String(err);
-    log('job failed', { id: e.id, error: message });
+    log('job failed', { id: e.id, error: e.ephemeral ? 'ephemeral run failed' : message });
     queue.fail(job.rowid, message);
     await deliverText(job, 'That run failed. Check the daemon log for the reason.', 0, () => {}).catch(() => {});
   }
@@ -456,6 +528,7 @@ if (rt.httpToken || rt.hookToken) {
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
     answer,
+    parse: parseUrl,
     ...(rt.httpToken
       ? {
           setup: {
@@ -471,6 +544,7 @@ if (rt.httpToken || rt.hookToken) {
       research: researchRunner,
       analyze: analyzeRunners,
       linear: linearClient,
+      linearOps,
       builds: githubBuilds,
       image: imageRunner,
       video: videoRunner,

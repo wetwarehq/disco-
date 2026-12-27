@@ -21,6 +21,7 @@ describe('COMMANDS', () => {
       'image',
       'issue',
       'comment',
+      'linear',
       'research',
       'explain',
       'confirm',
@@ -72,7 +73,45 @@ describe('COMMANDS', () => {
       { name: 'issue', type: ApplicationCommandOptionType.String, required: true },
       { name: 'text', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
     ]);
-    expect(COMMANDS[8]!.options).toMatchObject([
+    const linear = COMMANDS[8]!;
+    expect(linear.options?.map((option) => option.name)).toEqual([
+      'view', 'search', 'update', 'edit-comment', 'archive', 'unarchive', 'projects', 'cycles', 'docs',
+    ]);
+    const update = linear.options?.find((option) => option.name === 'update');
+    if (!update || update.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing update subcommand');
+    const updateOptions = update.options ?? [];
+    expect(updateOptions.map((option) => option.name)).toEqual([
+      'issue', 'status', 'assignee', 'priority', 'add-labels', 'remove-labels', 'title', 'description',
+      'project', 'cycle', 'due', 'estimate', 'parent',
+    ]);
+    expect(updateOptions.find((option) => option.name === 'issue')).toMatchObject({
+      type: ApplicationCommandOptionType.String,
+      required: true,
+    });
+    expect(updateOptions.find((option) => option.name === 'priority')).toMatchObject({
+      choices: [
+        { name: 'None', value: 'none' },
+        { name: 'Urgent', value: 'urgent' },
+        { name: 'High', value: 'high' },
+        { name: 'Medium', value: 'medium' },
+        { name: 'Low', value: 'low' },
+      ],
+    });
+    expect(updateOptions.find((option) => option.name === 'add-labels')).toMatchObject({
+      type: ApplicationCommandOptionType.String,
+    });
+    expect(updateOptions.find((option) => option.name === 'cycle')).toMatchObject({
+      type: ApplicationCommandOptionType.String,
+    });
+    expect(updateOptions.find((option) => option.name === 'estimate')).toMatchObject({
+      type: ApplicationCommandOptionType.String,
+    });
+    const view = linear.options?.find((option) => option.name === 'view');
+    if (!view || view.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing view subcommand');
+    expect(view.options).toMatchObject([
+      { name: 'issue', type: ApplicationCommandOptionType.String, required: true },
+    ]);
+    expect(COMMANDS[9]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 500 },
       { name: 'issue', type: ApplicationCommandOptionType.String },
       {
@@ -85,10 +124,10 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    expect(COMMANDS[9]!.options).toMatchObject([
+    expect(COMMANDS[10]!.options).toMatchObject([
       { name: 'target', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
     ]);
-    expect(COMMANDS[10]!.options).toMatchObject([
+    expect(COMMANDS[11]!.options).toMatchObject([
       { name: 'claim', type: ApplicationCommandOptionType.String, required: true, max_length: 1000 },
       {
         name: 'depth',
@@ -99,10 +138,10 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    expect(COMMANDS[11]!.options).toMatchObject([
+    expect(COMMANDS[12]!.options).toMatchObject([
       { name: 'target', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
     ]);
-    expect(COMMANDS[12]!.options).toMatchObject([
+    expect(COMMANDS[13]!.options).toMatchObject([
       { name: 'repo', type: ApplicationCommandOptionType.String, required: true },
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
     ]);
@@ -119,7 +158,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(13);
+    expect(registrar.create).toHaveBeenCalledTimes(14);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -129,7 +168,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(13);
+    expect(create).toHaveBeenCalledTimes(14);
     expect(log).toHaveBeenCalledTimes(1);
   });
 });

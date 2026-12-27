@@ -70,7 +70,7 @@ export class VoiceSession {
           const humans = this.channel.members.filter((m) => !m.user.bot).size;
           if (text && addressed(text, this.botName, humans)) this.onUtterance(userId, member.user.username, text);
         })
-        .catch(this.onError);
+        .catch(() => this.onError(new Error('voice transcription failed')));
     };
     decoder.once('end', finish);
     decoder.once('error', finish);
@@ -79,7 +79,7 @@ export class VoiceSession {
   }
 
   /** Speaks replies one after another; a new reply never cuts off the previous one. */
-  say(text: string): Promise<void> {
+  say(text: string, ephemeral = false): Promise<void> {
     const spoken = speakable(text);
     if (!spoken) return this.speech;
     this.speech = this.speech
@@ -89,7 +89,9 @@ export class VoiceSession {
         await entersState(this.player, AudioPlayerStatus.Playing, 10_000);
         await entersState(this.player, AudioPlayerStatus.Idle, 120_000);
       })
-      .catch(this.onError);
+      .catch((error) => {
+        this.onError(ephemeral ? new Error('voice playback failed') : error);
+      });
     return this.speech;
   }
 

@@ -7,13 +7,13 @@ export type { AgentRun, Command, PiRun } from './run.js';
 
 /**
  * Builds the Pi command. Pi's tools run shell commands, so the child gets only
- * the model key: Discord, GitHub and Linear tokens never reach it. With
+ * the model key: Discord, GitHub, Linear and X tokens never reach it. With
  * `sandboxImage` set, Pi runs in a container that sees only its working folder
  * and session folder.
  */
 export function piCommand(rt: Runtime, run: AgentRun): Command {
   const work = run.workPath ?? resolve(rt.dataDir, 'work', run.workdir);
-  const session = resolve(rt.dataDir, 'sessions', run.session);
+  const session = run.sessionPath ?? resolve(rt.dataDir, 'sessions', run.session);
   mkdirSync(work, { recursive: true });
   mkdirSync(session, { recursive: true });
   const systemPath = join(session, 'system.md');
@@ -26,7 +26,7 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
     '--print',
     '--model', run.model,
     '--session-dir', sessionPath,
-    '--continue',
+    ...(!run.ephemeral ? ['--continue'] : []),
     '--no-approve',
     '--append-system-prompt', `${sessionPath}/system.md`,
     ...(run.effort !== undefined ? ['--thinking', run.effort] : []),

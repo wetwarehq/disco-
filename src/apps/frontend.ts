@@ -61,6 +61,12 @@ export function isFrontend(task: Task): boolean {
   return task === 'simulation' || task === 'representation';
 }
 
+export function ephemeralFrontendResponse(task: Task): string | null {
+  return isFrontend(task)
+    ? "Temp mode doesn't build apps, since nothing is kept. Send it without the '.' prefix in a server channel."
+    : null;
+}
+
 export async function withFrontendEnv<T>(
   rt: Runtime,
   workdir: string,

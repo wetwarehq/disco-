@@ -1,10 +1,10 @@
-import { mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agyCommand, agyModel, parseAgy } from '../src/agent/agy.js';
 import { piCommand } from '../src/agent/pi.js';
-import { HARNESSES, type HarnessName } from '../src/agent/harness.js';
+import { cleanEphemeralDirs, HARNESSES, runHarness, type HarnessName } from '../src/agent/harness.js';
 import type { AgentRun } from '../src/agent/run.js';
 import { parseFleet, type Runtime } from '../src/fleet/config.js';
 import { route } from '../src/router/rules.js';
@@ -38,6 +38,23 @@ const run = (over: Partial<AgentRun> = {}): AgentRun => ({
 });
 
 describe('piCommand', () => {
+  it('keeps GitHub, alphaXiv and X credentials out of the child environment', () => {
+    const rt = runtime({
+      githubToken: 'github-secret',
+      alphaxivApiKey: 'alphaxiv-secret',
+      xBearerToken: 'x-bearer-secret',
+    });
+    const commands = [piCommand(rt, run()), agyCommand(rt, run(), 120_000)];
+    for (const command of commands) {
+      expect(command.env).not.toHaveProperty('GITHUB_TOKEN');
+      expect(command.env).not.toHaveProperty('ALPHAXIV_API_KEY');
+      expect(command.env).not.toHaveProperty('X_BEARER_TOKEN');
+      expect(JSON.stringify(command.env)).not.toContain('github-secret');
+      expect(JSON.stringify(command.env)).not.toContain('alphaxiv-secret');
+      expect(JSON.stringify(command.env)).not.toContain('x-bearer-secret');
+    }
+  });
+
   it('passes the selected effort before the user prompt', () => {
     const command = piCommand(runtime(), run({ effort: 'high' }));
     const separator = command.args.indexOf('--');
@@ -46,6 +63,25 @@ describe('piCommand', () => {
 
   it('omits the thinking flag when effort is undefined', () => {
     expect(piCommand(runtime(), run()).args).not.toContain('--thinking');
+  });
+
+  it('omits continue for an ephemeral sandbox run and mounts its temporary paths', () => {
+    const tempDir = join(dataDir, 'tmp');
+    mkdirSync(tempDir, { recursive: true });
+    const workPath = mkdtempSync(join(tempDir, 'eph-work-'));
+    const sessionPath = mkdtempSync(join(tempDir, 'eph-session-'));
+    try {
+      const command = piCommand(
+        runtime({ sandboxImage: 'disco-pi' }),
+        run({ ephemeral: true, workPath, sessionPath }),
+      );
+      expect(command.args).not.toContain('--continue');
+      expect(command.args).toContain(`${workPath}:/workspace`);
+      expect(command.args).toContain(`${sessionPath}:/session`);
+    } finally {
+      rmSync(workPath, { recursive: true, force: true });
+      rmSync(sessionPath, { recursive: true, force: true });
+    }
   });
 
   it('does not rewrite an unchanged system prompt and updates it when changed', () => {
@@ -193,6 +229,103 @@ describe('agyCommand', () => {
     expect(command.cwd).toBe(workPath);
     expect(command.args).toContain(`${workPath}:/workspace`);
     expect(command.args).not.toContain(`${join(dataDir, 'work', 'work')}:/workspace`);
+  });
+
+  it('omits continue for an ephemeral sandbox run and mounts its temporary paths', () => {
+    const tempDir = join(dataDir, 'tmp');
+    mkdirSync(tempDir, { recursive: true });
+    const workPath = mkdtempSync(join(tempDir, 'eph-work-'));
+    const sessionPath = mkdtempSync(join(tempDir, 'eph-session-'));
+    try {
+      const command = agyCommand(
+        runtime({ sandboxImage: 'disco-pi' }),
+        run({ ephemeral: true, workPath, sessionPath }),
+        120_000,
+      );
+      expect(command.args).not.toContain('--continue');
+      expect(command.args).toContain(`${workPath}:/workspace`);
+      expect(command.args).toContain(`${join(sessionPath, 'agy-home')}:/agyhome`);
+    } finally {
+      rmSync(workPath, { recursive: true, force: true });
+      rmSync(sessionPath, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ephemeral runHarness', () => {
+  const runnerFor = (name: HarnessName, runner: (rt: Runtime, run: AgentRun) => Promise<string>) =>
+    name === 'pi' ? { pi: runner } : { agy: runner };
+
+  it('uses absolute temporary paths with a relative data directory', async () => {
+    const paths: string[] = [];
+    const runner = async (_rt: Runtime, input: AgentRun) => {
+      paths.push(input.sessionPath!, input.workPath!);
+      return 'done';
+    };
+    const relativeDataDir = relative(process.cwd(), dataDir);
+
+    await expect(
+      runHarness(
+        runtime({ dataDir: relativeDataDir }),
+        'pi',
+        run({ ephemeral: true }),
+        runnerFor('pi', runner),
+      ),
+    ).resolves.toBe('done');
+
+    expect(paths).toHaveLength(2);
+    expect(paths.every(isAbsolute)).toBe(true);
+  });
+
+  it('removes orphaned ephemeral directories and ignores a missing temp directory', () => {
+    const cleanupRoot = mkdtempSync(join(tmpdir(), 'disco-clean-eph-'));
+    const tempDir = join(cleanupRoot, 'tmp');
+    const staleDir = join(tempDir, 'eph-stale');
+    const staleFile = join(tempDir, 'eph-file');
+    const keptDir = join(tempDir, 'other');
+    mkdirSync(staleDir, { recursive: true });
+    mkdirSync(keptDir, { recursive: true });
+    writeFileSync(staleFile, 'stale');
+
+    try {
+      cleanEphemeralDirs(cleanupRoot);
+      cleanEphemeralDirs(join(cleanupRoot, 'missing'));
+
+      expect(existsSync(staleDir)).toBe(false);
+      expect(existsSync(staleFile)).toBe(false);
+      expect(existsSync(keptDir)).toBe(true);
+    } finally {
+      rmSync(cleanupRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['pi', 'agy'] as const)('creates private temporary paths and removes them after %s succeeds', async (name) => {
+    let paths: string[] = [];
+    const runner = async (_rt: Runtime, input: AgentRun) => {
+      paths = [input.sessionPath!, input.workPath!];
+      expect(input.ephemeral).toBe(true);
+      expect(paths.every((path) => path.startsWith(join(dataDir, 'tmp', 'eph-')))).toBe(true);
+      expect(paths.every(existsSync)).toBe(true);
+      expect(paths.every((path) => (statSync(path).mode & 0o777) === 0o700)).toBe(true);
+      return 'done';
+    };
+
+    await expect(runHarness(runtime(), name, run({ ephemeral: true }), runnerFor(name, runner))).resolves.toBe('done');
+    expect(paths.every((path) => !existsSync(path))).toBe(true);
+  });
+
+  it.each(['pi', 'agy'] as const)('removes temporary paths after %s fails', async (name) => {
+    let paths: string[] = [];
+    const runner = async (_rt: Runtime, input: AgentRun) => {
+      paths = [input.sessionPath!, input.workPath!];
+      expect(paths.every(existsSync)).toBe(true);
+      throw new Error('agent failed');
+    };
+
+    await expect(runHarness(runtime(), name, run({ ephemeral: true }), runnerFor(name, runner))).rejects.toThrow(
+      'agent failed',
+    );
+    expect(paths.every((path) => !existsSync(path))).toBe(true);
   });
 });
 

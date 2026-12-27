@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -31,7 +31,18 @@ async function listen() {
       res.end(Buffer.from([0, 1, 2, 255]));
       return;
     }
-    const output = req.headers.accept === 'application/json' ? JSON.stringify({ reply: 'json reply' }) : 'plain reply';
+    let output = 'plain reply';
+    if (req.headers.accept === 'application/json') {
+      if (body.cmd === 'explain') {
+        const args = body.args as Record<string, unknown>;
+        output =
+          args.target === 'question without a page'
+            ? JSON.stringify({ output: 'explained' })
+            : JSON.stringify({ output: 'explained', context_md: '# Parsed page' });
+      } else {
+        output = JSON.stringify({ reply: 'json reply' });
+      }
+    }
     res.writeHead(200, {
       'content-type': req.headers.accept === 'application/json' ? 'application/json' : 'text/plain',
       ...(req.headers.accept === 'text/plain' ? { 'x-disco-echo': 'failed' } : {}),
@@ -157,5 +168,90 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(requests[0]?.body).toEqual({ cmd: 'explain', args: { target: 'a GitHub PR' } });
     expect(requests[1]?.body).toEqual({ cmd: 'check', args: { target: 'a Linear issue' } });
     expect(requests[2]?.body).toEqual({ cmd: 'confirm', args: { claim: 'a claim', depth: 'deep' } });
+  });
+
+  it('sends Linear operations and repeatable labels as structured arguments', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-linear-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+
+    const update = await runCli(url, tempDir, [
+      'linear', 'update', 'wet-198',
+      '--status', 'In Review',
+      '--priority', 'high',
+      '--add-label', 'bug, urgent',
+      '--add-label', 'infra',
+      '--remove-label', 'old "label"',
+      '--project', 'none',
+      '--cycle', 'none',
+      '--due', 'none',
+      '--estimate', 'none',
+      '--parent', 'none',
+    ]);
+    expect(update.code).toBe(0);
+    expect(requests[0]?.body).toEqual({
+      cmd: 'linear',
+      args: {
+        op: 'update',
+        issue: 'wet-198',
+        status: 'In Review',
+        priority: 'high',
+        addLabels: ['bug, urgent', 'infra'],
+        removeLabels: ['old "label"'],
+        project: 'none',
+        cycle: 'none',
+        due: 'none',
+        estimate: 'none',
+        parent: 'none',
+      },
+    });
+
+    const clearDescription = await runCli(url, tempDir, ['linear', 'update', 'wet-198', '--description', '']);
+    expect(clearDescription.code).toBe(0);
+    expect(requests[1]?.body).toEqual({
+      cmd: 'linear',
+      args: { op: 'update', issue: 'wet-198', description: '' },
+    });
+
+    const edited = await runCli(url, tempDir, [
+      'linear', 'edit-comment', '--comment', 'https://linear.app/issue/WET-198#comment-abc', '--text', 'Updated',
+    ]);
+    expect(edited.code).toBe(0);
+    expect(requests[2]?.body).toEqual({
+      cmd: 'linear',
+      args: { op: 'edit-comment', comment: 'https://linear.app/issue/WET-198#comment-abc', text: 'Updated' },
+    });
+  });
+
+  it('writes parsed context with --md while printing the command output', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-md-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const markdownFile = join(tempDir, 'context.md');
+    const result = await runCli(url, tempDir, ['explain', 'Explain https://example.com', '--md', markdownFile]);
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe('explained');
+    expect(readFileSync(markdownFile, 'utf8')).toBe('# Parsed page');
+    expect(requests[0]?.accept).toBe('application/json');
+  });
+
+  it('preserves successful explain and comment output when --md has no parsed context', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-md-missing-'));
+    tempDirs.push(tempDir);
+    const { url } = await listen();
+    const markdownFile = join(tempDir, 'context.md');
+
+    const explain = await runCli(url, tempDir, ['explain', 'question without a page', '--md', markdownFile]);
+    expect(explain.code).toBe(0);
+    expect(explain.stdout).toBe('explained');
+    expect(explain.stderr).toContain('no parsed context to save');
+    expect(existsSync(markdownFile)).toBe(false);
+
+    const comment = await runCli(url, tempDir, ['comment', 'WET-198', 'Already done', '--md', markdownFile]);
+    expect(comment.code).toBe(0);
+    expect(comment.stdout).toBe('json reply');
+    expect(comment.stderr).toContain('no parsed context to save');
+    expect(existsSync(markdownFile)).toBe(false);
   });
 });

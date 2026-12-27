@@ -40,6 +40,10 @@ Set `effort` on a channel, persona, bot, or in `defaults`; the first non-`auto` 
 - With `PI_SANDBOX_IMAGE` set, either harness runs in the Docker sandbox image.
 - Simulation and representation turns use `FRONTEND_SANDBOX_IMAGE`, which defaults to `PI_SANDBOX_IMAGE`. If neither is set, frontend generation fails closed without running a harness. Each frontend turn gets a fresh environment under `DATA_DIR/tmp`; only `public-app/` is saved as a snapshot in `DATA_DIR/frontends/<workdir>` and seeded into the next frontend turn. All other files are discarded.
 
+## Temp mode
+
+Prefix a guild message with `.` (for example, `. hi`) to run one isolated turn; DMs and voice utterances use temp mode automatically. The job and in-progress reply stay only in memory, not SQLite, and the temporary agent session and workspace under `DATA_DIR/tmp` are removed after the run. No persistent session, workspace, app snapshot, or persona delegation is created. A daemon crash loses the turn and any reply not yet delivered.
+
 ## HTTP API
 
 Set `HTTP_TOKEN` to enable the daemon's token-protected `POST /ask` endpoint (`HTTP_PORT` defaults to `8787`; `HTTP_HOST` defaults to `127.0.0.1`). `GET /health` is unauthenticated. The request body takes `text` and optional `bot` and `session` fields; `bot` defaults to the first fleet bot and `session` defaults to `default`. Overlapping requests for the same bot and session receive `409 busy`; different sessions can run concurrently.
@@ -179,19 +183,28 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/image prompt style?` | Generate a photoreal, pseudoreal, or anime image. |
 | `/issue title description?` | Create an issue in `defaults.linearTeam`. |
 | `/comment issue text` | Add a comment to a Linear issue. |
+| `/linear view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Read and update Linear issues, projects, cycles and documents. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
-| `/explain target` | Explain text, a Linear issue, a GitHub pull request, or a repository README. |
+| `/explain question, URL or ID` | Explain any URL, a Linear issue ID, or a question in your own words, including a sentence with a link. X posts use the X API when `X_BEARER_TOKEN` is configured. |
 | `/check target` | Check a target for concrete engineering defects. |
 | `/confirm claim depth?` | Check a claim against arXiv, alphaXiv, and web sources (quick by default). |
 
-These analysis commands are also available through the CLI (`disco explain "target"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
+These analysis commands are also available through the CLI (`disco explain "question, URL or ID"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
+
+### Parsed URLs
+
+`/explain`, `/check`, `/confirm`, `/research`, `/ask`, and rubric scoring can include a URL. Disco parses eligible pages into bounded Markdown context; explain retains the full request and uses web search when a page cannot be read. Discord sends parsed Markdown as a file when possible, and hook JSON responses include it as `context_md`. Use `disco explain "question, URL or ID" --md context.md` to save that context from the CLI.
 
 Research threads use three kebab-case slug words followed by one emoji, for example `swarms-from-ensemble-🐝`.
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
 
-`/issue` and `/comment` require `defaults.linearTeam` and `LINEAR_API_KEY`. The key is used only by the daemon and is not passed to Pi or agy.
+`/issue`, `/comment`, and `/linear` require `LINEAR_API_KEY`; `/issue` also requires `defaults.linearTeam`. `/linear update` resolves status, assignee, labels, projects, cycles and parent issues by name, and `none` clears nullable fields. Archive is the strongest available action; Disco has no delete operation.
+
+When a mentioned request clearly asks to change a named Linear issue, Disco can plan up to five update, archive, unarchive or comment operations. Questions and ambiguous requests continue through ordinary chat. Writes are attributed with `— <actor> via disco`; update/archive actions also add an audit comment, and the Linear webhook echoes its events. To map Discord accounts for the `"me"` assignee, configure `integrations.linear.users` as Discord user IDs to Linear names or email addresses. Hook actors use the Linear viewer as `"me"` when no mapping exists.
+
+The same operations are available from the authenticated hook as `{"cmd":"linear","args":{"op":"view","issue":"WET-1"}}` and from the CLI, for example `disco linear update WET-1 --status "In Review" --add-label bug`. The CLI accepts repeatable `--add-label` and `--remove-label` flags; hook label arguments accept arrays or comma-separated strings. Optional hook channel echo is available with `--channel ID`.
 
 `/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel.
 

@@ -6,6 +6,7 @@ import type { Envelope } from '../src/envelope.js';
 import { loadRuntime, parseFleet } from '../src/fleet/config.js';
 import { createHttpServer, type AnswerResult, type HttpDeps } from '../src/http/server.js';
 import type { Route } from '../src/router/rules.js';
+import type { ParseResult } from '../src/tools/parse.js';
 
 const fleet = parseFleet({
   bots: [{ name: 'a', tokenEnv: 'TOKEN', role: 'builder', channels: [] }],
@@ -20,11 +21,13 @@ async function listen(
   answer: (e: Envelope, r: Route) => Promise<AnswerResult> = async () => ({ text: 'stub reply' }),
   linearWebhook?: HttpDeps['linearWebhook'],
   githubWebhook?: HttpDeps['githubWebhook'],
+  parse?: HttpDeps['parse'],
 ) {
   const server = createHttpServer({
     token,
     fleet,
     answer,
+    ...(parse ? { parse } : {}),
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),
   });
@@ -205,6 +208,29 @@ describe('HTTP server', () => {
       guildId: null,
       text: 'what is WET-198?',
     });
+  });
+
+  it('adds capped parsed context to HTTP ask envelopes and continues without context on parse failure', async () => {
+    const markdown = '🙂'.repeat(40_000);
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'Example page',
+      pages: [{ url: 'https://example.com/page', title: 'Example page', markdown }],
+      markdown,
+      truncated: false,
+    };
+    const answer = vi.fn(async (_envelope: Envelope, _route: Route) => ({ text: 'stub reply' }));
+    const parse = vi.fn(async () => parsed);
+    const { url } = await listen(answer, undefined, undefined, parse);
+    const response = await ask(url, { text: 'Explain https://example.com/page' });
+
+    expect(response.status).toBe(200);
+    const [envelope] = answer.mock.calls[0]!;
+    expect(envelope.context?.url).toBe(parsed.url);
+    expect(Buffer.byteLength(envelope.context!.markdown, 'utf8')).toBeLessThanOrEqual(64 * 1024);
+    parse.mockRejectedValueOnce(new Error('parser unavailable'));
+    await ask(url, { text: 'Again https://example.com/page', session: 'second' });
+    expect(answer.mock.calls[1]?.[0].context).toBeUndefined();
   });
 
   it('returns busy for the same bot and session while allowing another session', async () => {

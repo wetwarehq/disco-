@@ -4,7 +4,17 @@ import type { Envelope } from '../envelope.js';
 import type { FleetConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
-import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
+import type { ParsedTextResult } from '../tools/parse-run.js';
+import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
+import {
+  LinearOps,
+  formatCycles,
+  formatDocs,
+  formatIssue,
+  formatProjects,
+  formatRows,
+  formatWriteResult,
+} from '../tools/linear-ops.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
@@ -17,7 +27,7 @@ type HookLinear = Pick<LinearClient, 'createIssue' | 'comment'>;
 type HookBuilds = Pick<GitHubBuilds, 'start'>;
 type HookImage = (input: ImageInput) => Promise<ImageResult>;
 type HookVideo = (input: VideoInput) => Promise<VideoResult>;
-type HookResearch = (subject: string, options?: ResearchOptions) => Promise<string>;
+type HookResearch = (subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>;
 type HookRubric = (name: string, target: string) => Promise<RubricResult | null>;
 type HookFile = { attachment: Buffer; name: string };
 
@@ -26,6 +36,7 @@ export interface HookDeps {
   research: HookResearch | null;
   analyze: AnalyzeRunners | null;
   linear: HookLinear | null;
+  linearOps?: LinearOps | null;
   builds: HookBuilds | null;
   image: HookImage | null;
   video: HookVideo | null;
@@ -72,9 +83,77 @@ function optionalString(args: Record<string, unknown>, name: string, max: number
 }
 
 function issueId(args: Record<string, unknown>, name: string): string {
-  const value = requiredString(args, name, 64).toUpperCase();
+  const value = requiredString(args, name, 64).trim().toUpperCase();
   if (!ISSUE_ID.test(value)) throw new HttpError(400, `invalid ${name}`);
   return value;
+}
+
+function optionalClearable(args: Record<string, unknown>, name: string, max: number): string | null | undefined {
+  const value = args[name];
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length > max) throw new HttpError(400, `${name} must be a string or null`);
+  return value.trim().toLowerCase() === 'none' ? null : value;
+}
+
+function hookNumber(value: unknown, name: string): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || (typeof value === 'string' && value.trim().toLowerCase() === 'none')) return null;
+  const number = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isInteger(number)) throw new HttpError(400, `${name} must be an integer or none`);
+  return number;
+}
+
+function hookLabels(value: unknown, name: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  const labels = typeof value === 'string' ? value.split(',') : value;
+  if (!Array.isArray(labels) || labels.length > 50 || labels.some((label) => typeof label !== 'string' || !label.trim())) {
+    throw new HttpError(400, `${name} must be an array or comma-separated string of label names`);
+  }
+  return labels.map((label) => (label as string).trim());
+}
+
+function hookPriority(value: unknown): IssueChanges['priority'] | undefined {
+  if (value === undefined) return undefined;
+  const values = { none: 0, urgent: 1, high: 2, medium: 3, low: 4 } as const;
+  if (typeof value === 'string' && value.toLowerCase() in values) {
+    return values[value.toLowerCase() as keyof typeof values];
+  }
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 4) {
+    return value as IssueChanges['priority'];
+  }
+  throw new HttpError(400, 'priority must be none, urgent, high, medium, low, or 0-4');
+}
+
+function hookDue(value: string | null | undefined): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new HttpError(400, 'due must be YYYY-MM-DD or none');
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    throw new HttpError(400, 'due must be YYYY-MM-DD or none');
+  }
+  return value;
+}
+
+function validateLinearArgs(operation: string, args: Record<string, unknown>): void {
+  const allowed: Record<string, string[]> = {
+    view: ['op', 'issue'],
+    search: ['op', 'query', 'team', 'status', 'assignee', 'label'],
+    update: [
+      'op', 'issue', 'status', 'assignee', 'priority', 'addLabels', 'removeLabels',
+      'title', 'description', 'project', 'cycle', 'due', 'estimate', 'parent',
+    ],
+    'edit-comment': ['op', 'comment', 'text'],
+    archive: ['op', 'issue'],
+    unarchive: ['op', 'issue'],
+    projects: ['op'],
+    cycles: ['op', 'team'],
+    docs: ['op', 'query'],
+  };
+  const keys = allowed[operation];
+  if (!keys) throw new HttpError(400, 'unknown linear op');
+  const unexpected = Object.keys(args).find((key) => !keys.includes(key));
+  if (unexpected) throw new HttpError(400, `unknown linear argument: ${unexpected}`);
 }
 
 function logFailure(label: string, error: unknown): void {
@@ -136,7 +215,11 @@ async function runCommand(
     const text = requiredString(args, 'text', 8000);
     return {
       status: 200,
-      fields: { reply: answer.text, ...(answer.app ? { app: answer.app } : {}) },
+      fields: {
+        reply: answer.text,
+        ...(answer.app ? { app: answer.app } : {}),
+        ...(answer.context ? { context_md: answer.context.markdown } : {}),
+      },
       primary: answer.text,
       ...(channel
         ? {
@@ -159,17 +242,22 @@ async function runCommand(
     }
     const depth = rawDepth === 'quick' ? 'quick' : 'deep';
     const issue = args.issue === undefined ? undefined : issueId(args, 'issue');
-    if (!deps.research || (issue && !deps.linear)) toolUnavailable(cmd);
-    let report: string;
+    if (!deps.research || (issue && !deps.linear && !deps.linearOps)) toolUnavailable(cmd);
+    let report: ParsedTextResult;
     try {
       report = await deps.research(subject, { depth });
     } catch (error) {
       return toolFailed(cmd, error);
     }
-    const fields: Record<string, unknown> = { report };
+    const fields: Record<string, unknown> = {
+      report: report.text,
+      ...(report.context ? { context_md: report.context.markdown } : {}),
+    };
     if (issue) {
       try {
-        const comment = await deps.linear!.comment(issue, `${report}\n\n— requested via disco hook`);
+        const comment = deps.linearOps
+          ? await deps.linearOps.comment({ name: 'hook' }, issue, report.text)
+          : await deps.linear!.comment(issue, `${report.text}\n\n— requested via disco hook`);
         fields.linear = { url: comment.url };
       } catch (error) {
         logFailure('http /hook research Linear comment failed:', error);
@@ -179,12 +267,12 @@ async function runCommand(
     return {
       status: 200,
       fields,
-      primary: report,
+      primary: report.text,
       ...(channel
         ? {
             echo: (channelId: string) =>
               echoFile(deps, channelId, `**Research (hook):** ${subject.slice(0, 150)}`, {
-                attachment: Buffer.from(report, 'utf8'),
+                attachment: Buffer.from(report.text, 'utf8'),
                 name: researchFileName(subject),
               }),
           }
@@ -196,7 +284,7 @@ async function runCommand(
     const target = requiredString(args, 'target', 2000);
     const analyze = deps.analyze;
     if (!analyze) toolUnavailable(cmd);
-    let output: string;
+    let output: ParsedTextResult;
     try {
       output = cmd === 'explain' ? await analyze.explain(target) : await analyze.check(target);
     } catch (error) {
@@ -204,9 +292,9 @@ async function runCommand(
     }
     return {
       status: 200,
-      fields: { output },
-      primary: output,
-      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output) } : {}),
+      fields: { output: output.text, ...(output.context ? { context_md: output.context.markdown } : {}) },
+      primary: output.text,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output.text) } : {}),
     };
   }
 
@@ -219,7 +307,7 @@ async function runCommand(
     const analyze = deps.analyze;
     if (!analyze) toolUnavailable(cmd);
     const depth = rawDepth === 'deep' ? 'deep' : 'quick';
-    let output: string;
+    let output: ParsedTextResult;
     try {
       output = await analyze.confirm(claim, { depth });
     } catch (error) {
@@ -227,9 +315,9 @@ async function runCommand(
     }
     return {
       status: 200,
-      fields: { output },
-      primary: output,
-      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output) } : {}),
+      fields: { output: output.text, ...(output.context ? { context_md: output.context.markdown } : {}) },
+      primary: output.text,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output.text) } : {}),
     };
   }
 
@@ -257,6 +345,7 @@ async function runCommand(
         weakest: result.weakest,
         scores: result.scores,
         markdown,
+        ...(result.context ? { context_md: result.context.markdown } : {}),
       },
       primary: markdown,
       ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, markdown) } : {}),
@@ -288,7 +377,9 @@ async function runCommand(
     if (!deps.linear || !teamKey) toolUnavailable(cmd);
     let created: { identifier: string; url: string };
     try {
-      created = await deps.linear.createIssue({ teamKey, title, description });
+      created = deps.linearOps
+        ? await deps.linearOps.createIssue({ name: 'hook' }, { teamKey, title, description })
+        : await deps.linear.createIssue({ teamKey, title, description });
     } catch (error) {
       return toolFailed(cmd, error);
     }
@@ -308,7 +399,9 @@ async function runCommand(
     if (!deps.linear) toolUnavailable(cmd);
     let comment: { url: string };
     try {
-      comment = await deps.linear.comment(issue, text);
+      comment = deps.linearOps
+        ? await deps.linearOps.comment({ name: 'hook' }, issue, text)
+        : await deps.linear.comment(issue, text);
     } catch (error) {
       return toolFailed(cmd, error);
     }
@@ -317,6 +410,115 @@ async function runCommand(
       fields: { url: comment.url },
       primary: comment.url,
       ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, `<${comment.url}>`) } : {}),
+    };
+  }
+
+  if (cmd === 'linear') {
+    const linear = deps.linearOps;
+    if (!linear) toolUnavailable(cmd);
+    const operation = requiredString(args, 'op', 32);
+    validateLinearArgs(operation, args);
+    let fields: Record<string, unknown>;
+    let primary: string;
+    try {
+      if (operation === 'view') {
+        const issue = issueId(args, 'issue');
+        const result = await linear.view(issue);
+        fields = { issue: result };
+        primary = formatIssue(result);
+      } else if (operation === 'search') {
+        const query = optionalString(args, 'query', 500);
+        const team = optionalString(args, 'team', 64);
+        const status = optionalString(args, 'status', 200);
+        const assignee = optionalString(args, 'assignee', 200);
+        const label = optionalString(args, 'label', 200);
+        const result = await linear.search({
+          ...(query !== undefined ? { term: query } : {}),
+          ...(team !== undefined ? { team } : {}),
+          ...(status !== undefined ? { state: status } : {}),
+          ...(assignee !== undefined ? { assignee } : {}),
+          ...(label !== undefined ? { label } : {}),
+        });
+        fields = { issues: result };
+        primary = formatRows(result);
+      } else if (operation === 'update') {
+        const issue = issueId(args, 'issue');
+        const changes: IssueChanges = {};
+        const status = optionalString(args, 'status', 200);
+        const assignee = optionalClearable(args, 'assignee', 200);
+        const priority = hookPriority(args.priority);
+        const addLabels = hookLabels(args.addLabels, 'addLabels');
+        const removeLabels = hookLabels(args.removeLabels, 'removeLabels');
+        const title = optionalString(args, 'title', 200);
+        const description = optionalString(args, 'description', 4000);
+        const project = optionalClearable(args, 'project', 200);
+        const cycle = hookNumber(args.cycle, 'cycle');
+        const due = hookDue(optionalClearable(args, 'due', 32));
+        const estimate = hookNumber(args.estimate, 'estimate');
+        const parentValue = optionalClearable(args, 'parent', 64);
+        if (status !== undefined) changes.state = status;
+        if (assignee !== undefined) changes.assignee = assignee;
+        if (priority !== undefined) changes.priority = priority;
+        if (addLabels !== undefined) changes.addLabels = addLabels;
+        if (removeLabels !== undefined) changes.removeLabels = removeLabels;
+        if (title !== undefined) changes.title = title;
+        if (description !== undefined) changes.description = description;
+        if (project !== undefined) changes.project = project;
+        if (cycle !== undefined) changes.cycle = cycle;
+        if (due !== undefined) changes.dueDate = due;
+        if (estimate !== undefined) changes.estimate = estimate;
+        if (parentValue !== undefined) {
+          changes.parent = parentValue === null ? null : issueId({ parent: parentValue }, 'parent');
+        }
+        const hasChanges = Object.entries(changes).some(([key, value]) =>
+          value !== undefined &&
+          (!['addLabels', 'removeLabels'].includes(key) || (Array.isArray(value) && value.length > 0)),
+        );
+        if (!hasChanges) throw new HttpError(400, 'nothing to change');
+        const result = await linear.update({ name: 'hook' }, issue, changes);
+        fields = result;
+        primary = formatWriteResult(result);
+      } else if (operation === 'edit-comment') {
+        const ref = requiredString(args, 'comment', 2000);
+        const text = requiredString(args, 'text', 4000);
+        const result = await linear.editComment({ name: 'hook' }, ref, text);
+        fields = result;
+        primary = `Comment edited: ${result.url}`;
+      } else if (operation === 'archive' || operation === 'unarchive') {
+        const issue = issueId(args, 'issue');
+        const result = operation === 'archive'
+          ? await linear.archive({ name: 'hook' }, issue)
+          : await linear.unarchive({ name: 'hook' }, issue);
+        fields = result;
+        primary = formatWriteResult(result);
+      } else if (operation === 'projects') {
+        const result = await linear.projects();
+        fields = { projects: result };
+        primary = formatProjects(result);
+      } else if (operation === 'cycles') {
+        const team = optionalString(args, 'team', 64) ?? askDeps.fleet.defaults.linearTeam;
+        if (!team) throw new HttpError(400, 'team is required to list cycles');
+        const result = await linear.cycles(team);
+        fields = { cycles: result };
+        primary = formatCycles(result);
+      } else if (operation === 'docs') {
+        const query = optionalString(args, 'query', 500);
+        const result = await linear.docs(query);
+        fields = { documents: result };
+        primary = formatDocs(result);
+      } else {
+        throw new HttpError(400, 'unknown linear op');
+      }
+    } catch (error) {
+      if (error instanceof HttpError || error instanceof HookError) throw error;
+      if (error instanceof LinearResolveError) throw new HookError(400, { error: error.message });
+      return toolFailed('linear', error);
+    }
+    return {
+      status: 200,
+      fields,
+      primary,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
     };
   }
 
@@ -488,6 +690,7 @@ export async function handleHookRequest(
       'rubrics',
       'issue',
       'comment',
+      'linear',
       'build',
       'image',
       'video',
@@ -541,7 +744,13 @@ export async function handleHookRequest(
       res.end(outcome.primary);
       return;
     }
-    sendJson(res, outcome.status, { ok: true, cmd, ...outcome.fields, ...(echo ? { echo } : {}) });
+    sendJson(res, outcome.status, {
+      ok: true,
+      cmd,
+      ...outcome.fields,
+      ...(cmd === 'linear' ? { primary: outcome.primary } : {}),
+      ...(echo ? { echo } : {}),
+    });
   } finally {
     if (exclusive) busy.delete(key);
   }
