@@ -127,6 +127,16 @@ function disabledRollButtons(interaction: ButtonInteraction): ActionRowBuilder<B
   });
 }
 
+function enabledRollButtons(interaction: ButtonInteraction): ActionRowBuilder<ButtonBuilder>[] {
+  return interaction.message.components.flatMap((row) => {
+    if (row.type !== ComponentType.ActionRow) return [];
+    const buttons = row.components
+      .filter((component): component is ButtonComponent => component.type === ComponentType.Button)
+      .map((component) => ButtonBuilder.from(component).setDisabled(false));
+    return buttons.length ? [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)] : [];
+  });
+}
+
 function videoBlockedMessage(block: VideoGuardBlock): string {
   if (block.kind === 'fleet') return 'Video generation is at capacity — try again shortly.';
   return `Video already running or on cooldown — try again in ${block.retryAfter}s.`;
@@ -739,32 +749,7 @@ export class BotClient {
       return;
     }
     const selection = match[2] === 'stop' ? 'stop' : Number(match[2]);
-    const result = await this.rollStory?.choose(match[1]!, interaction.user.id, selection) ?? { status: 'expired' as const };
-    if (result.status === 'reader') {
-      await interaction.reply({
-        content: 'Only the Reader can choose.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (result.status === 'expired') {
-      await interaction.reply({
-        content: 'This book has closed.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (result.status === 'busy') {
-      await interaction.reply({
-        content: 'This book is still turning.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-
+    const originalButtons = enabledRollButtons(interaction);
     await interaction.update({ components: disabledRollButtons(interaction) });
     const ephemeral = interaction.message.flags.has(MessageFlags.Ephemeral);
     const send = (payload: RollMessagePayload) =>
@@ -772,12 +757,48 @@ export class BotClient {
         ...payload,
         ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
       });
-    if (result.status === 'closed') {
-      await send(rollClosingPayload(result.closing));
-      return;
+    const sendEphemeral = (content: string) =>
+      interaction.followUp({
+        content,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+    const restoreButtons = async () => {
+      try {
+        await interaction.message.edit({ components: originalButtons });
+      } catch (error) {
+        log('roll buttons restore failed', { bot: this.bot.name, error: errorMessage(error) });
+      }
+    };
+    try {
+      const result = await this.rollStory?.choose(match[1]!, interaction.user.id, selection) ?? { status: 'expired' };
+      if (result.status === 'reader') {
+        await sendEphemeral('Only the Reader can choose.');
+        await restoreButtons();
+        return;
+      }
+      if (result.status === 'expired') {
+        await sendEphemeral('This book has closed.');
+        return;
+      }
+      if (result.status === 'busy') {
+        await sendEphemeral('This book is still turning.');
+        await restoreButtons();
+        return;
+      }
+      if (result.status === 'closed') {
+        await send(rollClosingPayload(result.closing));
+        return;
+      }
+      await send(rollBeatPayload(match[1]!, result.beat));
+      if (result.closing) await send(rollClosingPayload(result.closing));
+    } catch (error) {
+      log('roll choice failed', { bot: this.bot.name, error: errorMessage(error) });
+      await send({ content: 'The roll could not continue. Try again.', allowedMentions: { parse: [] } }).catch(
+        (sendError) => log('roll error notification failed', { bot: this.bot.name, error: errorMessage(sendError) }),
+      );
+      await restoreButtons();
     }
-    await send(rollBeatPayload(match[1]!, result.beat));
-    if (result.closing) await send(rollClosingPayload(result.closing));
   }
 
   private async runRollGuard(userId: string, run: () => Promise<void>): Promise<number | null> {

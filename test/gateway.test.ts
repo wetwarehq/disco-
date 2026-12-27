@@ -1378,13 +1378,15 @@ describe('/roll story gateway', () => {
     } as unknown as RollStoryService;
     const reply = vi.fn(async () => {});
     const update = vi.fn(async (_payload: unknown) => {});
+    const editMessage = vi.fn(async () => {});
+    const followUp = vi.fn(async () => {});
     const interaction = {
       customId: 'roll:session-1:0',
       user: { id: 'not-reader' },
-      message: { components: [], flags: { has: () => false } },
+      message: { components: [], flags: { has: () => false }, edit: editMessage },
       reply,
       update,
-      followUp: vi.fn(async () => {}),
+      followUp,
     } as unknown as ButtonInteraction;
     const handle = (client as unknown as { handleRollButton: (value: ButtonInteraction) => Promise<void> })
       .handleRollButton.bind(client);
@@ -1392,12 +1394,88 @@ describe('/roll story gateway', () => {
     await handle(interaction);
 
     expect(choose).toHaveBeenCalledWith('session-1', 'not-reader', 0);
-    expect(reply).toHaveBeenCalledWith({
+    expect(update).toHaveBeenCalledOnce();
+    expect(reply).not.toHaveBeenCalled();
+    expect(followUp).toHaveBeenCalledWith({
       content: 'Only the Reader can choose.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
-    expect(update).not.toHaveBeenCalled();
+    expect(editMessage).toHaveBeenCalledWith({ components: [] });
+  });
+
+  it('acknowledges a choice before waiting for its Water simulation', async () => {
+    let resolveChoice!: (value: { status: 'beat'; beat: typeof beat }) => void;
+    const order: string[] = [];
+    const choose = vi.fn(
+      () =>
+        new Promise<{ status: 'beat'; beat: typeof beat }>((resolve) => {
+          order.push('choose');
+          resolveChoice = resolve;
+        }),
+    );
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      choose,
+    } as unknown as RollStoryService;
+    const update = vi.fn(async () => {
+      order.push('ack');
+    });
+    const followUp = vi.fn(async () => {});
+    const interaction = {
+      customId: 'roll:session-1:0',
+      user: { id: 'reader-1' },
+      message: { components: [], flags: { has: () => false }, edit: vi.fn(async () => {}) },
+      update,
+      reply: vi.fn(async () => {}),
+      followUp,
+    } as unknown as ButtonInteraction;
+    const handle = (client as unknown as { handleRollButton: (value: ButtonInteraction) => Promise<void> })
+      .handleRollButton.bind(client);
+
+    const pending = handle(interaction);
+    await vi.waitFor(() => expect(choose).toHaveBeenCalledOnce());
+    expect(order).toEqual(['ack', 'choose']);
+    expect(followUp).not.toHaveBeenCalled();
+    resolveChoice({ status: 'beat', beat });
+    await pending;
+  });
+
+  it('posts an error and re-enables buttons after a failed simulation', async () => {
+    const choose = vi.fn().mockRejectedValue(new Error('water failed'));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      choose,
+    } as unknown as RollStoryService;
+    const buttonRow = new ActionRowBuilder<ButtonBuilder>()
+      .addComponents(new ButtonBuilder().setCustomId('roll:session-1:0').setLabel('15°').setStyle(ButtonStyle.Primary))
+      .toJSON();
+    const order: string[] = [];
+    const editMessage = vi.fn(async (_payload: { components: ActionRowBuilder<ButtonBuilder>[] }) => {
+      order.push('restore');
+    });
+    const followUp = vi.fn(async () => {
+      order.push('error');
+    });
+    const interaction = {
+      customId: 'roll:session-1:0',
+      user: { id: 'reader-1' },
+      message: { components: [buttonRow], flags: { has: () => false }, edit: editMessage },
+      update: vi.fn(async () => {}),
+      reply: vi.fn(async () => {}),
+      followUp,
+    } as unknown as ButtonInteraction;
+    const handle = (client as unknown as { handleRollButton: (value: ButtonInteraction) => Promise<void> })
+      .handleRollButton.bind(client);
+
+    await handle(interaction);
+
+    expect(followUp).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'The roll could not continue. Try again.' }),
+    );
+    expect(order).toEqual(['error', 'restore']);
+    const restored = editMessage.mock.calls[0]?.[0] as { components: ActionRowBuilder<ButtonBuilder>[] };
+    expect(restored.components[0]!.toJSON().components[0]).toMatchObject({ disabled: false });
   });
 
   it('disables previous buttons after an accepted choice', async () => {
