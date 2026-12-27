@@ -323,6 +323,10 @@ describe('/news surface', () => {
     expect(() =>
       parseFleet(fleet({ feeds: [{ url: 'https://example.com/a.xml?token=s3cret' }, { url: 'https://example.com/b.xml' }] })),
     ).toThrow(/duplicate feed id "example\.com"/);
+    expect(
+      parseFleet(fleet({ enabled: false, feeds: [{ url: 'https://example.com/a.xml' }, { url: 'https://example.com/b.xml' }] })).integrations
+        ?.updates?.enabled,
+    ).toBe(false);
     expect(() =>
       parseFleet(fleet({ feeds: [{ url: 'https://example.com/a.xml' }, { id: 'example.com', url: 'https://other.com/b.xml' }] })),
     ).toThrow(/duplicate feed id/);

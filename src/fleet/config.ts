@@ -324,7 +324,7 @@ export function parseFleet(raw: unknown): FleetConfig {
           throw new Error('fleet: "integrations.updates.feeds[].topics" must be an array of non-empty strings');
         }
         const feedId = (feed.id ?? feedLabel(feed.url)).trim();
-        if (feedIds.has(feedId)) {
+        if (updatesIntegration.enabled !== false && feedIds.has(feedId)) {
           throw new Error(`fleet: "integrations.updates.feeds" has duplicate feed id "${feedId}"; give each feed a unique "id"`);
         }
         feedIds.add(feedId);
