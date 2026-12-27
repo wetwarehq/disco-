@@ -484,7 +484,13 @@ export class MemoryService {
     const target = normalizeNamespace(targetNamespace);
     const source = normalizeNamespace(sourceNamespace);
     const sourceState = this.store.loadNamespace(source);
-    return this.store.commitDelta(target, sourceState);
+    const result = this.store.commitDelta(target, sourceState);
+    for (const [vidHex, payload] of sourceState.payloads.entries()) {
+      if (payload.kind === 'document') {
+        this.store.indexDocumentChunks(target, vidHex, payload.docId, chunkText(payload.content));
+      }
+    }
+    return result;
   }
 
   /**
