@@ -229,6 +229,7 @@ export async function resolveTarget(
     fetchFn?: typeof fetch;
     linear?: IssueLinear;
     parse?: (url: string) => Promise<ParseResult>;
+    allowMissingReadme?: boolean;
   } = {},
 ): Promise<RubricTarget> {
   const target = input.trim();
@@ -292,7 +293,7 @@ export async function resolveTarget(
         `${GITHUB_API_URL}/repos/${owner}/${repo}/readme`,
         options.githubToken,
         'application/vnd.github.raw',
-        true,
+        options.allowMissingReadme === true,
       );
       const readmeText = await readme.text();
       return {

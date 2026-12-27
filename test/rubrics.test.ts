@@ -297,10 +297,13 @@ describe('resolveTarget', () => {
     expect(new Headers(call?.init?.headers).has('authorization')).toBe(false);
   });
 
-  it('keeps a repository target when GitHub has no README', async () => {
+  it('rejects a missing README unless the caller allows it', async () => {
     const fetchFn = (async () => new Response('not found', { status: 404 })) as typeof fetch;
 
-    await expect(resolveTarget('https://github.com/org/repo/', { fetchFn })).resolves.toEqual({
+    await expect(resolveTarget('https://github.com/org/repo/', { fetchFn })).rejects.toThrow('GitHub 404');
+    await expect(
+      resolveTarget('https://github.com/org/repo/', { fetchFn, allowMissingReadme: true }),
+    ).resolves.toEqual({
       kind: 'repo',
       label: 'org/repo',
       text: '(no README)',

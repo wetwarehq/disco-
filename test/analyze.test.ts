@@ -92,6 +92,40 @@ describe('analyze tools', () => {
     expect(parse).not.toHaveBeenCalled();
   });
 
+  it('uses web search when a GitHub repository README is missing', async () => {
+    const calls: string[] = [];
+    let chatBody: Record<string, unknown> | undefined;
+    const readmeUrl = 'https://api.github.com/repos/acme/project/readme';
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === readmeUrl) return new Response('not found', { status: 404 });
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Fallback explanation.');
+    }) as typeof fetch;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(
+        explain('Explain https://github.com/acme/project', {
+          apiKey: 'key',
+          model: 'conversation',
+          fetchFn,
+        }),
+      ).resolves.toEqual({ text: 'Fallback explanation.' });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(calls).toEqual([readmeUrl, 'https://openrouter.ai/api/v1/chat/completions']);
+    expect(messages[1]?.content).toContain(
+      'linked page could not be fetched directly; use web results for it.',
+    );
+    expect(messages[1]?.content).not.toContain('TARGET (repo:');
+    expect(chatBody).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
+  });
+
   it('uses parsed Markdown for a URL in a sentence and returns its context without web search', async () => {
     let chatBody: Record<string, unknown> | undefined;
     const parse = async (url: string) => {
@@ -543,6 +577,47 @@ describe('analyze tools', () => {
     expect(messages[0]).toEqual({ role: 'system', content: `${CHECK_PROMPT}\n\n${CHECK_TOOLS_NOTE}` });
     expect(messages[1]?.content).toContain('TARGET (pr: org/repo#27):');
     expect(chatBodies[0]).not.toHaveProperty('plugins');
+  });
+
+  it('checks a repository with a missing README through its checkout', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input) === 'https://api.github.com/repos/org/repo/readme') {
+        return new Response('not found', { status: 404 });
+      }
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('### check: no issues found');
+    }) as typeof fetch;
+    const listTool = {
+      name: 'list_files',
+      description: 'List files',
+      parameters: { type: 'object' },
+      execute: async () => '',
+    };
+    repoToolsMock.mockReturnValue([listTool]);
+    withRepoCheckoutMock.mockImplementation(async (_repo, _opts, run) =>
+      run('/tmp/private-checkout', { env: {} }),
+    );
+
+    await expect(
+      check('https://github.com/org/repo', {
+        apiKey: 'key',
+        model: 'engineering',
+        workDir: '/tmp/analyze-work',
+        fetchFn,
+      }),
+    ).resolves.toEqual({ text: '### check: no issues found' });
+
+    expect(withRepoCheckoutMock).toHaveBeenCalledWith(
+      { owner: 'org', name: 'repo' },
+      { workDir: '/tmp/analyze-work' },
+      expect.any(Function),
+    );
+    expect(repoToolsMock).toHaveBeenCalledWith('/tmp/private-checkout', { env: {} });
+    expect(chatBody).toMatchObject({
+      model: 'engineering',
+      tools: [{ type: 'function', function: { name: 'list_files' } }],
+    });
   });
 
   it('falls back to the direct checker when creating a repository checkout fails', async () => {

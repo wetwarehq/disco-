@@ -188,6 +188,7 @@ export async function check(input: string, deps: AnalyzeDeps): Promise<ParsedTex
     ...(deps.linear ? { linear: deps.linear } : {}),
     ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
     ...(deps.parse ? { parse: deps.parse } : {}),
+    allowMissingReadme: true,
   });
   const user = `TARGET (${target.kind}: ${target.label}):\n${target.text}`;
   if (
