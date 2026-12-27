@@ -227,20 +227,33 @@ const STOPWORDS = new Set([
 
 const CONTRAST_RE = /\b(instead of|rather than|switch(?:ed|ing)? to|replac(?:e|ed|ing)|overrid(?:e|es|ing))\b/i;
 const DECISION_TARGET_RE =
-  /\b(?:use|using|pick(?:ed|ing)?|choos(?:e|ing)|chose|chosen|go(?:ing)?\s+with|adopt(?:ed|ing)?|keep(?:ing)?|store\s+in|run\s+on|migrat(?:e|ed|ing)\s+to|switch(?:ed|ing)?\s+to|standardiz(?:e|ed|ing)\s+on|default(?:ed|ing)?\s+to)\s+([^,.;:!?]+?)(?=\s+\b(?:for|as|because|since|when|where|which|that|instead|rather)\b|[,.;:!?]|$)/i;
+  /\b(?:use|using|pick(?:ed|ing)?|choos(?:e|ing)|chose|chosen|go(?:ing)?\s+with|adopt(?:ed|ing)?|keep(?:ing)?|store\s+in|run\s+on|migrat(?:e|ed|ing)\s+to|switch(?:ed|ing)?\s+to|standardiz(?:e|ed|ing)\s+on|default(?:ed|ing)?\s+to)\s+((?:https?:\/\/[^\s,;!?]+|[a-zA-Z0-9_./-]+\.[a-zA-Z0-9]+|[^,.;:!?])+?)(?=\s+\b(?:for|as|because|since|when|where|which|that|instead|rather)\b|[,.;:!?](?:\s|$)|$)(.*)/i;
 
-function extractDecisionTargetWords(text: string): Set<string> {
+function extractDecisionParts(text: string): { targets: Set<string>; purpose: Set<string> } {
   const m = DECISION_TARGET_RE.exec(text);
-  if (!m?.[1]) return new Set();
-  return contentWords(m[1]);
+  if (!m?.[1]) return { targets: new Set(), purpose: new Set() };
+  const targetSplit = splitNomenclature(m[1]);
+  const targets = new Set<string>([...targetSplit.tokens, ...contentWords(targetSplit.prose)]);
+  const purposeSplit = splitNomenclature(m[2] ?? '');
+  const purpose = new Set<string>([...purposeSplit.tokens, ...contentWords(purposeSplit.prose)]);
+  return { targets, purpose };
 }
 
 function hasDisjointDecisionTarget(leftText: string, rightText: string): boolean {
-  const leftTargets = extractDecisionTargetWords(leftText);
-  const rightTargets = extractDecisionTargetWords(rightText);
-  if (leftTargets.size === 0 || rightTargets.size === 0) return false;
-  for (const w of leftTargets) {
-    if (rightTargets.has(w)) return false;
+  const left = extractDecisionParts(leftText);
+  const right = extractDecisionParts(rightText);
+  if (left.targets.size === 0 || right.targets.size === 0) return false;
+  // Decisions for different jobs/purposes (e.g. SQLite for stalks vs Vitest for testing) are compatible.
+  let sharedPurpose = false;
+  for (const p of left.purpose) {
+    if (right.purpose.has(p)) {
+      sharedPurpose = true;
+      break;
+    }
+  }
+  if (!sharedPurpose) return false;
+  for (const t of left.targets) {
+    if (right.targets.has(t)) return false;
   }
   return true;
 }

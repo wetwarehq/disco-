@@ -149,4 +149,26 @@ describe('cellular sheaf kernel over git/1 join-semilattice', () => {
     expect(tensions).toHaveLength(1);
     expect(tensions[0]!.topic).toBe('wet-198');
   });
+
+  it('does not flag compatible tool decisions for different jobs or same repo via slug vs URL', () => {
+    const differentJobsLeft = makeStalk('g:t-a', [
+      { kind: 'decision', topic: 'wet-198', text: 'For WET-198 we decided to use SQLite for stalks.' },
+    ]);
+    const differentJobsRight = makeStalk('g:t-b', [
+      { kind: 'decision', topic: 'wet-198', text: 'For WET-198 we decided to use Vitest for testing.' },
+    ]);
+    expect(computeCoboundaryTensions(differentJobsLeft, differentJobsRight)).toEqual([]);
+
+    const slugLeft = makeStalk('g:t-c', [
+      { kind: 'decision', topic: 'wet-198', text: 'For WET-198 we decided to use wetwarehq/disco- for stalks.' },
+    ]);
+    const urlRight = makeStalk('g:t-d', [
+      {
+        kind: 'decision',
+        topic: 'wet-198',
+        text: 'For WET-198 we decided to use https://github.com/wetwarehq/disco- for stalks.',
+      },
+    ]);
+    expect(computeCoboundaryTensions(slugLeft, urlRight)).toEqual([]);
+  });
 });
