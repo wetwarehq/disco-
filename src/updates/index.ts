@@ -39,7 +39,8 @@ export function resolveFeeds(config: UpdatesConfig | undefined, githubRepos: rea
     config?.feeds ?? githubRepos.map((repo) => ({ id: repo, url: `https://github.com/${repo}/releases.atom` }));
   const feeds = new Map<string, UpdateFeed>();
   for (const feed of configured) {
-    const id = (feed.id ?? feedLabel(feed.url)).trim();
+    let id = (feed.id ?? feedLabel(feed.url)).trim();
+    if (feed.id === undefined && feeds.has(id) && feeds.get(id)!.url !== feed.url) id = feed.url.replace(/^https?:\/\/(www\.)?/, '');
     if (id && !feeds.has(id)) feeds.set(id, { id, url: feed.url, topics: feed.topics ?? [] });
   }
   return [...feeds.values()];
