@@ -71,6 +71,15 @@ describe('Linear intent planner', () => {
     expect(parseLinearWritePlan('not json', request)).toBeNull();
   });
 
+  it('normalizes issue and parent IDs before validation', () => {
+    expect(
+      parseLinearWritePlan(
+        '{"ops":[{"op":"update","issue":"wet-1","changes":{"parent":"wet-2"}}]}',
+        'Set WET-2 as the parent of wet-1.',
+      ),
+    ).toEqual([{ op: 'update', issue: 'WET-1', changes: { parent: 'WET-2' } }]);
+  });
+
   it('falls through on planner network or response failures', async () => {
     const options = { apiKey: 'test', model: 'model', today: '2027-01-03', requester: 'Alex' };
     await expect(planLinearWrites('Close WET-198', {

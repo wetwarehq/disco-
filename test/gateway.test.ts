@@ -1425,7 +1425,7 @@ describe('/linear and natural-language Linear writes', () => {
     onMessage: (envelope: unknown, mentioned: boolean) => void,
     ops: Partial<LinearOps>,
     plan?: (request: string, context: { today: string; requester: string }) => Promise<
-      { op: 'update'; issue: string; changes: { state?: string } }[] | null
+      { op: 'update'; issue: string; changes: { state?: string; addLabels?: string[] } }[] | null
     >,
   ) {
     return new BotClient(
@@ -1533,13 +1533,13 @@ describe('/linear and natural-language Linear writes', () => {
     const onMessage = vi.fn();
     const ops = {
       update: vi.fn(async () => ({
-        identifier: 'WET-198',
-        url: 'https://linear.app/issue/WET-198',
+        identifier: 'WET-1',
+        url: 'https://linear.app/issue/WET-1',
         summary: ['status → Done'],
       })),
     };
     const plan = vi.fn(async (_request: string, _context: { today: string; requester: string }) => [
-      { op: 'update' as const, issue: 'WET-198', changes: { state: 'Done' } },
+      { op: 'update' as const, issue: 'WET-1', changes: { state: 'Done' } },
     ]);
     client = makeLinearBot(onMessage, ops, plan);
     Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123456' } });
@@ -1550,8 +1550,8 @@ describe('/linear and natural-language Linear writes', () => {
       channelId: 'channel-1',
       author: { id: 'discord-user', bot: false, username: 'alice', globalName: 'Alice' },
       member: { displayName: 'Alice' },
-      content: '<@123456> close WET-198',
-      cleanContent: 'close WET-198',
+      content: '<@123456> close wet-1',
+      cleanContent: 'close wet-1',
       system: false,
       mentions: { has: vi.fn(() => true) },
       attachments: new Map(),
@@ -1563,10 +1563,48 @@ describe('/linear and natural-language Linear writes', () => {
     client.client.emit(Events.MessageCreate, message as never);
     await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith({
-      content: '**WET-198**: status → Done <https://linear.app/issue/WET-198>',
+      content: '**WET-1**: status → Done <https://linear.app/issue/WET-1>',
       allowedMentions: { parse: [] },
     }));
-    expect(plan.mock.calls[0]?.[0]).toBe('close WET-198');
+    expect(plan.mock.calls[0]?.[0]).toBe('close wet-1');
+    expect(ops.update).toHaveBeenCalledWith(expect.anything(), 'WET-1', { state: 'Done' });
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('triggers a natural-language write with the add verb', async () => {
+    const onMessage = vi.fn();
+    const ops = {
+      update: vi.fn(async () => ({
+        identifier: 'WET-1',
+        url: 'https://linear.app/issue/WET-1',
+        summary: ['labels +Bug'],
+      })),
+    };
+    const plan = vi.fn(async (_request: string, _context: { today: string; requester: string }) => [
+      { op: 'update' as const, issue: 'WET-1', changes: { addLabels: ['bug'] } },
+    ]);
+    client = makeLinearBot(onMessage, ops, plan);
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123456' } });
+    const message = {
+      id: 'message-add-label',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      author: { id: 'discord-user', bot: false, username: 'alice', globalName: 'Alice' },
+      member: { displayName: 'Alice' },
+      content: '<@123456> add bug label to WET-1',
+      cleanContent: 'add bug label to WET-1',
+      system: false,
+      mentions: { has: vi.fn(() => true) },
+      attachments: new Map(),
+      reference: null,
+      channel: { isSendable: () => true, isThread: () => false },
+      reply: vi.fn(async () => ({ edit: vi.fn(async () => {}) })),
+    };
+
+    client.client.emit(Events.MessageCreate, message as never);
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(ops.update).toHaveBeenCalledWith(expect.anything(), 'WET-1', { addLabels: ['bug'] }));
+    expect(plan.mock.calls[0]?.[0]).toBe('add bug label to WET-1');
     expect(onMessage).not.toHaveBeenCalled();
   });
 

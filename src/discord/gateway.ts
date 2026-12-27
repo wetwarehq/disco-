@@ -125,7 +125,7 @@ export function voiceCommand(rawContent: string): 'join' | 'leave' | null {
   return m ? (m[1]!.toLowerCase() as 'join' | 'leave') : null;
 }
 
-const LINEAR_WRITE_VERB = /\b(move|set|assign|unassign|reassign|rename|retitle|label|unlabel|tag|untag|archive|unarchive|close|reopen|resolve|complete|cancel|start|mark|prioriti[sz]e|priority|due|estimate|parent|change|update|comment)\b/i;
+const LINEAR_WRITE_VERB = /\b(move|set|assign|unassign|reassign|rename|retitle|add|remove|label|unlabel|tag|untag|archive|unarchive|close|reopen|resolve|complete|cancel|start|mark|prioriti[sz]e|priority|due|estimate|parent|change|update|comment)\b/i;
 
 function todayInSydney(): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -281,7 +281,7 @@ export class BotClient {
           mentioned &&
           this.linear?.ops &&
           this.linear.plan &&
-          /\b[A-Z][A-Z0-9]*-\d+\b/.test(linearRequest) &&
+          /\b[A-Z][A-Z0-9]*-\d+\b/i.test(linearRequest) &&
           LINEAR_WRITE_VERB.test(linearRequest)
         ) {
           void this.handleNaturalLinearWrite(m, linearRequest).catch(this.onError);

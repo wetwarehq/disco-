@@ -107,15 +107,20 @@ export function parseLinearWritePlan(content: string, request: string): LinearIn
   const ops: LinearIntentOp[] = [];
   for (const value of root.ops) {
     const op = record(value);
-    if (!op || typeof op.issue !== 'string' || !appearsInRequest(op.issue, request)) return null;
-    if (op.op === 'update' && keysAre(op, ['op', 'issue', 'changes']) && validChanges(op.changes, request)) {
-      ops.push({ op: 'update', issue: op.issue, changes: op.changes });
+    if (!op || typeof op.issue !== 'string') return null;
+    const issue = op.issue.toUpperCase();
+    if (!appearsInRequest(issue, request)) return null;
+    if (op.op === 'update' && keysAre(op, ['op', 'issue', 'changes'])) {
+      const changes = record(op.changes);
+      if (changes && typeof changes.parent === 'string') changes.parent = changes.parent.toUpperCase();
+      if (!validChanges(changes, request)) return null;
+      ops.push({ op: 'update', issue, changes });
     } else if (op.op === 'archive' && keysAre(op, ['op', 'issue'])) {
-      ops.push({ op: 'archive', issue: op.issue });
+      ops.push({ op: 'archive', issue });
     } else if (op.op === 'unarchive' && keysAre(op, ['op', 'issue'])) {
-      ops.push({ op: 'unarchive', issue: op.issue });
+      ops.push({ op: 'unarchive', issue });
     } else if (op.op === 'comment' && keysAre(op, ['op', 'issue', 'text']) && typeof op.text === 'string' && op.text.trim()) {
-      ops.push({ op: 'comment', issue: op.issue, text: op.text });
+      ops.push({ op: 'comment', issue, text: op.text });
     } else {
       return null;
     }
