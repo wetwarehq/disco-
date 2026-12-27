@@ -118,7 +118,9 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
   const title = spec.title ?? room.topic ?? `Ensemble ${room.id}`;
   const cells = spec.cells ?? defaultEnsembleCells(room);
   const padPath = `/ensemble/pad/${encodeURIComponent(room.rustpadDocId)}`;
-  const sshxHref = room.sshxUrl ?? '';
+  // Never embed room.sshxUrl in published static HTML: sshx URLs carry the
+  // writable session credential in their path/fragment. Authorized users paste
+  // the ephemeral /ensemble terminal link locally at runtime.
 
   return `<!doctype html>
 <html lang="en">
@@ -159,19 +161,22 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
   <nav role="tablist">
     <button role="tab" data-tab="notebook" aria-selected="true" type="button">Percival + JAX.js</button>
     <button role="tab" data-tab="pad" aria-selected="false" type="button">Pad [A2A:nl]</button>
-    ${sshxHref ? `<button role="tab" data-tab="terminal" aria-selected="false" type="button">Terminal [A2A:code]</button>` : ''}
+    <button role="tab" data-tab="terminal" aria-selected="false" type="button">Terminal [A2A:code]</button>
   </nav>
   <main id="tab-notebook"></main>
   <main id="tab-pad" class="hidden">
     <iframe class="surface-frame" src="${escapeHtml(padPath)}" title="Collaborative rustpad"></iframe>
   </main>
-  ${
-    sshxHref
-      ? `<main id="tab-terminal" class="hidden">
-    <iframe class="surface-frame" src="${escapeHtml(sshxHref)}" title="Collaborative sshx terminal"></iframe>
-  </main>`
-      : ''
-  }
+  <main id="tab-terminal" class="hidden">
+    <section class="cell">
+      <div class="cell-head">Shared sshx terminal [A2A:code]</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <input id="sshx-url-input" type="url" placeholder="Paste ephemeral /ensemble terminal URL" style="flex:1;min-width:220px;min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:#0a0e16;color:var(--fg);font:inherit;" />
+        <button class="btn" id="sshx-connect" type="button">Connect</button>
+      </div>
+      <iframe id="sshx-frame" class="surface-frame hidden" title="Collaborative sshx terminal"></iframe>
+    </section>
+  </main>
   <script id="ensemble-notebook-data" type="application/json">${safeJsonScript({ roomId: room.id, cells })}</script>
   <script>
     (function () {
@@ -263,6 +268,19 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
       }
 
       document.getElementById('run-all').addEventListener('click', runAll);
+      const sshxBtn = document.getElementById('sshx-connect');
+      if (sshxBtn) {
+        sshxBtn.addEventListener('click', () => {
+          const input = document.getElementById('sshx-url-input');
+          const frame = document.getElementById('sshx-frame');
+          const raw = (input && input.value || '').trim();
+          if (!raw) return;
+          if (/^(https:\/\/|\/ensemble\/sshx\/)/i.test(raw)) {
+            frame.src = raw;
+            frame.classList.remove('hidden');
+          }
+        });
+      }
       for (const btn of document.querySelectorAll('nav button[data-tab]')) {
         btn.addEventListener('click', () => {
           const tab = btn.getAttribute('data-tab');

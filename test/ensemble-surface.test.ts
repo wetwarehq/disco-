@@ -56,7 +56,9 @@ describe('percival [A2H] + jax-js [Aa] Activity surface', () => {
     expect(html).toContain('safe-area-inset-top');
     expect(html).toContain('prefers-reduced-motion');
     expect(html).toContain('/ensemble/pad/');
-    expect(html).toContain('/ensemble/sshx/s/abc#k');
+    // Never leak writable sshx credentials in published static HTML
+    expect(html).not.toContain('/ensemble/sshx/s/abc#k');
+    expect(html).toContain('sshx-url-input');
     expect(html).toContain("new Worker('./worker.js')");
     // Zero external CDN script/link tags
     expect(html).not.toMatch(/<script[^>]+src="https?:\/\//i);
