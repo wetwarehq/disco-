@@ -139,7 +139,7 @@ describe('roll story template and hinge selection', () => {
     expect(incipit).toContain('EXT. WOODEN FLOOR — DAY');
     expect(incipit).toContain('The BALL (2 kg copper sphere, r 0.5 m)');
     expect(incipit).toContain('copper');
-    expect(incipit).toContain('The ball starts at 1 m; speed: 6 m/s.');
+    expect(incipit).toContain('The ball starts at 1 m, moving at 6 m/s.');
     expect(incipit).toContain('At 1 s, the ball reaches 5 m.');
     expect(incipit).toContain('contacts ground-id');
     expect(incipit).toContain('2 s');
@@ -148,6 +148,24 @@ describe('roll story template and hinge selection', () => {
     expect(incipit).toContain('energy shifts from 9 J to 8 J');
     expect(incipit).toContain('(O.S.) Words the engine could not read: unparsed token');
     expect(incipit.endsWith('CUT TO: WHAT IF THE ANGLE WERE 15, 35, 55 OR 75 DEGREES?')).toBe(true);
+
+    const completeBodies = complete.observe.bodies as Record<string, Record<string, unknown>>;
+    const zeroRange = {
+      ...complete,
+      observe: {
+        ...complete.observe,
+        bodies: {
+          ...completeBodies,
+          [bodyId]: {
+            ...completeBodies[bodyId]!,
+            first_contact: { t: 2, with: 'ground-id', range: 0, speed: 4 },
+          },
+        },
+      },
+    };
+    const zeroRangeIncipit = incipitFor(zeroRange);
+    expect(zeroRangeIncipit).toContain('contacts ground-id at 4 m/s.');
+    expect(zeroRangeIncipit).not.toContain('0 m from its start');
 
     const sparse = incipitFor({
       universe_id: universe('sparse'),
@@ -253,6 +271,22 @@ describe('roll story sessions', () => {
     expect(stopped.closing.fountain).toMatch(/Draft date: \d{4}-\d{2}-\d{2}/);
     expect(stopped.closing.fountain).toContain('> You see the trace unfold. <');
     expect(stopped.closing.fountain.endsWith('FADE OUT.\n')).toBe(true);
+  });
+
+  it('lists short IDs for every visited universe in the closing path', async () => {
+    const roll = service();
+    const started = await roll.start('reader', 'A ball moves.');
+    if (started.status !== 'started') throw new Error('expected a started session');
+    const next = await roll.choose(started.sessionId, 'reader', 0);
+    if (next.status !== 'beat') throw new Error('expected a second frame');
+    const stopped = await roll.choose(started.sessionId, 'reader', 'stop');
+    if (stopped.status !== 'closed') throw new Error('expected a closed session');
+
+    const path = [started.beat.universe_id, next.beat.universe_id]
+      .map((universeId) => universeId.replace(/^sha256:/, '').slice(0, 12))
+      .join(' → ');
+    expect(stopped.closing.content).toContain(`Path: ${path}`);
+    expect(stopped.closing.content).not.toContain('sha256:');
   });
 
   it('expires idle sessions after 30 minutes', async () => {

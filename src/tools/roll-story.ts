@@ -200,7 +200,9 @@ function screenShots(state: WaterRollResult): RollShot[] {
     shots.push({
       title: 'WIDE — LAUNCH',
       description: 'wide launch',
-      action: `The ${name} starts at ${formatNumber(height)} m; speed: ${formatNumber(speed)} m/s.`,
+      action: `The ${name} starts at ${formatNumber(height)} m${
+        speed === 0 ? ', at rest.' : `, moving at ${formatNumber(speed)} m/s.`
+      }`,
       time: 0,
       order: 0,
     });
@@ -227,12 +229,13 @@ function screenShots(state: WaterRollResult): RollShot[] {
     number(firstContact.speed) !== undefined
   ) {
     const contactTime = number(firstContact.t)!;
+    const contactRange = number(firstContact.range)!;
     shots.push({
       title: 'EXTREME CLOSE-UP, SLOW MOTION — IMPACT',
       description: 'extreme close-up slow motion impact',
-      action: `At ${formatNumber(contactTime)} s, the ${name} contacts ${firstContact.with} ${formatNumber(
-        number(firstContact.range)!,
-      )} m from its start at ${formatNumber(number(firstContact.speed)!)} m/s.`,
+      action: `At ${formatNumber(contactTime)} s, the ${name} contacts ${firstContact.with}${
+        contactRange === 0 ? '' : ` ${formatNumber(contactRange)} m from its start`
+      } at ${formatNumber(number(firstContact.speed)!)} m/s.`,
       time: contactTime,
       order: 2,
     });
@@ -583,7 +586,7 @@ export class RollStoryService {
     this.removeSession(session);
     const path = session.trace
       .filter((event) => event.kind === 'read' && event.universe_id)
-      .map((event) => event.universe_id!);
+      .map((event) => shortUniverseId(event.universe_id!));
     const content = `Path: ${path.join(' → ')}\nReader bits: ${formatNumber(session.totalBits)}\nThe rule decided the rest.\n\nFADE OUT.`;
     const chapters = session.beats
       .map(
