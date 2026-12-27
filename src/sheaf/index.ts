@@ -281,13 +281,16 @@ export class ThreadSheafService {
       a.localeCompare(b),
     );
     const { embedding: queryEmb } = await this.embedMaskedProse(querySplit.maskedProse);
-    const selfEmb = queryEmb ?? existingSelf?.embedding ?? null;
+    const hasQueryProse = querySplit.maskedProse.length > 0;
+    const selfEmb = queryEmb ?? (!hasQueryProse ? (existingSelf?.embedding ?? null) : null);
     const selfStalk =
       queryEmb
         ? this.toStalkVector(queryEmb, querySplit.maskedProse)
-        : existingSelf?.stalk.length === this.config.stalkDim
-          ? existingSelf.stalk
-          : this.toStalkVector(null, querySplit.maskedProse);
+        : hasQueryProse
+          ? this.toStalkVector(null, querySplit.maskedProse)
+          : existingSelf?.stalk.length === this.config.stalkDim
+            ? existingSelf.stalk
+            : this.toStalkVector(null, '');
 
     // Score candidate threads with the lattice-connection kernel K(u, v)
     const scored = candidates
