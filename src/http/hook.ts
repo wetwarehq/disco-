@@ -758,13 +758,18 @@ async function runCommand(
         if (!fromOpt || !toOpt) {
           throw new HttpError(400, 'quote requires both "from" and "to" when using FROM$/TO$ syntax');
         }
-        const parsed = parseFromTo({
-          from: fromOpt,
-          to: toOpt,
-          amount: optionalString(args, 'amount', 64)?.trim(),
-          side: optionalString(args, 'side', 16)?.trim().toLowerCase() as TradeSide | undefined,
-          mode,
-        });
+        let parsed;
+        try {
+          parsed = parseFromTo({
+            from: fromOpt,
+            to: toOpt,
+            amount: optionalString(args, 'amount', 64)?.trim(),
+            side: optionalString(args, 'side', 16)?.trim().toLowerCase() as TradeSide | undefined,
+            mode,
+          });
+        } catch (err) {
+          throw new HttpError(400, err instanceof Error ? err.message : String(err));
+        }
         asset = parsed.asset;
         amount = parsed.amount;
         side = parsed.side;
