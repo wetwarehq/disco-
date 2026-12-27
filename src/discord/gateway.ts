@@ -51,6 +51,8 @@ import {
   formatOrdersMarkdown,
   formatPositionsMarkdown,
   formatWalletMarkdown,
+  toDiscordArgs,
+  tradeToFromTo,
 } from '../tools/invest/index.js';
 import { assertAuthorizedUser } from '../tools/invest/policy.js';
 import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
@@ -3078,37 +3080,46 @@ export class BotClient {
       }
       if (sub === 'quote' || sub === 'start' || sub === 'end') {
         const venue = interaction.options.getString('venue', true) as VenueName;
-        const asset = interaction.options.getString('asset', true).trim();
-        const amount = interaction.options.getString('amount', true).trim();
-        const defaultSide: TradeSide = mode === 'flip' ? 'sell' : 'buy';
-        const side = (interaction.options.getString('side') ?? defaultSide) as TradeSide;
-        const quoteAsset = (interaction.options.getString('quote') ?? 'USDC').trim();
+        const from = interaction.options.getString('from', true).trim();
+        const to = interaction.options.getString('to', true).trim();
+        const side = interaction.options.getString('side') as TradeSide | null;
         const limitPrice = interaction.options.getString('limit-price')?.trim();
+        const req = toDiscordArgs({
+          from,
+          to,
+          mode,
+          venue,
+          ...(side ? { side } : {}),
+          ...(limitPrice ? { limitPrice } : {}),
+        });
         const readOnlyPreview = sub === 'quote';
-        const record = await this.invest.prepareTrade(
-          { mode, venue, side, asset, quoteAsset, amount, ...(limitPrice ? { limitPrice } : {}) },
-          { userId: interaction.user.id, channelId: interaction.channelId, readOnlyPreview },
-        );
+        const record = await this.invest.prepareTrade(req, {
+          userId: interaction.user.id,
+          channelId: interaction.channelId,
+          readOnlyPreview,
+        });
         if (readOnlyPreview) {
+          const flipAmount = req.amount.endsWith('%') ? req.amount : record.preview.estimatedOutput;
+          const components = this.buildQuoteButtons(
+            interaction.user.id,
+            mode,
+            venue,
+            record.preview.side,
+            record.preview.asset,
+            record.preview.quoteAsset,
+            req.amount,
+            flipAmount,
+          );
           await interaction.editReply({
             content: formatApprovalMarkdown(record),
+            components,
             allowedMentions: { parse: [] },
           });
           return;
         }
-        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder()
-            .setCustomId(`invest:approve:${record.id}`)
-            .setLabel('Approve & Execute')
-            .setStyle(ButtonStyle.Success),
-          new ButtonBuilder()
-            .setCustomId(`invest:reject:${record.id}`)
-            .setLabel('Reject')
-            .setStyle(ButtonStyle.Danger),
-        );
         await interaction.editReply({
           content: formatApprovalMarkdown(record),
-          components: [row],
+          components: [this.buildApprovalButtons(record.id)],
           allowedMentions: { parse: [] },
         });
         return;
@@ -3122,14 +3133,155 @@ export class BotClient {
     }
   }
 
+  private buildApprovalButtons(approvalId: string): ActionRowBuilder<ButtonBuilder> {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`invest:approve:${approvalId}`)
+        .setLabel('Approve & Execute')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`invest:reverse:${approvalId}`)
+        .setLabel('Flip FROM$/TO$')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`invest:reject:${approvalId}`)
+        .setLabel('Reject')
+        .setStyle(ButtonStyle.Danger),
+    );
+  }
+
+  private buildQuoteButtons(
+    userId: string,
+    mode: InvestMode,
+    venue: VenueName,
+    side: TradeSide,
+    asset: string,
+    quoteAsset: string,
+    amount: string,
+    flipAmount?: string,
+  ): ActionRowBuilder<ButtonBuilder>[] {
+    const base = `${userId}:${mode}:${venue}:${side}:${asset.toUpperCase()}:${quoteAsset.toUpperCase()}`;
+    const stageId = `invest:stage:${base}:${amount}`;
+    const buttons: ButtonBuilder[] = [];
+    if (stageId.length <= 100) {
+      buttons.push(new ButtonBuilder().setCustomId(stageId).setLabel('Stage Approval').setStyle(ButtonStyle.Primary));
+    }
+    if (flipAmount) {
+      const flipId = `invest:flipq:${base}:${flipAmount}`;
+      if (flipId.length <= 100) {
+        buttons.push(
+          new ButtonBuilder().setCustomId(flipId).setLabel('Flip FROM$/TO$').setStyle(ButtonStyle.Secondary),
+        );
+      }
+    }
+    return buttons.length > 0 ? [new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons)] : [];
+  }
+
   private async handleInvestButton(interaction: ButtonInteraction): Promise<void> {
     if (!this.invest) return;
-    const match = /^invest:(approve|reject):([a-f0-9-]{6,36})$/.exec(interaction.customId);
-    if (!match) return;
-    const [, action, id] = match as unknown as [string, 'approve' | 'reject', string];
     if (interaction.guildId === null) {
       await interaction.reply({
-        content: 'Refusing trade approval in DM / temp mode.',
+        content: 'Refusing trade action in DM / temp mode.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    try {
+      assertAuthorizedUser(interaction.user.id, this.invest.policy);
+    } catch (error) {
+      await interaction.reply({
+        content: errorMessage(error),
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const quoteMatch =
+      /^invest:(stage|flipq):(\d{1,32}):(invest|flip):([a-z]+):([a-z]+):([A-Za-z0-9._-]+):([A-Za-z0-9._-]+):([0-9.%]+)$/.exec(
+        interaction.customId,
+      );
+    if (quoteMatch) {
+      const [, action, ownerId, mode, venue, side, asset, quoteAsset, amount] = quoteMatch as unknown as [
+        string,
+        'stage' | 'flipq',
+        string,
+        InvestMode,
+        VenueName,
+        TradeSide,
+        string,
+        string,
+        string,
+      ];
+      if (ownerId !== interaction.user.id) {
+        await interaction.reply({
+          content: 'Only the user who requested this quote can act on it.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.deferUpdate();
+      try {
+        if (action === 'flipq') {
+          const { from, to } = tradeToFromTo(side, asset, quoteAsset);
+          const req = toDiscordArgs({ from: `${amount} ${to}`, to: from, mode, venue });
+          const record = await this.invest.prepareTrade(req, {
+            userId: interaction.user.id,
+            channelId: interaction.channelId,
+            readOnlyPreview: true,
+          });
+          await interaction.editReply({
+            content: formatApprovalMarkdown(record),
+            components: this.buildQuoteButtons(
+              interaction.user.id,
+              mode,
+              venue,
+              record.preview.side,
+              record.preview.asset,
+              record.preview.quoteAsset,
+              req.amount,
+              req.amount.endsWith('%') ? req.amount : record.preview.estimatedOutput,
+            ),
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        const record = await this.invest.prepareTrade(
+          { mode, venue, side, asset, quoteAsset, amount },
+          { userId: interaction.user.id, channelId: interaction.channelId },
+        );
+        await interaction.editReply({
+          content: formatApprovalMarkdown(record),
+          components: [this.buildApprovalButtons(record.id)],
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        await interaction.editReply({
+          content: `/${mode} action failed: ${errorMessage(error)}`,
+          components: [],
+          allowedMentions: { parse: [] },
+        });
+      }
+      return;
+    }
+
+    const match = /^invest:(approve|reject|reverse):([a-f0-9-]{6,36})$/.exec(interaction.customId);
+    if (!match) return;
+    const [, action, id] = match as unknown as [string, 'approve' | 'reject' | 'reverse', string];
+    const existing = this.invest.store.getApproval(id);
+    if (!existing) {
+      await interaction.reply({
+        content: 'Approval request not found.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
+      await interaction.reply({
+        content: 'Only the user who requested this trade in this channel can act on it.',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
@@ -3152,21 +3304,48 @@ export class BotClient {
       });
       return;
     }
-    const existing = this.invest.store.getApproval(id);
-    if (!existing) {
-      await interaction.reply({
-        content: 'Approval request not found.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
-      await interaction.reply({
-        content: 'Only the user who requested this trade in this channel can act on it.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+    if (action === 'reverse') {
+      const rejected = this.invest.reject(id, interaction.user.id);
+      if (!rejected.ok) {
+        await interaction.reply({
+          content: rejected.reason ?? 'Unable to flip this approval.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.deferUpdate();
+      try {
+        const { from, to } = tradeToFromTo(existing.side, existing.asset, existing.quoteAsset);
+        const reverseAmount = existing.amountInput.endsWith('%')
+          ? existing.amountInput
+          : existing.preview.estimatedOutput;
+        if (!reverseAmount) {
+          throw new Error('Cannot flip a fixed-size approval without a quoted output amount.');
+        }
+        const req = toDiscordArgs({
+          from: `${reverseAmount} ${to}`,
+          to: from,
+          mode: existing.mode,
+          venue: existing.venue,
+          ...(existing.preview.limitPrice ? { limitPrice: existing.preview.limitPrice } : {}),
+        });
+        const next = await this.invest.prepareTrade(req, {
+          userId: interaction.user.id,
+          channelId: interaction.channelId,
+        });
+        await interaction.editReply({
+          content: formatApprovalMarkdown(next),
+          components: [this.buildApprovalButtons(next.id)],
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        await interaction.editReply({
+          content: `Previous approval \`${id}\` canceled; flipping FROM$/TO$ failed: ${errorMessage(error)}`,
+          components: [],
+          allowedMentions: { parse: [] },
+        });
+      }
       return;
     }
     await interaction.deferUpdate();

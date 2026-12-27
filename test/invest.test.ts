@@ -8,7 +8,7 @@ import { runInvestKey } from '../src/invest-key.js';
 import { generateKeys } from '../src/keystore/seal.js';
 import { createEmptyStore, openStore } from '../src/keystore/store.js';
 import { applyPercent, compareDecimal, formatUsd, parseAmountSpec } from '../src/tools/invest/decimal.js';
-import { InvestService } from '../src/tools/invest/index.js';
+import { InvestService, formatFromTo, parseFromTo, parseTradeExpression, toDiscordArgs, tradeToFromTo } from '../src/tools/invest/index.js';
 import { InvestPolicyError, assertAuthorizedUser, assertVenueForMode, assertWithinSpendLimits } from '../src/tools/invest/policy.js';
 import { InvestStore } from '../src/tools/invest/store.js';
 import { CoinbaseAdapter, buildCoinbaseJwt } from '../src/tools/invest/venues/coinbase.js';
@@ -527,5 +527,57 @@ describe('five venue adapters and InvestService orchestration', () => {
     expect(reconciled.orderId).toBe('cb-reconciled');
     expect(reconciled.filledSize).toBe('0.0001');
     svc.close();
+  });
+
+  it('parses simplified { from, to } inputs and transforms directly to Discord args', () => {
+    const buy = parseFromTo({ from: '$25 USDC', to: 'ETH' });
+    expect(buy).toMatchObject({ from: 'USDC', to: 'ETH', amount: '25', side: 'buy', asset: 'ETH', quote: 'USDC' });
+    expect(formatFromTo(buy.from, buy.to, buy.amount)).toBe('$25 USDC -> ETH');
+
+    const discordArgs = toDiscordArgs({ from: '$25 USDC', to: 'ETH', mode: 'invest', venue: 'coinbase' });
+    expect(discordArgs).toEqual({
+      mode: 'invest',
+      venue: 'coinbase',
+      side: 'buy',
+      asset: 'ETH',
+      quoteAsset: 'USDC',
+      amount: '25',
+    });
+
+    const bareDollar = parseFromTo({ from: '$20', to: '$BTC' });
+    expect(bareDollar).toMatchObject({ from: 'USDC', to: 'BTC', amount: '20', side: 'buy', asset: 'BTC', quote: 'USDC' });
+
+    const sellPct = parseFromTo({ from: '50% SOL', to: 'USDC' });
+    expect(sellPct).toMatchObject({ from: 'SOL', to: 'USDC', amount: '50%', side: 'sell', asset: 'SOL', quote: 'USDC' });
+    expect(formatFromTo(sellPct.from, sellPct.to, sellPct.amount)).toBe('50% SOL -> USDC');
+
+    const swap = parseTradeExpression('FROM 100% ETH -> SOL');
+    expect(swap).toMatchObject({ from: 'ETH', to: 'SOL', amount: '100%', side: 'swap', asset: 'ETH', quote: 'SOL' });
+
+    const separateAmt = parseFromTo({ from: 'SOL', to: 'USD', amount: '25%' });
+    expect(separateAmt).toMatchObject({ from: 'SOL', to: 'USD', amount: '25%', side: 'sell' });
+
+    expect(tradeToFromTo('buy', 'ETH', 'USDC')).toEqual({ from: 'USDC', to: 'ETH' });
+    expect(tradeToFromTo('sell', 'SOL', 'USDC')).toEqual({ from: 'SOL', to: 'USDC' });
+
+    expect(() => parseFromTo({ from: '$25 USDC', to: 'USDC' })).toThrow(/same currency/);
+    expect(() => parseFromTo({ from: '$25 USDC', to: 'ETH', side: 'sell' })).toThrow(/Conflicting side/);
+    expect(() => parseFromTo({ from: '50% SOL', to: 'USDC', side: 'buy' })).toThrow(/Conflicting side/);
+    expect(() => parseFromTo({ from: '$25 USDC', to: 'BTC', side: 'swap', venue: 'hyperliquid' })).toThrow(
+      /perpetual orders/,
+    );
+    expect(parseFromTo({ from: '$25 USDT', to: 'USD' })).toMatchObject({
+      side: 'sell',
+      asset: 'USDT',
+      quote: 'USD',
+      amount: '25',
+    });
+    expect(parseFromTo({ from: '$25 USD', to: 'USDC' })).toMatchObject({
+      side: 'buy',
+      asset: 'USDC',
+      quote: 'USD',
+      amount: '25',
+    });
+    expect(() => parseTradeExpression('not a pair')).toThrow(/from -> to/);
   });
 });

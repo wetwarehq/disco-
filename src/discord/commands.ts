@@ -230,14 +230,16 @@ export const COMMANDS = [
               { name: 'Hyperliquid', value: 'hyperliquid' },
             ),
         )
-        .addStringOption((o) => o.setName('asset').setDescription('Base asset (e.g. BTC, ETH, SOL)').setRequired(true))
         .addStringOption((o) =>
-          o.setName('amount').setDescription('Amount or percentage (e.g. 25, 0.01, 50%)').setRequired(true),
+          o.setName('from').setDescription('From amount & currency (e.g. $25 USDC, 50% SOL, $25)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o.setName('to').setDescription('To currency (e.g. ETH, BTC, USDC)').setRequired(true),
         )
         .addStringOption((o) =>
           o
             .setName('side')
-            .setDescription('Order side (default: buy)')
+            .setDescription('Optional order side override')
             .addChoices(
               { name: 'buy', value: 'buy' },
               { name: 'sell', value: 'sell' },
@@ -247,7 +249,6 @@ export const COMMANDS = [
               { name: 'close', value: 'close' },
             ),
         )
-        .addStringOption((o) => o.setName('quote').setDescription('Quote asset (default: USDC)'))
         .addStringOption((o) => o.setName('limit-price').setDescription('Optional limit price')),
     )
     .addSubcommand((sub) =>
@@ -265,12 +266,16 @@ export const COMMANDS = [
               { name: 'Hyperliquid', value: 'hyperliquid' },
             ),
         )
-        .addStringOption((o) => o.setName('asset').setDescription('Base asset').setRequired(true))
-        .addStringOption((o) => o.setName('amount').setDescription('Fixed amount or % (e.g. 25, 50%)').setRequired(true))
+        .addStringOption((o) =>
+          o.setName('from').setDescription('From amount & currency (e.g. $25 USDC, 50% SOL, $25)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o.setName('to').setDescription('To currency (e.g. ETH, BTC, USDC)').setRequired(true),
+        )
         .addStringOption((o) =>
           o
             .setName('side')
-            .setDescription('Side (default: buy)')
+            .setDescription('Optional side override')
             .addChoices(
               { name: 'buy', value: 'buy' },
               { name: 'sell', value: 'sell' },
@@ -278,8 +283,7 @@ export const COMMANDS = [
               { name: 'long', value: 'long' },
               { name: 'short', value: 'short' },
             ),
-        )
-        .addStringOption((o) => o.setName('quote').setDescription('Quote asset (default: USDC)')),
+        ),
     )
     .addSubcommand((sub) =>
       sub
@@ -354,21 +358,22 @@ export const COMMANDS = [
               { name: 'Phantom', value: 'phantom' },
             ),
         )
-        .addStringOption((o) => o.setName('asset').setDescription('Base asset (e.g. SOL, BTC, BONK)').setRequired(true))
         .addStringOption((o) =>
-          o.setName('amount').setDescription('Amount or percentage (e.g. 25, 100%, 50%)').setRequired(true),
+          o.setName('from').setDescription('From amount & currency (e.g. 50% SOL, $25 USDC)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o.setName('to').setDescription('To currency (e.g. USDC, SOL, BONK)').setRequired(true),
         )
         .addStringOption((o) =>
           o
             .setName('side')
-            .setDescription('Order side (default: sell)')
+            .setDescription('Optional order side override')
             .addChoices(
               { name: 'sell', value: 'sell' },
               { name: 'buy', value: 'buy' },
               { name: 'swap', value: 'swap' },
             ),
         )
-        .addStringOption((o) => o.setName('quote').setDescription('Quote asset (default: USDC)'))
         .addStringOption((o) => o.setName('limit-price').setDescription('Optional limit price (Kraken)')),
     )
     .addSubcommand((sub) =>
@@ -385,19 +390,22 @@ export const COMMANDS = [
               { name: 'Phantom', value: 'phantom' },
             ),
         )
-        .addStringOption((o) => o.setName('asset').setDescription('Base asset').setRequired(true))
-        .addStringOption((o) => o.setName('amount').setDescription('Fixed amount or % (e.g. 50%, 25)').setRequired(true))
+        .addStringOption((o) =>
+          o.setName('from').setDescription('From amount & currency (e.g. 50% SOL, $25 USDC)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o.setName('to').setDescription('To currency (e.g. USDC, SOL, BONK)').setRequired(true),
+        )
         .addStringOption((o) =>
           o
             .setName('side')
-            .setDescription('Side (default: sell)')
+            .setDescription('Optional side override')
             .addChoices(
               { name: 'sell', value: 'sell' },
               { name: 'buy', value: 'buy' },
               { name: 'swap', value: 'swap' },
             ),
-        )
-        .addStringOption((o) => o.setName('quote').setDescription('Quote asset (default: USDC)')),
+        ),
     )
     .addSubcommand((sub) =>
       sub

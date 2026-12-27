@@ -1,4 +1,5 @@
 import { compareDecimal, formatUsd } from './decimal.js';
+import { formatFromTo, tradeToFromTo } from './parser.js';
 import {
   DEFAULT_APPROVAL_TTL_MS,
   DEFAULT_MAX_DAILY_USD,
@@ -386,14 +387,19 @@ export function formatOrdersMarkdown(rows: OrderRow[], errors: string[]): string
   return lines.join('\n');
 }
 
+export { formatFromTo, parseFrom, parseFromTo, parseTradeExpression, toDiscordArgs, tradeToFromTo } from './parser.js';
+export type { FromTo, ParsedFromTo } from './parser.js';
+
 export function formatApprovalMarkdown(record: ApprovalRecord): string {
   const p = record.preview;
   const ttlSec = Math.max(0, Math.round((record.expiresAt - Date.now()) / 1000));
+  const { from, to } = tradeToFromTo(p.side, p.asset, p.quoteAsset);
   const lines = [
     `**/${record.mode} approval \`${record.id}\`** (${record.status}, expires in ${ttlSec}s)`,
     '| Field | Value |',
     '| --- | --- |',
     `| Venue | ${p.venue} |`,
+    `| From -> To | ${formatFromTo(from, to, p.amountInput)} |`,
     `| Action | ${p.side.toUpperCase()} ${p.asset}/${p.quoteAsset} |`,
     `| Amount | ${p.amountInput} -> ${p.resolvedAmount} ${p.amountUnit === 'base' ? p.asset : p.quoteAsset} |`,
     `| Est. Price | ${p.estimatedPrice} |`,
