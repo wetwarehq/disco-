@@ -327,6 +327,11 @@ export class EnsembleManager {
     const existing = this.activeWorkspaces.get(room.id);
     if (existing) return { room, workspace: existing };
     const workspace = await this.workspaces.provision({ roomId: room.id });
+    const current = this.get(room.id);
+    if (!current || current.status !== 'active') {
+      await this.workspaces.destroy(workspace).catch(() => {});
+      throw new Error(`ensemble: room "${roomId}" closed during workspace provisioning`);
+    }
     this.activeWorkspaces.set(room.id, workspace);
     const updated = this.updateFields(room.id, { workspaceId: `${workspace.backend}:${workspace.id}` })!;
     return { room: updated, workspace };

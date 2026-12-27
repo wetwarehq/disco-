@@ -291,6 +291,37 @@ describe('EnsembleManager', () => {
     }
   });
 
+  it('destroys workspace immediately if room closes during async provisioning', async () => {
+    const destroyed: string[] = [];
+    let releaseProvision!: () => void;
+    const manager = new EnsembleManager({
+      dbPath: ':memory:',
+      publicBaseUrl: 'https://apps.getwetware.xyz',
+      workspaces: {
+        isAvailable: () => true,
+        provision: async ({ roomId }: { roomId: string }) => {
+          await new Promise<void>((resolve) => {
+            releaseProvision = resolve;
+          });
+          return { id: `ws-${roomId}`, backend: 'docker' as const, endpoint: 'local' };
+        },
+        destroy: async (handle: { id: string }) => {
+          destroyed.push(handle.id);
+        },
+      } as unknown as ConstructorParameters<typeof EnsembleManager>[0]['workspaces'],
+    });
+    try {
+      const room = manager.create({ roomId: 'ens-race', channelId: 'c1', topic: 'Race', createdBy: 'disco' });
+      const pending = manager.provisionWorkspace(room.id);
+      manager.close(room.id);
+      releaseProvision();
+      await expect(pending).rejects.toThrow(/closed during workspace provisioning/);
+      expect(destroyed).toEqual(['ws-ens-race']);
+    } finally {
+      manager.closeDb();
+    }
+  });
+
   it('includes bounded shared pad excerpt in ensembleTurnContext', () => {
     const manager = new EnsembleManager({ dbPath: ':memory:', publicBaseUrl: 'https://apps.getwetware.xyz' });
     try {
