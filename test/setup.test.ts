@@ -89,11 +89,15 @@ describe('setup page', () => {
     expect(defaults.setupCodeFile).toBe('/srv/disco/setup-code');
     expect(defaults.secretsFile).toBe('/srv/disco/secrets.env');
     expect(defaults.keystoreFile).toBe('/srv/disco/keystore.sealed');
+    expect(defaults.waterPath).toBe('/opt/disco/vendor/water');
+    expect(loadRuntime({ DATA_DIR: '/srv/disco', WATER_PATH: '' }).waterPath).toBe('/opt/disco/vendor/water');
+    expect(loadRuntime({ DATA_DIR: '/srv/disco', WATER_PATH: '   ' }).waterPath).toBe('/opt/disco/vendor/water');
     expect(loadRuntime({ DATA_DIR: '/srv/disco', KEYSTORE_FILE: '' }).keystoreFile).toBe('/srv/disco/keystore.sealed');
     expect(defaults.openartBin).toBe('openart');
     expect(defaults.openartHome).toBe('/srv/disco/openart');
     const configured = loadRuntime({
       DATA_DIR: '/srv/disco',
+      WATER_PATH: '/srv/water',
       SETUP_CODE_FILE: '/run/disco/code',
       SECRETS_FILE: '/run/disco/secrets',
       KEYSTORE_FILE: '/run/disco/keystore',
@@ -104,6 +108,7 @@ describe('setup page', () => {
       RUBRICS_ISSUE: 'WET-200',
     });
     expect(configured.setupCodeFile).toBe('/run/disco/code');
+    expect(configured.waterPath).toBe('/srv/water');
     expect(configured.secretsFile).toBe('/run/disco/secrets');
     expect(configured.keystoreFile).toBe('/run/disco/keystore');
     expect(configured.klingApiKey).toBe('kling-test-key');

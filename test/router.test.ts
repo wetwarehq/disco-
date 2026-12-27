@@ -789,6 +789,7 @@ describe('piCommand', () => {
     const c = piCommand({
       dataDir, setupCodeFile: join(dataDir, 'setup-code'), secretsFile: join(dataDir, 'secrets.env'),
       keystoreFile: join(dataDir, 'keystore.sealed'),
+      waterPath: '/opt/disco/vendor/water',
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
       httpPort: 8787, httpHost: '127.0.0.1', openrouterApiKey: 'k', rubricsIssue: 'WET-198',
@@ -801,6 +802,7 @@ describe('piCommand', () => {
     const c = piCommand({
       dataDir, setupCodeFile: join(dataDir, 'setup-code'), secretsFile: join(dataDir, 'secrets.env'),
       keystoreFile: join(dataDir, 'keystore.sealed'),
+      waterPath: '/opt/disco/vendor/water',
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
       httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi', rubricsIssue: 'WET-198',
@@ -815,6 +817,7 @@ describe('piCommand', () => {
     const c = piCommand({
       dataDir, setupCodeFile: join(dataDir, 'setup-code'), secretsFile: join(dataDir, 'secrets.env'),
       keystoreFile: join(dataDir, 'keystore.sealed'),
+      waterPath: '/opt/disco/vendor/water',
       appsUrl: 'https://apps.getwetware.xyz',
       piBin: 'pi', agyBin: 'agy', agyBaseUrl: 'https://openrouter.ai/api',
       httpPort: 8787, httpHost: '127.0.0.1', sandboxImage: 'disco-pi', rubricsIssue: 'WET-198',

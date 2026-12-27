@@ -12,6 +12,7 @@ import { route } from '../src/router/rules.js';
 const dataDir = mkdtempSync(join(tmpdir(), 'disco-agy-'));
 const runtime = (over: Partial<Runtime> = {}): Runtime => ({
   dataDir,
+  waterPath: '/opt/disco/vendor/water',
   setupCodeFile: join(dataDir, 'setup-code'),
   secretsFile: join(dataDir, 'secrets.env'),
   keystoreFile: join(dataDir, 'keystore.sealed'),

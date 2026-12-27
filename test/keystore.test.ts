@@ -380,7 +380,11 @@ describe('keystore store and CLI', () => {
     const keyPath = join(directory, 'disco.keystore.key');
     const keys = generateKeys();
     createEmptyStore(storePath, keys.publicKey);
-    sealInto(storePath, { OPENROUTER_API_KEY: 'sealed-secret', DISCORD_TOKEN_DISCO: 'discord-secret' });
+    sealInto(storePath, {
+      OPENROUTER_API_KEY: 'sealed-secret',
+      DISCORD_TOKEN_DISCO: 'discord-secret',
+      LEDGER_SIGNING_KEY: 'sealed-ledger-secret',
+    });
     writeFileSync(keyPath, keys.privateKey, { mode: 0o400 });
     const env: NodeJS.ProcessEnv = {
       DATA_DIR: directory,
@@ -393,14 +397,16 @@ describe('keystore store and CLI', () => {
 
     expect(env.OPENROUTER_API_KEY).toBe('plaintext-old');
     expect(env.DISCORD_TOKEN_DISCO).toBe('discord-secret');
+    expect(env.LEDGER_SIGNING_KEY).toBe('sealed-ledger-secret');
     expect(env.KEEP_ME).toBe('unchanged');
     expect(JSON.parse(logs[0]!)).toEqual({
       msg: 'keystore loaded',
-      names: ['DISCORD_TOKEN_DISCO', 'OPENROUTER_API_KEY'],
+      names: ['DISCORD_TOKEN_DISCO', 'LEDGER_SIGNING_KEY', 'OPENROUTER_API_KEY'],
       shadowed: ['OPENROUTER_API_KEY'],
     });
     expect(logs.join('\n')).not.toContain('sealed-secret');
     expect(logs.join('\n')).not.toContain('discord-secret');
+    expect(logs.join('\n')).not.toContain('sealed-ledger-secret');
   });
 
   it('does nothing without a store and fails clearly when the store has no private key', () => {

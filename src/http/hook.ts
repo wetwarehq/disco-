@@ -18,6 +18,7 @@ import {
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
+import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
 import { runHttpAsk, type HttpAskDeps } from './ask.js';
@@ -25,6 +26,13 @@ import { authorized, HttpError, MAX_BODY, readJson, sendJson } from './shared.js
 
 type HookLinear = Pick<LinearClient, 'createIssue' | 'comment'>;
 type HookBuilds = Pick<GitHubBuilds, 'start'>;
+type HookRecurse = Pick<RecurseService, 'start' | 'preflight'>;
+type HookRecurseThread = (
+  channelId: string,
+  name: string,
+  header: string,
+  spec: string,
+) => Promise<RecurseThread>;
 type HookImage = (input: ImageInput) => Promise<ImageResult>;
 type HookVideo = (input: VideoInput) => Promise<VideoResult>;
 type HookResearch = (subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>;
@@ -38,6 +46,8 @@ export interface HookDeps {
   linear: HookLinear | null;
   linearOps?: LinearOps | null;
   builds: HookBuilds | null;
+  recurse: HookRecurse | null;
+  openRecurseThread: HookRecurseThread | null;
   image: HookImage | null;
   video: HookVideo | null;
   canNotify: ((channelId: string) => Promise<boolean>) | null;
@@ -522,6 +532,65 @@ async function runCommand(
     };
   }
 
+  if (cmd === 'recurse') {
+    const feature = requiredString(args, 'feature', 500);
+    const source = requiredString(args, 'source', 32);
+    if (source !== 'antigravity' && source !== 'prime-intellect') {
+      throw new HttpError(400, 'source must be antigravity or prime-intellect');
+    }
+    const repo = optionalString(args, 'repo', 200)?.trim() || undefined;
+    const channelId = channel ?? askDeps.fleet.integrations?.github?.eventsChannelId;
+    if (!channelId || !/^\d{17,20}$/.test(channelId)) {
+      throw new HttpError(400, 'channel is required for recurse');
+    }
+    let reachable = false;
+    try {
+      reachable = deps.canNotify ? await deps.canNotify(channelId) : false;
+    } catch {}
+    if (!reachable) throw new HookError(400, { error: 'channel not reachable' });
+    if (!deps.recurse || !deps.openRecurseThread) toolUnavailable(cmd);
+    const preflight = deps.recurse.preflight(repo);
+    if (preflight?.status === 'busy') throw new HttpError(409, 'busy');
+    if (preflight?.status === 'unconfigured') toolUnavailable(cmd);
+    if (preflight?.status === 'disallowed') {
+      throw new HookError(400, { error: 'repository not allowed', allowed: preflight.allowed });
+    }
+    const bot = askDeps.fleet.bots[0]!.name;
+    const envelope: Envelope = {
+      id: `hook:recurse:${randomUUID()}`,
+      bot,
+      guildId: null,
+      channelId,
+      parentChannelId: channelId,
+      threadId: null,
+      userId: 'hook',
+      userName: 'hook',
+      text: feature,
+      attachments: [],
+      hops: 0,
+    };
+    let started;
+    try {
+      started = await deps.recurse.start(
+        { feature, source: source as RecurseSource, repo, username: 'hook', channelId, envelope },
+        (name, header, spec) => deps.openRecurseThread!(channelId, name, header, spec),
+      );
+    } catch (error) {
+      return toolFailed(cmd, error);
+    }
+    if (started.status === 'busy') throw new HttpError(409, 'busy');
+    if (started.status === 'unconfigured') toolUnavailable(cmd);
+    if (started.status === 'disallowed') {
+      throw new HookError(400, { error: 'repository not allowed', allowed: started.allowed });
+    }
+    if (started.status !== 'started') throw new HttpError(400, 'invalid recurse request');
+    return {
+      status: 202,
+      fields: { status: 'started', channel: channelId },
+      primary: `started ${channelId}`,
+    };
+  }
+
   if (cmd === 'build') {
     const repo = requiredString(args, 'repo', 200);
     const task = requiredString(args, 'task', 4000);
@@ -692,6 +761,7 @@ export async function handleHookRequest(
       'comment',
       'linear',
       'build',
+      'recurse',
       'image',
       'video',
     ].includes(cmd)
@@ -699,7 +769,7 @@ export async function handleHookRequest(
     throw new HttpError(400, 'unknown command');
   }
   const exclusive =
-    cmd === 'research' || cmd === 'confirm' || cmd === 'rubric' || cmd === 'image' || cmd === 'video';
+    cmd === 'research' || cmd === 'recurse' || cmd === 'confirm' || cmd === 'rubric' || cmd === 'image' || cmd === 'video';
   const key = `hook:${cmd}`;
   if (exclusive && busy.has(key)) {
     sendJson(res, 409, { error: 'busy' });

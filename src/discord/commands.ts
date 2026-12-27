@@ -11,11 +11,11 @@ export const COMMANDS = [
   new SlashCommandBuilder().setName('join').setDescription('Join your current voice channel'),
   new SlashCommandBuilder().setName('leave').setDescription('Leave the voice channel'),
   new SlashCommandBuilder()
-    .setName('roll-images')
-    .setDescription('Permute Midjourney prompts from text or an image')
-    .addStringOption((option) => option.setName('text').setDescription('Visual subject or prompt'))
-    .addAttachmentOption((option) => option.setName('image').setDescription('An optional image to describe'))
-    .addIntegerOption((option) => option.setName('count').setDescription('Number of prompts').setMinValue(1).setMaxValue(8)),
+    .setName('roll')
+    .setDescription('Read a scene into a branching physics story')
+    .addStringOption((option) => option.setName('scene').setDescription('A scene for the physics engine'))
+    .addAttachmentOption((option) => option.setName('image').setDescription('An optional image for image-only fallback'))
+    .addIntegerOption((option) => option.setName('count').setDescription('Shot prompt count (default 3)').setMinValue(1).setMaxValue(8)),
   new SlashCommandBuilder()
     .setName('video')
     .setDescription('Generate a short video from a prompt')
@@ -181,6 +181,21 @@ export const COMMANDS = [
     .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo').setRequired(true))
     .addStringOption((option) => option.setName('task').setDescription('Change to make').setRequired(true).setMaxLength(4000)),
   new SlashCommandBuilder()
+    .setName('recurse')
+    .setDescription('Distil a source feature and build it in an allowed repository')
+    .addStringOption((option) => option.setName('feature').setDescription('Feature to distil').setRequired(true).setMaxLength(500))
+    .addStringOption((option) =>
+      option
+        .setName('source')
+        .setDescription('Source to distil from')
+        .setRequired(true)
+        .addChoices(
+          { name: 'Antigravity', value: 'antigravity' },
+          { name: 'Prime Intellect', value: 'prime-intellect' },
+        ),
+    )
+    .addStringOption((option) => option.setName('repo').setDescription('Allowed target repository, owner/repo')),
+  new SlashCommandBuilder()
     .setName('explore')
     .setDescription('Start an automatic conversation in a new thread')
     .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
@@ -189,7 +204,26 @@ export const COMMANDS = [
 
 export async function registerCommands(commands: {
   create(def: ApplicationCommandDataResolvable): Promise<unknown>;
+  fetch?(): Promise<{ values(): Iterable<{ id: string; name: string }> }>;
+  delete?(id: string): Promise<unknown>;
 }): Promise<void> {
+  if (commands.fetch && commands.delete) {
+    try {
+      const registered = await commands.fetch();
+      for (const command of registered.values()) {
+        if (command.name === 'roll-images') await commands.delete(command.id);
+      }
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          t: new Date().toISOString(),
+          msg: 'obsolete slash command removal failed',
+          command: 'roll-images',
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+  }
   for (const def of COMMANDS) {
     try {
       await commands.create(def);
@@ -214,6 +248,12 @@ export function stripMentions(raw: string): string {
 export function rollCommand(rawContent: string): string | null {
   const content = stripMentions(rawContent);
   const match = /^roll-images\b\s*([\s\S]*)$/i.exec(content);
+  return match?.[1] ?? null;
+}
+
+export function rollStoryCommand(rawContent: string): string | null {
+  const content = stripMentions(rawContent);
+  const match = /^roll(?!-images)\b\s*([\s\S]*)$/i.exec(content);
   return match?.[1] ?? null;
 }
 

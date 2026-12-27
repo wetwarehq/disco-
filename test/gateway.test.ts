@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Events, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Webhook } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  Events,
+  MessageFlags,
+  PermissionFlagsBits,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type Webhook,
+} from 'discord.js';
 import { chunk, DISCORD_LIMIT } from '../src/discord/chunk.js';
 import {
   BotClient,
@@ -7,6 +17,9 @@ import {
   parseDotCallsign,
   personaForUsername,
   prefixPersonaChunk,
+  rollBeatPayload,
+  rollClosingPayload,
+  sendVoiceRollPayload,
   voiceCommand,
   voiceEnvelope,
 } from '../src/discord/gateway.js';
@@ -22,6 +35,7 @@ import type { ParseResult } from '../src/tools/parse.js';
 import type { AnalyzeRunners } from '../src/tools/analyze.js';
 import type { ExploreThread, Queue } from '../src/queue/queue.js';
 import type { Envelope } from '../src/envelope.js';
+import { RollStoryService } from '../src/tools/roll-story.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
 type ExploreStore = Pick<
@@ -75,6 +89,72 @@ describe('voiceCommand', () => {
     expect(voiceCommand('<@123> hello')).toBeNull();
     expect(voiceCommand('<@123>, join')).toBe('join');
     expect(voiceCommand('<@123>: leave voice')).toBe('leave');
+  });
+});
+
+describe('sendVoiceRollPayload', () => {
+  it('still speaks the roll when posting its text payload fails', async () => {
+    const speak = vi.fn(async () => {});
+    const onSendError = vi.fn();
+    await sendVoiceRollPayload(
+      async () => {
+        throw new Error('channel unavailable');
+      },
+      speak,
+      onSendError,
+    );
+    expect(onSendError).toHaveBeenCalledWith(expect.objectContaining({ message: 'channel unavailable' }));
+    expect(speak).toHaveBeenCalledOnce();
+  });
+});
+
+describe('recurse thread fallback', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it.each(['startThread', 'attachment'] as const)('posts chunked plain spec messages when %s fails', async (failure) => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const spec = 'spec content '.repeat(500);
+    const threadSend = vi.fn(async (options: unknown) => {
+      if (failure === 'attachment' && 'files' in (options as object)) {
+        throw new Error('attachment denied');
+      }
+    });
+    const thread = { id: 'created-thread', send: threadSend };
+    const startThread = vi.fn(async () => {
+      if (failure === 'startThread') throw new Error('threads denied');
+      return thread;
+    });
+    const message = { startThread };
+    const channelSend = vi.fn(async (options: unknown) => {
+      if ((options as { content?: string }).content === 'header') return message;
+      return {};
+    });
+    const channel = {
+      id: 'source-channel',
+      isTextBased: () => true,
+      isDMBased: () => false,
+      isThread: () => false,
+      send: channelSend,
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+
+    const result = await client.startRecurseThread('source-channel', 'recurse-skills', 'header', spec);
+
+    expect(result.channelId).toBe('source-channel');
+    expect(startThread).toHaveBeenCalledOnce();
+    const fallback = channelSend.mock.calls
+      .slice(1)
+      .map(([options]) => (options as { content?: string }).content);
+    expect(fallback).toEqual(chunk(spec, DISCORD_LIMIT));
+    expect(fallback.every((part) => typeof part === 'string' && part.length <= DISCORD_LIMIT)).toBe(true);
+    await result.send('follow-up');
+    expect(channelSend).toHaveBeenLastCalledWith({ content: 'follow-up', allowedMentions: { parse: [] } });
   });
 });
 
@@ -212,6 +292,8 @@ describe('/explore and active explore threads', () => {
       null,
       nameThread,
       true,
+      null,
+      null,
       null,
       store,
       routesWithoutMention ?? (() => false),
@@ -1463,6 +1545,41 @@ describe('/build', () => {
     });
   });
 });
+describe('/recurse temp mode', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it('refuses DMs and voice channels with the temp-mode message', async () => {
+    const start = vi.fn();
+    const recurse = { start, preflight: vi.fn(() => null) };
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { recurse: typeof recurse }).recurse = recurse;
+    const handle = (
+      client as unknown as {
+        handleRecurseCommand: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleRecurseCommand.bind(client);
+    for (const interaction of [
+      { guildId: null, channel: { isVoiceBased: () => false } },
+      { guildId: 'guild-1', channel: { isVoiceBased: () => true } },
+    ]) {
+      const reply = vi.fn(async () => {});
+      await handle({ ...interaction, reply } as unknown as ChatInputCommandInteraction);
+      expect(reply).toHaveBeenCalledWith({
+        content: 'not available in temp mode',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+    }
+    expect(start).not.toHaveBeenCalled();
+  });
+});
+
 describe('Linear notification delivery', () => {
   let client: BotClient | undefined;
 
@@ -1474,7 +1591,7 @@ describe('Linear notification delivery', () => {
 
   it('sends webhook notifications without enabling Discord mentions', async () => {
     client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
-    const send = vi.fn(async () => {});
+    const send = vi.fn(async (_payload: unknown) => {});
     vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(
       { isSendable: () => true, send } as never,
     );
@@ -1555,6 +1672,720 @@ describe('roll guard', () => {
     await expect(first).resolves.toBeNull();
     await expect(runRollGuard('user-1', () => rollMessage(say, 'cat'))).resolves.toBeGreaterThan(0);
     expect(roll).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the @disco roll-images callsign on the image-only path', async () => {
+    const roll = vi.fn(async () => ['A red fox, cinematic, --ar 16:9']);
+    const send = vi.fn(async (_payload: unknown) => {});
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      undefined,
+      roll,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123456' } });
+    const message = {
+      id: 'roll-images-message',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: '<@123456> roll-images a fox',
+      cleanContent: 'roll-images a fox',
+      system: false,
+      mentions: { has: vi.fn(() => true) },
+      attachments: new Map(),
+      reference: null,
+      channel: { isThread: () => false, isSendable: () => true, send },
+    };
+
+    client.client.emit(Events.MessageCreate, message as never);
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+
+    expect(roll).toHaveBeenCalledWith(expect.objectContaining({ text: 'a fox' }));
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ content: 'Rolled 1 Midjourney prompts:' });
+  });
+});
+
+describe('/roll story gateway', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  const beat = {
+    index: 1,
+    chapter: 'You read the scene.',
+    incipit: 'The ball starts at 1 m.',
+    prompts: [],
+    universe_id: 'sha256:0123456789abcdef',
+    sceneSlug: 'a-ball-is-thrown',
+    bits: 0,
+    totalBits: 0,
+    control: 'angle',
+    unit: 'degrees',
+    options: [
+      { value: 15, universe_id: 'sha256:11111111' },
+      { value: 35, universe_id: 'sha256:22222222' },
+    ],
+  };
+
+  const handleChatInput = (target: BotClient, interaction: ChatInputCommandInteraction) =>
+    (target as unknown as { handleChatInput: (value: ChatInputCommandInteraction) => Promise<void> })
+      .handleChatInput(interaction);
+
+  const handleRollButton = (target: BotClient, interaction: unknown) =>
+    (target as unknown as { handleRollButton: (value: never) => Promise<void> }).handleRollButton(interaction as never);
+
+  const handleRollHeadingModal = (target: BotClient, interaction: unknown) =>
+    (target as unknown as { handleRollHeadingModal: (value: never) => Promise<void> }).handleRollHeadingModal(
+      interaction as never,
+    );
+
+  it('sends one initial frame with option and Stop buttons for /roll', async () => {
+    const start = vi.fn(async () => ({ status: 'started' as const, sessionId: 'session-1', beat }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+      choose: vi.fn(),
+    } as unknown as RollStoryService;
+    const editReply = vi.fn(async (_payload: unknown) => {});
+    const followUp = vi.fn(async () => {});
+    const interaction = {
+      commandName: 'roll',
+      user: { id: 'reader-1' },
+      options: {
+        getString: (name: string) => (name === 'scene' ? 'A ball is thrown.' : null),
+        getAttachment: () => null,
+        getInteger: () => null,
+      },
+      deferReply: vi.fn(async () => {}),
+      editReply,
+      followUp,
+    } as unknown as ChatInputCommandInteraction;
+
+    await handleChatInput(client, interaction);
+
+    expect(start).toHaveBeenCalledWith('reader-1', 'A ball is thrown.', 3);
+    const payload = editReply.mock.calls[0]?.[0] as
+      | {
+          components?: ActionRowBuilder<ButtonBuilder>[];
+          content?: string;
+          embeds?: { toJSON(): unknown }[];
+        }
+      | undefined;
+    const rows = payload?.components ?? [];
+    expect(rows).toHaveLength(1);
+    expect(
+      rows.flatMap((row) =>
+        row.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : undefined)),
+      ),
+    ).toEqual([
+      'roll:session-1:0',
+      'roll:session-1:1',
+      'roll:session-1:auto',
+      'roll:session-1:stop',
+    ]);
+    expect(payload?.content).toContain('```fountain');
+    const embed = payload?.embeds?.[0]?.toJSON() as {
+      title: string;
+      color: number;
+      description: string;
+      fields: { name: string; value: string }[];
+    };
+    expect(embed).toMatchObject({
+      title: 'SCENE 1 — a-ball-is-thrown',
+      color: 0xc9a227,
+      description: 'You read the scene.',
+    });
+    expect(embed.fields).toEqual([
+      { name: 'Bits', value: '0 / 0 bits', inline: true },
+      { name: 'Universe', value: '0123456789ab', inline: true },
+    ]);
+    expect(followUp).not.toHaveBeenCalled();
+  });
+
+  it('opens a Reader-only heading modal with the specified fields', async () => {
+    const checkReader = vi.fn(() => 'ok' as const);
+    const startAutopilot = vi.fn(() => ({ status: 'started' as const, beat, headingBits: 9 }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      checkReader,
+      startAutopilot,
+    } as unknown as RollStoryService;
+    const messageEdit = vi.fn(async (_payload: unknown) => {});
+    const message = { components: [], flags: { has: () => false }, edit: messageEdit };
+    const showModal = vi.fn(async (_modal: unknown) => {});
+    const origins = (client as unknown as { rollModalOrigins: Map<string, unknown> }).rollModalOrigins;
+    const button = {
+      customId: 'roll:session-1:auto',
+      user: { id: 'reader-1' },
+      message,
+      showModal,
+      reply: vi.fn(async () => {}),
+    };
+
+    await handleRollButton(client, button);
+    expect(origins.has('session-1')).toBe(true);
+
+    const modal = showModal.mock.calls[0]?.[0] as { toJSON(): { custom_id: string; title: string; components: unknown[] } };
+    expect(modal.toJSON()).toMatchObject({
+      custom_id: 'roll:session-1:heading',
+      title: 'Set a heading',
+      components: [
+        {
+          components: [
+            {
+              custom_id: 'heading',
+              placeholder: 'e.g. 4 1 2 3 1 1',
+            },
+          ],
+        },
+      ],
+    });
+
+    const submit = {
+      customId: 'roll:session-1:heading',
+      user: { id: 'reader-1' },
+      fields: { getTextInputValue: () => '4 1 2 3 1 1' },
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    };
+    await handleRollHeadingModal(client, submit);
+    expect(origins.has('session-1')).toBe(false);
+
+    expect(startAutopilot).toHaveBeenCalledWith(
+      'session-1',
+      'reader-1',
+      [4, 1, 2, 3, 1, 1],
+      expect.any(Function),
+    );
+    const flightPayload = messageEdit.mock.calls.at(-1)?.[0] as {
+      components: ActionRowBuilder<ButtonBuilder>[];
+    };
+    expect(
+      flightPayload.components.flatMap((row) =>
+        row.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : undefined)),
+      ),
+    ).toEqual(['roll:session-1:take', 'roll:session-1:stop']);
+    expect(submit.editReply).toHaveBeenCalledWith({
+      content: 'Autopilot engaged.',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('cleans up a dismissed heading modal when its roll session expires', async () => {
+    let now = 0;
+    const story = new RollStoryService({
+      water: async () => ({
+        universe_id: 'sha256:session',
+        xml: '<universe/>',
+        body: {
+          id: 'ball-body',
+          name: 'ball',
+          mass: 2,
+          shape: { type: 'sphere', radius: 0.5 },
+          height: 1,
+          speed: 6,
+        },
+        observe: {},
+        unread: [],
+        controls: [{ control: 'angle', unit: 'degrees', value: 40 }],
+        options: [15, 35, 55, 75].map((value, index) => ({
+          value,
+          universe_id: `sha256:option-${index}`,
+        })),
+      }),
+      narrate: async () => 'You read the scene.',
+      now: () => now,
+      newSessionId: () => 'session-1',
+    });
+    const started = await story.start('reader-1', 'A ball moves.');
+    if (started.status !== 'started') throw new Error('expected a started session');
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      undefined,
+      null,
+      story,
+    );
+    const origins = (client as unknown as { rollModalOrigins: Map<string, unknown> }).rollModalOrigins;
+    const showModal = vi.fn(async (_modal: unknown) => {});
+
+    await handleRollButton(client, {
+      customId: 'roll:session-1:auto',
+      user: { id: 'reader-1' },
+      message: { components: [], flags: { has: () => false } },
+      showModal,
+    });
+    expect(showModal).toHaveBeenCalledOnce();
+    expect(origins.has('session-1')).toBe(true);
+
+    now += 30 * 60 * 1000;
+    expect(story.trace('session-1')).toBeUndefined();
+    expect(origins.has('session-1')).toBe(false);
+  });
+
+  it('keeps the hinge available after invalid modal input', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const reply = vi.fn(async () => {});
+    const submit = {
+      customId: 'roll:session-1:heading',
+      user: { id: 'reader-1' },
+      fields: { getTextInputValue: () => '4 1 2 3 1 5' },
+      reply,
+    };
+
+    await handleRollHeadingModal(client, submit);
+
+    expect(reply).toHaveBeenCalledWith({
+      content: 'A heading is six digits, 0–4, one per control.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('does not open an autopilot modal for a non-Reader', async () => {
+    const checkReader = vi.fn(() => 'reader' as const);
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      checkReader,
+    } as unknown as RollStoryService;
+    const reply = vi.fn(async () => {});
+    const showModal = vi.fn(async (_modal: unknown) => {});
+
+    await handleRollButton(client, {
+      customId: 'roll:session-1:auto',
+      user: { id: 'not-reader' },
+      message: { components: [], flags: { has: () => false } },
+      reply,
+      showModal,
+    });
+
+    expect(showModal).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledWith({
+      content: 'Only the Reader can choose.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('returns the normal hinge when the Reader takes controls', async () => {
+    const takeControls = vi.fn(async () => ({ status: 'handback' as const, beat }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      takeControls,
+    } as unknown as RollStoryService;
+    const flightRow = new ActionRowBuilder<ButtonBuilder>()
+      .addComponents(
+        new ButtonBuilder().setCustomId('roll:session-1:take').setLabel('Take controls').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('roll:session-1:stop').setLabel('Stop').setStyle(ButtonStyle.Secondary),
+      )
+      .toJSON();
+    const messageEdit = vi.fn(async (_payload: unknown) => {});
+    const interaction = {
+      customId: 'roll:session-1:take',
+      user: { id: 'reader-1' },
+      message: { components: [flightRow], flags: { has: () => false }, edit: messageEdit },
+      update: vi.fn(async () => {}),
+      reply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    };
+
+    await handleRollButton(client, interaction);
+
+    expect(takeControls).toHaveBeenCalledWith('session-1', 'reader-1');
+    const payload = messageEdit.mock.calls.at(-1)?.[0] as {
+      components: ActionRowBuilder<ButtonBuilder>[];
+    };
+    expect(
+      payload.components.flatMap((row) =>
+        row.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : undefined)),
+      ),
+    ).toEqual(['roll:session-1:0', 'roll:session-1:1', 'roll:session-1:auto', 'roll:session-1:stop']);
+  });
+
+  it('rejects Take controls from a non-Reader', async () => {
+    const takeControls = vi.fn(async () => ({ status: 'reader' as const }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      takeControls,
+    } as unknown as RollStoryService;
+    const followUp = vi.fn(async () => {});
+    const interaction = {
+      customId: 'roll:session-1:take',
+      user: { id: 'not-reader' },
+      message: { components: [], flags: { has: () => false }, edit: vi.fn(async () => {}) },
+      update: vi.fn(async () => {}),
+      reply: vi.fn(async () => {}),
+      followUp,
+    };
+
+    await handleRollButton(client, interaction);
+
+    expect(takeControls).toHaveBeenCalledWith('session-1', 'not-reader');
+    expect(followUp).toHaveBeenCalledWith({
+      content: 'Only the Reader can choose.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('truncates screenplay at a line boundary and keeps shot prompts within Discord limits', () => {
+    const payload = rollBeatPayload('session-1', {
+      ...beat,
+      incipit: Array.from({ length: 500 }, (_, index) => `screenplay line ${index}`).join('\n'),
+      prompts: ['wide launch prompt'],
+    });
+    expect(payload.content.length).toBeLessThanOrEqual(2000);
+    expect(payload.content).toContain('\n(…)\n```');
+    expect(payload.content).toContain('**Shot list**\n`wide launch prompt`');
+    const start = payload.content.indexOf('\n') + 1;
+    const end = payload.content.lastIndexOf('\n```');
+    const truncatedScreenplay = payload.content.slice(start, end);
+    expect(truncatedScreenplay.split('\n').every((line) => line === '(…)' || /^screenplay line \d+$/.test(line))).toBe(
+      true,
+    );
+  });
+
+  it('keeps all capped shot prompts within the Discord message limit', () => {
+    const payload = rollBeatPayload('session-1', {
+      ...beat,
+      prompts: Array.from({ length: 8 }, () => 'x'.repeat(1000)),
+    });
+    expect(payload.content.length).toBeLessThanOrEqual(2000);
+    const shotList = payload.content.split('**Shot list**\n')[1] ?? '';
+    const lines = shotList.split('\n');
+    expect(lines).toHaveLength(8);
+    expect(lines.every((line) => line.startsWith('`') && line.endsWith('`'))).toBe(true);
+  });
+
+  it('attaches both closing screenplay formats', () => {
+    const payload = rollClosingPayload({
+      content: 'Path: one\nReader bits: 0\nFADE OUT.',
+      fileName: 'roll-one.md',
+      markdown: '# Roll',
+      fountainFileName: 'roll-one.fountain',
+      fountain: 'Title: One\nFADE OUT.',
+    });
+    expect(payload.files?.map((file) => file.name)).toEqual(['roll-one.md', 'roll-one.fountain']);
+    expect(payload.content.endsWith('FADE OUT.')).toBe(true);
+  });
+
+  it('renders terminal frames without choice buttons', () => {
+    const payload = rollBeatPayload('session-1', {
+      ...beat,
+      index: 10,
+      control: undefined,
+      options: [],
+      incipit: 'EXT. WOODEN FLOOR — DAY\n\nThe BALL.\n\nWIDE — LAUNCH',
+    });
+    expect(payload.components).toEqual([]);
+    expect(payload.content).not.toContain('CUT TO:');
+  });
+
+  it('routes @disco roll scenes to the narrative service', async () => {
+    const start = vi.fn(async () => ({ status: 'started' as const, sessionId: 'session-1', beat }));
+    const onMessage = vi.fn();
+    const send = vi.fn(async () => {});
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+      choose: vi.fn(),
+    } as unknown as RollStoryService;
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123456' } });
+    const message = {
+      id: 'narrative-roll',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      author: { id: 'reader-1', bot: false, username: 'alice' },
+      content: '<@123456> roll a ball is thrown.',
+      cleanContent: 'roll a ball is thrown.',
+      system: false,
+      mentions: { has: () => true },
+      attachments: new Map(),
+      reference: null,
+      channel: { isThread: () => false, isSendable: () => true, send },
+    };
+
+    client.client.emit(Events.MessageCreate, message as never);
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+
+    expect(start).toHaveBeenCalledWith('reader-1', 'a ball is thrown.', 3);
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('falls back to image prompts and the exact notice when Water finds no moving body', async () => {
+    const start = vi.fn(async () => ({ status: 'no-dynamic-body' as const }));
+    const roll = vi.fn(async () => ['A visual prompt.']);
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      undefined,
+      roll,
+    );
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+      choose: vi.fn(),
+    } as unknown as RollStoryService;
+    const interaction = {
+      commandName: 'roll',
+      user: { id: 'reader-1' },
+      options: {
+        getString: (name: string) => (name === 'scene' ? 'A still scene.' : null),
+        getAttachment: () => null,
+        getInteger: () => 4,
+      },
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    } as unknown as ChatInputCommandInteraction;
+
+    await handleChatInput(client, interaction);
+
+    expect(roll).toHaveBeenCalledWith({ text: 'A still scene.', imageUrl: undefined, count: 4 });
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: 'water could not read a moving body; rolled images only.',
+      allowedMentions: { parse: [] },
+    });
+    expect(interaction.followUp).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'Rolled 1 Midjourney prompts:' }),
+    );
+  });
+
+  it('uses the image-only fallback when /roll has an image but no scene', async () => {
+    const start = vi.fn();
+    const roll = vi.fn(async () => ['An image prompt.']);
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      undefined,
+      roll,
+    );
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+      choose: vi.fn(),
+    } as unknown as RollStoryService;
+    const interaction = {
+      commandName: 'roll',
+      user: { id: 'reader-1' },
+      options: {
+        getString: () => null,
+        getAttachment: () => ({ url: 'https://example.test/scene.png' }),
+        getInteger: () => null,
+      },
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    } as unknown as ChatInputCommandInteraction;
+
+    await handleChatInput(client, interaction);
+
+    expect(start).not.toHaveBeenCalled();
+    expect(roll).toHaveBeenCalledWith({
+      text: undefined,
+      imageUrl: 'https://example.test/scene.png',
+      count: 3,
+    });
+    expect(interaction.editReply).toHaveBeenCalledWith({
+      content: 'water could not read a moving body; rolled images only.',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('allows only the Reader to choose from a frame', async () => {
+    const choose = vi.fn(async () => ({ status: 'reader' as const }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      choose,
+    } as unknown as RollStoryService;
+    const reply = vi.fn(async () => {});
+    const update = vi.fn(async (_payload: unknown) => {});
+    const editMessage = vi.fn(async () => {});
+    const followUp = vi.fn(async () => {});
+    const interaction = {
+      customId: 'roll:session-1:0',
+      user: { id: 'not-reader' },
+      message: { components: [], flags: { has: () => false }, edit: editMessage },
+      reply,
+      update,
+      followUp,
+    } as unknown as ButtonInteraction;
+    const handle = (client as unknown as { handleRollButton: (value: ButtonInteraction) => Promise<void> })
+      .handleRollButton.bind(client);
+
+    await handle(interaction);
+
+    expect(choose).toHaveBeenCalledWith('session-1', 'not-reader', 0);
+    expect(update).toHaveBeenCalledOnce();
+    expect(reply).not.toHaveBeenCalled();
+    expect(followUp).toHaveBeenCalledWith({
+      content: 'Only the Reader can choose.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(editMessage).toHaveBeenCalledWith({ components: [] });
+  });
+
+  it('acknowledges a choice before waiting for its Water simulation', async () => {
+    let resolveChoice!: (value: { status: 'beat'; beat: typeof beat }) => void;
+    const order: string[] = [];
+    const choose = vi.fn(
+      () =>
+        new Promise<{ status: 'beat'; beat: typeof beat }>((resolve) => {
+          order.push('choose');
+          resolveChoice = resolve;
+        }),
+    );
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      choose,
+    } as unknown as RollStoryService;
+    const update = vi.fn(async () => {
+      order.push('ack');
+    });
+    const followUp = vi.fn(async () => {});
+    const interaction = {
+      customId: 'roll:session-1:0',
+      user: { id: 'reader-1' },
+      message: { components: [], flags: { has: () => false }, edit: vi.fn(async () => {}) },
+      update,
+      reply: vi.fn(async () => {}),
+      followUp,
+    } as unknown as ButtonInteraction;
+    const handle = (client as unknown as { handleRollButton: (value: ButtonInteraction) => Promise<void> })
+      .handleRollButton.bind(client);
+
+    const pending = handle(interaction);
+    await vi.waitFor(() => expect(choose).toHaveBeenCalledOnce());
+    expect(order).toEqual(['ack', 'choose']);
+    expect(followUp).not.toHaveBeenCalled();
+    resolveChoice({ status: 'beat', beat });
+    await pending;
+  });
+
+  it('posts an error and re-enables buttons after a failed simulation', async () => {
+    const choose = vi.fn().mockRejectedValue(new Error('water failed'));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      choose,
+    } as unknown as RollStoryService;
+    const buttonRow = new ActionRowBuilder<ButtonBuilder>()
+      .addComponents(new ButtonBuilder().setCustomId('roll:session-1:0').setLabel('15°').setStyle(ButtonStyle.Primary))
+      .toJSON();
+    const order: string[] = [];
+    const editMessage = vi.fn(async (_payload: { components: ActionRowBuilder<ButtonBuilder>[] }) => {
+      order.push('restore');
+    });
+    const followUp = vi.fn(async () => {
+      order.push('error');
+    });
+    const interaction = {
+      customId: 'roll:session-1:0',
+      user: { id: 'reader-1' },
+      message: { components: [buttonRow], flags: { has: () => false }, edit: editMessage },
+      update: vi.fn(async () => {}),
+      reply: vi.fn(async () => {}),
+      followUp,
+    } as unknown as ButtonInteraction;
+    const handle = (client as unknown as { handleRollButton: (value: ButtonInteraction) => Promise<void> })
+      .handleRollButton.bind(client);
+
+    await handle(interaction);
+
+    expect(followUp).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'The roll could not continue. Try again.' }),
+    );
+    expect(order).toEqual(['error', 'restore']);
+    const restored = editMessage.mock.calls[0]?.[0] as { components: ActionRowBuilder<ButtonBuilder>[] };
+    expect(restored.components[0]!.toJSON().components[0]).toMatchObject({ disabled: false });
+  });
+
+  it('disables previous buttons after an accepted choice', async () => {
+    const choose = vi.fn(async () => ({ status: 'beat' as const, beat }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      choose,
+    } as unknown as RollStoryService;
+    const row = new ActionRowBuilder<ButtonBuilder>()
+      .addComponents(
+        new ButtonBuilder().setCustomId('roll:session-1:0').setLabel('15 degrees').setStyle(ButtonStyle.Primary),
+      )
+      .toJSON();
+    const update = vi.fn(async (_payload: unknown) => {});
+    const interaction = {
+      customId: 'roll:session-1:0',
+      user: { id: 'reader-1' },
+      message: { components: [row], flags: { has: () => false } },
+      update,
+      reply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    } as unknown as ButtonInteraction;
+    const handle = (client as unknown as { handleRollButton: (value: ButtonInteraction) => Promise<void> })
+      .handleRollButton.bind(client);
+
+    await handle(interaction);
+
+    expect(update).toHaveBeenCalledOnce();
+    const updatePayload = update.mock.calls[0]?.[0] as
+      | { components: ActionRowBuilder<ButtonBuilder>[] }
+      | undefined;
+    const rows = updatePayload?.components ?? [];
+    expect(rows[0]!.toJSON().components[0]).toMatchObject({ custom_id: 'roll:session-1:0', disabled: true });
+    expect(interaction.followUp).toHaveBeenCalledOnce();
+  });
+
+  it('runs dot-prefix rolls directly instead of enqueueing a temp turn', async () => {
+    const start = vi.fn(async () => ({ status: 'started' as const, sessionId: 'session-1', beat }));
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+      choose: vi.fn(),
+    } as unknown as RollStoryService;
+    const send = vi.fn(async () => {});
+    const message = {
+      id: 'temp-roll',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      author: { id: 'reader-1', bot: false, username: 'alice' },
+      content: '. roll a ball is thrown.',
+      cleanContent: '. roll a ball is thrown.',
+      system: false,
+      mentions: { has: () => false },
+      attachments: new Map(),
+      reference: null,
+      channel: { isThread: () => false, isSendable: () => true, send },
+    };
+
+    client.client.emit(Events.MessageCreate, message as never);
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+
+    expect(start).toHaveBeenCalledWith('reader-1', 'a ball is thrown.', 3);
+    expect(onMessage).not.toHaveBeenCalled();
   });
 });
 

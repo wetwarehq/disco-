@@ -54,7 +54,7 @@ curl -s https://disco.getwetware.xyz/ask -H "Authorization: Bearer $HTTP_TOKEN" 
 
 Configure `integrations.linear.eventsChannelId` in `fleet.json` and set `LINEAR_WEBHOOK_SECRET` to Linear's webhook signing secret to receive supported issue and comment events at `POST /webhooks/linear`. The HTTP listener must be enabled with `HTTP_TOKEN`. Store `LINEAR_API_KEY` and `LINEAR_WEBHOOK_SECRET` in the sealed keystore, and remove their entries from plaintext environment files so they are not shadowed.
 
-Configure `integrations.github.eventsChannelId` and set `GITHUB_WEBHOOK_SECRET` to receive supported GitHub events at `POST /webhooks/github`; the HTTP listener also requires `HTTP_TOKEN`. `/build` is limited to `integrations.github.repos`, or `defaults.specbases` when that allowlist is omitted. It requires a sealed `GITHUB_TOKEN` and `FRONTEND_SANDBOX_IMAGE` (which falls back to `PI_SANDBOX_IMAGE`) and never runs an agent outside the sandbox. Use a fine-grained token scoped to the allowed public repositories with **Contents: Read and write**, **Pull requests: Read and write**, and **Metadata: Read-only**; do not grant **Workflows**. The token is used only by the daemon host for GitHub API and Git operations, never by Pi/agy or their sandbox. `GITHUB_TOKEN` can be entered through `/setup`; keep `GITHUB_WEBHOOK_SECRET` in the sealed keystore and remove both values from plaintext environment files so the sealed values are not shadowed.
+Configure `integrations.github.eventsChannelId` and set `GITHUB_WEBHOOK_SECRET` to receive supported GitHub events at `POST /webhooks/github`; the HTTP listener also requires `HTTP_TOKEN`. `/build` and `/recurse` are limited to `integrations.github.repos`, or `defaults.specbases` when that allowlist is omitted. They require a sealed `GITHUB_TOKEN` and `FRONTEND_SANDBOX_IMAGE` (which falls back to `PI_SANDBOX_IMAGE`) and never run an agent outside the sandbox. Use a fine-grained token scoped to the allowed public repositories with **Contents: Read and write**, **Pull requests: Read and write**, and **Metadata: Read-only**; do not grant **Workflows**. The token is used only by the daemon host for GitHub API and Git operations, never by Pi/agy or their sandbox. `GITHUB_TOKEN` can be entered through `/setup`; keep `GITHUB_WEBHOOK_SECRET` in the sealed keystore and remove both values from plaintext environment files so the sealed values are not shadowed.
 
 `deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
 
@@ -71,6 +71,7 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `issue` | `title`, optional `description` |
 | `comment` | Linear `issue` and `text` |
 | `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
+| `recurse` | `feature`, `source` (`antigravity` or `prime-intellect`), optional allowed `repo` |
 | `image` | `prompt`, optional `style` |
 | `video` | `prompt`, optional `style` |
 
@@ -82,7 +83,7 @@ Install the CLI:
 curl -fsSL https://disco.getwetware.xyz/cli -o ~/.local/bin/disco && chmod +x ~/.local/bin/disco
 ```
 
-Set `DISCO_HOOK_TOKEN`, then run commands such as `disco ask "what is WET-198?"`, `disco research "agentic model routing" --depth quick`, `disco rubric from-core "https://github.com/wetwarehq/disco-/pull/27"`, or `disco image "a blue bird" --out bird.png`. In Discord, use `:from-core <target>` to score a target or `:rubrics` to list callsigns. Use `--channel ID` to echo the result and `--json` for JSON output on text commands. Image and video commands save the returned file, using the server filename unless `--out` is provided. Run `disco help` for the full usage.
+Set `DISCO_HOOK_TOKEN`, then run commands such as `disco ask "what is WET-198?"`, `disco research "agentic model routing" --depth quick`, `disco recurse "skills" --source antigravity --repo wetwareorg/web`, `disco rubric from-core "https://github.com/wetwarehq/disco-/pull/27"`, or `disco image "a blue bird" --out bird.png`. In Discord, use `:from-core <target>` to score a target or `:rubrics` to list callsigns. Use `--channel ID` to echo the result and `--json` for JSON output on text commands. Image and video commands save the returned file, using the server filename unless `--out` is provided. Run `disco help` for the full usage.
 
 ## Discord Activities
 
@@ -148,6 +149,14 @@ sudo systemctl restart disco
 journalctl -u disco -n 50 --no-pager  # verify "keystore loaded"
 ```
 
+Provision the `/recurse` Git1 signing key into the sealed store as the service user:
+
+```sh
+sudo -u disco -H env HOME=/opt/disco node dist/ledger-key.js --store /var/lib/disco/keystore.sealed
+```
+
+The command prints the public-key fingerprint and PEM, then seals the private key as `LEDGER_SIGNING_KEY`. It refuses to replace an existing key unless `--rotate` is provided. New ledger records use separate `.git1.sig` files and publish the matching public key under `ledger/recurse/keys/`.
+
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
 ### Master key
@@ -178,13 +187,14 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/ask prompt image?` | Queue a request, optionally with an image attachment. |
 | `/join` | Join your current voice channel. |
 | `/leave` | Leave the voice channel. |
-| `/roll-images text? image? count?` | Create 1–8 ordered Midjourney prompts from text, an image, or both. |
+| `/roll scene? image? count?` | Read a physics scene into an interactive branching story; `count` defaults to 3 deterministic shot prompts. |
 | `/video prompt style?` | Produce a short photoreal, pseudoreal, or anime video. |
 | `/image prompt style?` | Generate a photoreal, pseudoreal, or anime image. |
 | `/issue title description?` | Create an issue in `defaults.linearTeam`. |
 | `/comment issue text` | Add a comment to a Linear issue. |
 | `/linear view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Read and update Linear issues, projects, cycles and documents. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
+| `/recurse feature source repo?` | Research a feature from Antigravity or Prime Intellect, publish a spec, then build it in an allowed repository. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
 | `/explain question, URL or ID` | Explain any URL, a Linear issue ID, or a question in your own words, including a sentence with a link. X posts use the X API when `X_BEARER_TOKEN` is configured. |
 | `/check target` | Check a target for concrete engineering defects. |
@@ -198,7 +208,7 @@ These analysis commands are also available through the CLI (`disco explain "ques
 
 Research threads use three kebab-case slug words followed by one emoji, for example `swarms-from-ensemble-🐝`.
 
-You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
+You can also mention `@disco join` or `@disco leave` for voice, `@disco roll <scene>` for a screenplay-style narrative roll, `@disco roll-images <text>` to keep the image-only prompt behavior, or `@disco video <text>` / `@disco image <text>` to create media. `/roll` uses the pinned Water checkout at `/opt/disco/vendor/water` by default (`WATER_PATH` can override it); its deterministic shot prompts appear with each Fountain scene, and the closing message attaches Markdown and Fountain screenplays. If Water cannot read a moving body, the command falls back to image-only prompts. Prefix video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style.
 
 `/issue`, `/comment`, and `/linear` require `LINEAR_API_KEY`; `/issue` also requires `defaults.linearTeam`. `/linear update` resolves status, assignee, labels, projects, cycles and parent issues by name, and `none` clears nullable fields. Archive is the strongest available action; Disco has no delete operation.
 
@@ -206,7 +216,7 @@ When a mentioned request clearly asks to change a named Linear issue, Disco can 
 
 The same operations are available from the authenticated hook as `{"cmd":"linear","args":{"op":"view","issue":"WET-1"}}` and from the CLI, for example `disco linear update WET-1 --status "In Review" --add-label bug`. The CLI accepts repeatable `--add-label` and `--remove-label` flags; hook label arguments accept arrays or comma-separated strings. Optional hook channel echo is available with `--channel ID`.
 
-`/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel.
+`/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel. `/recurse` accepts a feature, source (`antigravity` or `prime-intellect`), and optional allowed repository (default `wetwareorg/web`). It posts its research spec in a thread, asks GitHubBuilds to implement it, records a lesson and optional Git1 ledger entry, then runs `/check` on the opened PR. Both commands are unavailable in temp mode.
 
 With `ALPHAXIV_API_KEY` set, `/research` sources also include alphaXiv `discover_papers` (arXiv, bioRxiv, medRxiv); it fails soft to arXiv only.
 

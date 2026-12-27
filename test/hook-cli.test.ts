@@ -100,6 +100,34 @@ afterEach(async () => {
 });
 
 describe.skipIf(!available)('bin/disco', () => {
+  it('parses recurse feature, source, and optional repository arguments', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-recurse-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const result = await runCli(url, tempDir, [
+      'recurse',
+      'skills',
+      '--source',
+      'antigravity',
+      '--repo',
+      'wetwareorg/web',
+    ]);
+    expect(result.code).toBe(0);
+    expect(requests[0]?.body).toEqual({
+      cmd: 'recurse',
+      args: { feature: 'skills', source: 'antigravity', repo: 'wetwareorg/web' },
+    });
+    const withoutRepo = await runCli(url, tempDir, ['recurse', 'skills', '--source', 'prime-intellect']);
+    expect(withoutRepo.code).toBe(0);
+    expect(requests[1]?.body).toEqual({
+      cmd: 'recurse',
+      args: { feature: 'skills', source: 'prime-intellect' },
+    });
+    expect(await runCli(url, tempDir, ['recurse', 'skills'])).toMatchObject({ code: 2 });
+    expect(await runCli(url, tempDir, ['recurse', 'skills', '--source', 'invalid'])).toMatchObject({ code: 2 });
+    expect(requests).toHaveLength(2);
+  });
+
   it('round-trips escaped and Unicode arguments, sends the token in a header, and saves file output', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-'));
     tempDirs.push(tempDir);
