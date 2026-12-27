@@ -1747,32 +1747,68 @@ describe('/roll story gateway', () => {
       interaction as never,
     );
 
-  it('sends one initial frame with option and Stop buttons for /roll', async () => {
+  const selectorIdFrom = (replyPayload: unknown): string => {
+    const payload = replyPayload as { components?: ActionRowBuilder<ButtonBuilder>[] } | undefined;
+    const ids = (payload?.components ?? []).flatMap((row) =>
+      row.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : '')),
+    );
+    const goId = ids.find((id) => id.endsWith(':go'));
+    const match = goId ? /^roll:sel:([^:]+):go$/.exec(goId) : null;
+    if (!match) throw new Error(`Expected selector go button, saw: ${ids.join(', ')}`);
+    return match[1]!;
+  };
+
+  const clickSelector = async (
+    target: BotClient,
+    selectorId: string,
+    action: string,
+    userId = 'reader-1',
+    channelId = 'channel-1',
+  ) => {
+    const update = vi.fn(async (_payload: unknown) => {});
+    const followUp = vi.fn(async (_payload: unknown) => {});
+    const reply = vi.fn(async (_payload: unknown) => {});
+    await handleRollButton(target, {
+      customId: `roll:sel:${selectorId}:${action}`,
+      user: { id: userId },
+      channelId,
+      message: { components: [], flags: { has: () => false } },
+      update,
+      followUp,
+      reply,
+    });
+    return { update, followUp, reply };
+  };
+
+  it('sends Discord button selector for /roll and starts the initial frame on Roll', async () => {
     const start = vi.fn(async () => ({ status: 'started' as const, sessionId: 'session-1', beat }));
     client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
     (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
       start,
       choose: vi.fn(),
     } as unknown as RollStoryService;
-    const editReply = vi.fn(async (_payload: unknown) => {});
-    const followUp = vi.fn(async () => {});
+    const reply = vi.fn(async (_payload: unknown) => {});
     const interaction = {
       commandName: 'roll',
+      channelId: 'channel-1',
       user: { id: 'reader-1' },
       options: {
         getString: (name: string) => (name === 'scene' ? 'A ball is thrown.' : null),
         getAttachment: () => null,
         getInteger: () => null,
       },
-      deferReply: vi.fn(async () => {}),
-      editReply,
-      followUp,
+      reply,
     } as unknown as ChatInputCommandInteraction;
 
     await handleChatInput(client, interaction);
 
-    expect(start).toHaveBeenCalledWith('reader-1', 'A ball is thrown.', 3);
-    const payload = editReply.mock.calls[0]?.[0] as
+    expect(start).not.toHaveBeenCalled();
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+    const { update, followUp } = await clickSelector(client, selectorId, 'go');
+
+    expect(update).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith('reader-1', 'A ball is thrown.', 3, { style: 'photoreal', medium: 'image' });
+    const payload = followUp.mock.calls[0]?.[0] as
       | {
           components?: ActionRowBuilder<ButtonBuilder>[];
           content?: string;
@@ -1807,7 +1843,92 @@ describe('/roll story gateway', () => {
       { name: 'Bits', value: '0 / 0 bits', inline: true },
       { name: 'Universe', value: '0123456789ab', inline: true },
     ]);
-    expect(followUp).not.toHaveBeenCalled();
+    expect(followUp).toHaveBeenCalledOnce();
+  });
+
+  it('toggles Anime/Film (Photoreal/Pseudoreal) and Image/Video buttons and passes selections to roll', async () => {
+    const start = vi.fn(async () => ({ status: 'started' as const, sessionId: 'session-1', beat }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+      choose: vi.fn(),
+    } as unknown as RollStoryService;
+    const reply = vi.fn(async (_payload: unknown) => {});
+    await handleChatInput(client, {
+      commandName: 'roll',
+      channelId: 'channel-1',
+      user: { id: 'reader-1' },
+      options: {
+        getString: (name: string) => (name === 'scene' ? 'A neon train departs.' : null),
+        getAttachment: () => null,
+        getInteger: () => 4,
+      },
+      reply,
+    } as unknown as ChatInputCommandInteraction);
+
+    const initialPayload = reply.mock.calls[0]?.[0] as { components: ActionRowBuilder<ButtonBuilder>[] };
+    expect(initialPayload.components).toHaveLength(4);
+    const selectorId = selectorIdFrom(initialPayload);
+
+    const animeClick = await clickSelector(client, selectorId, 'style:anime');
+    const animePayload = animeClick.update.mock.calls[0]?.[0] as { components: ActionRowBuilder<ButtonBuilder>[] };
+    expect(animePayload.components).toHaveLength(3);
+
+    const filmClick = await clickSelector(client, selectorId, 'style:film');
+    const filmPayload = filmClick.update.mock.calls[0]?.[0] as { components: ActionRowBuilder<ButtonBuilder>[] };
+    expect(filmPayload.components).toHaveLength(4);
+
+    await clickSelector(client, selectorId, 'film:pseudoreal');
+    await clickSelector(client, selectorId, 'medium:video');
+    await clickSelector(client, selectorId, 'go');
+
+    expect(start).toHaveBeenCalledWith('reader-1', 'A neon train departs.', 4, {
+      style: 'pseudoreal',
+      medium: 'video',
+    });
+  });
+
+  it('enforces Reader ownership, Cancel, and expiry on /roll selector buttons', async () => {
+    const start = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+    } as unknown as RollStoryService;
+    const reply = vi.fn(async (_payload: unknown) => {});
+    await handleChatInput(client, {
+      commandName: 'roll',
+      channelId: 'channel-1',
+      user: { id: 'reader-1' },
+      options: {
+        getString: (name: string) => (name === 'scene' ? 'A comet falls.' : null),
+        getAttachment: () => null,
+        getInteger: () => null,
+      },
+      reply,
+    } as unknown as ChatInputCommandInteraction);
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+
+    const intruder = await clickSelector(client, selectorId, 'style:anime', 'other-user');
+    expect(intruder.reply).toHaveBeenCalledWith({
+      content: 'Only the Reader can choose.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+
+    const cancelled = await clickSelector(client, selectorId, 'cancel');
+    expect(cancelled.update).toHaveBeenCalledWith({
+      content: 'Roll cancelled.',
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+    expect(start).not.toHaveBeenCalled();
+
+    const afterCancel = await clickSelector(client, selectorId, 'go');
+    expect(afterCancel.reply).toHaveBeenCalledWith({
+      content: 'This roll selector has expired.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
   });
 
   it('shows a staged concept with numbered loglines and stage-only buttons', () => {
@@ -1903,23 +2024,24 @@ describe('/roll story gateway', () => {
     (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
       start,
     } as unknown as RollStoryService;
-    const editReply = vi.fn(async (_payload: unknown) => {});
+    const reply = vi.fn(async (_payload: unknown) => {});
     const interaction = {
       commandName: 'roll',
+      channelId: 'channel-1',
       user: { id: 'reader-1' },
       options: {
         getString: (name: string) => (name === 'scene' ? 'a heist on the Moon' : null),
         getAttachment: () => null,
         getInteger: () => null,
       },
-      deferReply: vi.fn(async () => {}),
-      editReply,
-      followUp: vi.fn(async () => {}),
+      reply,
     } as unknown as ChatInputCommandInteraction;
 
     await handleChatInput(client, interaction);
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+    const { followUp } = await clickSelector(client, selectorId, 'go');
 
-    const payload = editReply.mock.calls[0]?.[0] as {
+    const payload = followUp.mock.calls[0]?.[0] as {
       content: string;
       components: ActionRowBuilder<ButtonBuilder>[];
     };
@@ -2268,27 +2390,35 @@ describe('/roll story gateway', () => {
       start,
       choose: vi.fn(),
     } as unknown as RollStoryService;
+    const reply = vi.fn(async (_payload: unknown) => {});
     const interaction = {
       commandName: 'roll',
+      channelId: 'channel-1',
       user: { id: 'reader-1' },
       options: {
         getString: (name: string) => (name === 'scene' ? 'A still scene.' : null),
         getAttachment: () => null,
         getInteger: () => 4,
       },
-      deferReply: vi.fn(async () => {}),
-      editReply: vi.fn(async () => {}),
-      followUp: vi.fn(async () => {}),
+      reply,
     } as unknown as ChatInputCommandInteraction;
 
     await handleChatInput(client, interaction);
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+    const { followUp } = await clickSelector(client, selectorId, 'go');
 
-    expect(roll).toHaveBeenCalledWith({ text: 'A still scene.', imageUrl: undefined, count: 4 });
-    expect(interaction.editReply).toHaveBeenCalledWith({
+    expect(roll).toHaveBeenCalledWith({
+      text: 'A still scene.',
+      imageUrl: undefined,
+      count: 4,
+      style: 'photoreal',
+      medium: 'image',
+    });
+    expect(followUp).toHaveBeenCalledWith({
       content: 'water could not read a moving body; rolled images only.',
       allowedMentions: { parse: [] },
     });
-    expect(interaction.followUp).toHaveBeenCalledWith(
+    expect(followUp).toHaveBeenCalledWith(
       expect.objectContaining({ content: 'Rolled 1 Midjourney prompts:' }),
     );
   });
@@ -2308,28 +2438,32 @@ describe('/roll story gateway', () => {
       start,
       choose: vi.fn(),
     } as unknown as RollStoryService;
+    const reply = vi.fn(async (_payload: unknown) => {});
     const interaction = {
       commandName: 'roll',
+      channelId: 'channel-1',
       user: { id: 'reader-1' },
       options: {
         getString: () => null,
         getAttachment: () => ({ url: 'https://example.test/scene.png' }),
         getInteger: () => null,
       },
-      deferReply: vi.fn(async () => {}),
-      editReply: vi.fn(async () => {}),
-      followUp: vi.fn(async () => {}),
+      reply,
     } as unknown as ChatInputCommandInteraction;
 
     await handleChatInput(client, interaction);
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+    const { followUp } = await clickSelector(client, selectorId, 'go');
 
     expect(start).not.toHaveBeenCalled();
     expect(roll).toHaveBeenCalledWith({
       text: undefined,
       imageUrl: 'https://example.test/scene.png',
       count: 3,
+      style: 'anime',
+      medium: 'image',
     });
-    expect(interaction.editReply).toHaveBeenCalledWith({
+    expect(followUp).toHaveBeenCalledWith({
       content: 'water could not read a moving body; rolled images only.',
       allowedMentions: { parse: [] },
     });
@@ -2818,6 +2952,7 @@ describe('prompt book Activities', () => {
       channelId: 'channel-1',
       prompts: ['A fox running through snow.', 'A fox jumping over a log.'],
       style: 'anime',
+      medium: 'image',
     });
     expect(internals.setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
     expect(events.map((event) => Object.keys(event as object)[0])).toEqual(['publish', 'set', 'content']);
@@ -2880,6 +3015,7 @@ describe('prompt book Activities', () => {
       channelId: 'channel-1',
       prompts: ['A marble rolling.', 'A marble lands.'],
       style: 'photoreal',
+      medium: 'image',
     });
     expect(internals.setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
   });

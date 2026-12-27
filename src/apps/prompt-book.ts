@@ -143,7 +143,7 @@ export function promptBookHtml(id: string, token: string): string {
       }
       status.textContent='Video is taking longer than expected. Refresh to resume checking.';
     }
-    function cardFor(prompt,index){
+    function cardFor(prompt,index,medium){
       const card=document.createElement('article');
       const text=document.createElement('p');
       text.textContent=prompt;
@@ -157,7 +157,8 @@ export function promptBookHtml(id: string, token: string): string {
       videoButton.textContent='Video';
       const actions=document.createElement('div');
       actions.className='actions';
-      actions.append(button,videoButton);
+      if(medium==='video') actions.append(videoButton,button);
+      else actions.append(button,videoButton);
       const videoStatus=document.createElement('p');
       videoStatus.className='video-status';
       videoStatus.setAttribute('role','status');
@@ -229,7 +230,7 @@ export function promptBookHtml(id: string, token: string): string {
         const book=await response.json();
         const cardElements=[];
         book.prompts.forEach((prompt,index)=>{
-          const card=cardFor(prompt,index);
+          const card=cardFor(prompt,index,book.medium);
           cardElements.push(card);
           cards.append(card);
         });

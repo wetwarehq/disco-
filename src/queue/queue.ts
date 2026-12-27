@@ -19,12 +19,14 @@ export interface ExploreThread {
 }
 
 export type PromptBookStyle = 'photoreal' | 'pseudoreal' | 'anime';
+export type PromptBookMedium = 'image' | 'video';
 
 export interface PromptBook {
   id: string;
   bot: string;
   channelId: string;
   style: PromptBookStyle;
+  medium: PromptBookMedium;
   prompts: string[];
   renders: number;
   videos: number;
@@ -109,7 +111,8 @@ export class Queue {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );`);
-    const videoColumns = [
+    const extraColumns = [
+      ['medium', "TEXT NOT NULL DEFAULT 'image'"],
       ['videos', 'INTEGER NOT NULL DEFAULT 0'],
       ['video_status', 'TEXT'],
       ['video_index', 'INTEGER'],
@@ -117,7 +120,7 @@ export class Queue {
       ['video_model', 'TEXT'],
       ['video_error', 'TEXT'],
     ] as const;
-    for (const [name, definition] of videoColumns) {
+    for (const [name, definition] of extraColumns) {
       const columns = this.db.prepare('PRAGMA table_info(prompt_books)').all() as { name: string }[];
       if (!columns.some((column) => column.name === name)) {
         this.db.exec(`ALTER TABLE prompt_books ADD COLUMN ${name} ${definition}`);
@@ -323,17 +326,19 @@ export class Queue {
   }
 
   createPromptBook(
-    input: { bot: string; channelId: string; style: PromptBookStyle; prompts: string[] },
+    input: { bot: string; channelId: string; style: PromptBookStyle; medium?: PromptBookMedium; prompts: string[] },
     now = Date.now(),
   ): { book: PromptBook; token: string } {
     if (input.prompts.length === 0) throw new Error('prompt book needs at least one prompt');
     const id = randomBytes(10).toString('hex');
     const token = randomBytes(32).toString('base64url');
+    const medium: PromptBookMedium = input.medium ?? 'image';
     const book: PromptBook = {
       id,
       bot: input.bot,
       channelId: input.channelId,
       style: input.style,
+      medium,
       prompts: [...input.prompts],
       renders: 0,
       videos: 0,
@@ -348,8 +353,8 @@ export class Queue {
     this.db
       .prepare(
         `INSERT INTO prompt_books
-          (id, token_hash, bot, channel_id, style, prompts, renders, created_at, expires_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, token_hash, bot, channel_id, style, medium, prompts, renders, created_at, expires_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -357,6 +362,7 @@ export class Queue {
         input.bot,
         input.channelId,
         input.style,
+        medium,
         JSON.stringify(input.prompts),
         0,
         now,
@@ -368,7 +374,7 @@ export class Queue {
   getPromptBook(id: string, token: string, now = Date.now()): PromptBookAccess {
     const row = this.db
       .prepare(
-        `SELECT id, token_hash, bot, channel_id, style, prompts, renders, videos, video_status, video_index,
+        `SELECT id, token_hash, bot, channel_id, style, medium, prompts, renders, videos, video_status, video_index,
                 video_url, video_model, video_error, created_at, expires_at
          FROM prompt_books WHERE id = ?`,
       )
@@ -379,6 +385,7 @@ export class Queue {
           bot: string;
           channel_id: string;
           style: PromptBookStyle;
+          medium: PromptBookMedium | null;
           prompts: string;
           renders: number;
           videos: number;
@@ -402,6 +409,7 @@ export class Queue {
       bot: row.bot,
       channelId: row.channel_id,
       style: row.style,
+      medium: row.medium === 'video' ? 'video' : 'image',
       prompts: JSON.parse(row.prompts) as string[],
       renders: row.renders,
       videos: row.videos,

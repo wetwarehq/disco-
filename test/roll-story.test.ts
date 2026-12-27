@@ -1076,4 +1076,34 @@ describe('roll story sessions', () => {
     expect(await roll.takeControls('roll-session', 'another-reader')).toEqual({ status: 'reader' });
     await roll.choose('roll-session', 'reader', 'stop');
   });
+
+  it('formats shotPromptsFor across anime, pseudoreal, photoreal and image/video mediums and carries them to closing', async () => {
+    const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
+
+    const animeImage = shotPromptsFor(state, 1, undefined, 'anime', 'image')[0]!;
+    expect(animeImage).toContain('anime keyframe still');
+    expect(animeImage).toContain('--niji --ar 16:9');
+
+    const pseudorealImage = shotPromptsFor(state, 1, undefined, 'pseudoreal', 'image')[0]!;
+    expect(pseudorealImage).toContain('stylised pseudoreal film frame');
+    expect(pseudorealImage).toContain('--ar 16:9');
+
+    const photorealVideo = shotPromptsFor(state, 1, undefined, 'photoreal', 'video')[0]!;
+    expect(photorealVideo).toContain('cinematic live-action film shot');
+    expect(photorealVideo).not.toContain('--ar');
+    expect(photorealVideo).not.toContain('--style');
+
+    const roll = service();
+    const started = await roll.start('reader', 'A ball moves.', 2, { style: 'anime', medium: 'video' });
+    expect(started.status).toBe('started');
+    if (started.status !== 'started') return;
+    expect(started.beat.prompts[0]).toContain('2D anime animation cut');
+    expect(started.beat.prompts[0]).not.toContain('--niji');
+    const stopped = await roll.choose(started.sessionId, 'reader', 'stop');
+    expect(stopped.status).toBe('closed');
+    if (stopped.status === 'closed') {
+      expect(stopped.closing.style).toBe('anime');
+      expect(stopped.closing.medium).toBe('video');
+    }
+  });
 });
