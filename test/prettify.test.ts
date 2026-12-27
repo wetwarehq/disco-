@@ -5,16 +5,30 @@ import { prettify, prettifyOutgoing } from '../src/discord/prettify.js';
 
 const block = (lang: string, body: string) => `\`\`\`${lang}\n${body}\n\`\`\``;
 
+const mathCases = [
+  ['$$E = mc^2$$', block('latex', 'E = mc^2')],
+  ['\\[\n\\int_0^1 x\\,dx\n\\]', block('latex', '\\int_0^1 x\\,dx')],
+  ['So $$a+b$$ holds', `So \n${block('latex', 'a+b')}\n holds`],
+  ['> $$a+b$$', '> ```latex\n> a+b\n> ```'],
+  ['\\begin{align}\na &= b\n\\end{align}', block('latex', '\\begin{align}\na &= b\n\\end{align}')],
+  ['Let $x$ and \\(y_1 \\in Y\\).', 'Let `x` and `y_1 \\in Y`.'],
+  ['pay $5 ($x=2$)', 'pay $5 (`x=2`)'],
+] as const;
+
+const blockDslCases = [
+  ['mermaid', 'graph TD\n  A --> B\n\n  B --> C'],
+  ['mermaid', 'sequenceDiagram\n  A->>B: hi'],
+  ['dot', 'digraph G {\n  a -> b;\n}'],
+  ['json', '{\n  "url": "https://x.test",\n\n  "m": "$$x=1$$"\n}'],
+  ['sql', 'SELECT a\nFROM t;'],
+  ['xml', '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>'],
+  ['prolog', 'edge(a, b).\npath(X, Y) :- edge(X, Y).'],
+  ['diff', 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a = "$x=1$"\n+a = "$x=2$"\n \n b = "$y=1$"'],
+  ['', "RENDER All DSLs ( EXAMPLE Math ){ USE 'codeblocks' };"],
+] as const;
+
 describe('prettify math', () => {
-  it.each([
-    ['$$E = mc^2$$', block('latex', 'E = mc^2')],
-    ['\\[\n\\int_0^1 x\\,dx\n\\]', block('latex', '\\int_0^1 x\\,dx')],
-    ['So $$a+b$$ holds', `So \n${block('latex', 'a+b')}\n holds`],
-    ['> $$a+b$$', '> ```latex\n> a+b\n> ```'],
-    ['\\begin{align}\na &= b\n\\end{align}', block('latex', '\\begin{align}\na &= b\n\\end{align}')],
-    ['Let $x$ and \\(y_1 \\in Y\\).', 'Let `x` and `y_1 \\in Y`.'],
-    ['pay $5 ($x=2$)', 'pay $5 (`x=2`)'],
-  ])('formats %j', (input, expected) => {
+  it.each(mathCases)('formats %j', (input, expected) => {
     expect(prettify(input)).toBe(expected);
     expect(prettify(expected)).toBe(expected);
   });
@@ -36,17 +50,7 @@ describe('prettify math', () => {
 });
 
 describe('prettify block DSLs', () => {
-  it.each([
-    ['mermaid', 'graph TD\n  A --> B\n\n  B --> C'],
-    ['mermaid', 'sequenceDiagram\n  A->>B: hi'],
-    ['dot', 'digraph G {\n  a -> b;\n}'],
-    ['json', '{\n  "url": "https://x.test",\n\n  "m": "$$x=1$$"\n}'],
-    ['sql', 'SELECT a\nFROM t;'],
-    ['xml', '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>'],
-    ['prolog', 'edge(a, b).\npath(X, Y) :- edge(X, Y).'],
-    ['diff', 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a = "$x=1$"\n+a = "$x=2$"\n \n b = "$y=1$"'],
-    ['', "RENDER All DSLs ( EXAMPLE Math ){ USE 'codeblocks' };"],
-  ])('fences %s', (lang, source) => {
+  it.each(blockDslCases)('fences %s', (lang, source) => {
     const expected = `Before\n\n${block(lang, source)}\n\nAfter`;
     expect(prettify(`Before\n\n${source}\n\nAfter`)).toBe(expected);
     expect(prettify(expected)).toBe(expected);
@@ -56,6 +60,14 @@ describe('prettify block DSLs', () => {
     'leaves %j alone',
     (input) => expect(prettify(input)).toBe(input),
   );
+});
+
+it.each([
+  ...mathCases.map(([, expected]) => expected),
+  ...blockDslCases.map(([lang, source]) => `Before\n\n${block(lang, source)}\n\nAfter`),
+])('is idempotent for %j', (input) => {
+  const once = prettify(input);
+  expect(prettify(once)).toBe(once);
 });
 
 it('fences a patch indented under a list item', () => {

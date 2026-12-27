@@ -167,9 +167,14 @@ function outsideFences(text: string, format: (part: string) => string): string {
     .join('');
 }
 
-/** Puts unfenced DSL source (math, diagrams, data, queries) in code blocks. Idempotent. */
-export function prettify(text: string): string {
+function format(text: string): string {
   return fenceMath(outsideFences(outsideFences(text, fenceDiffs), fenceBlocks));
+}
+
+/** Puts unfenced DSL source (math, diagrams, data, queries) in code blocks; sends text unchanged if a second pass would change it. */
+export function prettify(text: string): string {
+  const once = format(text);
+  return format(once) === once ? once : text;
 }
 
 function prettifyWithin(value: unknown, limit: number): unknown {
