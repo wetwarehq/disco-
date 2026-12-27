@@ -81,6 +81,8 @@ invest_amount=
 invest_side=
 invest_quote=
 invest_id=
+invest_from=
+invest_to=
 positional_count=0
 positional_one=
 positional_two=
@@ -201,7 +203,7 @@ while [ "$#" -gt 0 ]; do
       repo=$2
       shift 2
       ;;
-    --venue|--asset|--amount|--side|--quote|--id)
+    --venue|--asset|--amount|--side|--quote|--id|--from|--to)
       { [ "$command" = invest ] || [ "$command" = flip ]; } && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for invest or flip\n' "$1" >&2; exit 2; }
       case "$1" in
         --venue) invest_venue=$2 ;;
@@ -210,6 +212,8 @@ while [ "$#" -gt 0 ]; do
         --side) invest_side=$2 ;;
         --quote) invest_quote=$2 ;;
         --id) invest_id=$2 ;;
+        --from) invest_from=$2 ;;
+        --to) invest_to=$2 ;;
       esac
       shift 2
       ;;
@@ -310,6 +314,8 @@ case "$command" in
     [ -z "$invest_side" ] || append_arg side "$invest_side"
     [ -z "$invest_quote" ] || append_arg quote "$invest_quote"
     [ -z "$invest_id" ] || append_arg id "$invest_id"
+    [ -z "$invest_from" ] || append_arg from "$invest_from"
+    [ -z "$invest_to" ] || append_arg to "$invest_to"
     ;;
   image|video)
     append_arg prompt "$positional_one"

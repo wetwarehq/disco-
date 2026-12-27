@@ -8,7 +8,7 @@ import { runInvestKey } from '../src/invest-key.js';
 import { generateKeys } from '../src/keystore/seal.js';
 import { createEmptyStore, openStore } from '../src/keystore/store.js';
 import { applyPercent, compareDecimal, formatUsd, parseAmountSpec } from '../src/tools/invest/decimal.js';
-import { InvestService } from '../src/tools/invest/index.js';
+import { InvestService, formatApprovalMarkdown, formatFromTo, parseFromTo, parseTradeExpression, tradeToFromTo } from '../src/tools/invest/index.js';
 import { InvestPolicyError, assertAuthorizedUser, assertVenueForMode, assertWithinSpendLimits } from '../src/tools/invest/policy.js';
 import { InvestStore } from '../src/tools/invest/store.js';
 import { CoinbaseAdapter, buildCoinbaseJwt } from '../src/tools/invest/venues/coinbase.js';
@@ -527,5 +527,30 @@ describe('five venue adapters and InvestService orchestration', () => {
     expect(reconciled.orderId).toBe('cb-reconciled');
     expect(reconciled.filledSize).toBe('0.0001');
     svc.close();
+  });
+
+  it('parses FROM$ / TO$ expressions and formats FROM$ -> TO$ for Discord buttons', () => {
+    const buy = parseFromTo({ from: '$25 USDC', to: 'ETH' });
+    expect(buy).toMatchObject({ fromAsset: 'USDC', toAsset: 'ETH', amount: '25', side: 'buy', asset: 'ETH', quoteAsset: 'USDC' });
+    expect(formatFromTo(buy.fromAsset, buy.toAsset, buy.amount)).toBe('$25 USDC -> ETH');
+
+    const bareDollar = parseFromTo({ from: '$20', to: '$BTC' });
+    expect(bareDollar).toMatchObject({ fromAsset: 'USDC', toAsset: 'BTC', amount: '20', side: 'buy', asset: 'BTC', quoteAsset: 'USDC' });
+
+    const sellPct = parseFromTo({ from: '50% SOL', to: 'USDC' });
+    expect(sellPct).toMatchObject({ fromAsset: 'SOL', toAsset: 'USDC', amount: '50%', side: 'sell', asset: 'SOL', quoteAsset: 'USDC' });
+    expect(formatFromTo(sellPct.fromAsset, sellPct.toAsset, sellPct.amount)).toBe('50% SOL -> USDC');
+
+    const swap = parseTradeExpression('FROM 100% ETH -> SOL');
+    expect(swap).toMatchObject({ fromAsset: 'ETH', toAsset: 'SOL', amount: '100%', side: 'swap', asset: 'ETH', quoteAsset: 'SOL' });
+
+    const separateAmt = parseFromTo({ from: 'SOL', to: 'USD', amount: '25%' });
+    expect(separateAmt).toMatchObject({ fromAsset: 'SOL', toAsset: 'USD', amount: '25%', side: 'sell' });
+
+    expect(tradeToFromTo('buy', 'ETH', 'USDC')).toEqual({ fromAsset: 'USDC', toAsset: 'ETH' });
+    expect(tradeToFromTo('sell', 'SOL', 'USDC')).toEqual({ fromAsset: 'SOL', toAsset: 'USDC' });
+
+    expect(() => parseFromTo({ from: '$25 USDC', to: 'USDC' })).toThrow(/same currency/);
+    expect(() => parseTradeExpression('not a pair')).toThrow(/FROM\$ -> TO\$/);
   });
 });

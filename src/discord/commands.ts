@@ -218,9 +218,13 @@ export const COMMANDS = [
               { name: 'Hyperliquid', value: 'hyperliquid' },
             ),
         )
-        .addStringOption((o) => o.setName('asset').setDescription('Base asset (e.g. BTC, ETH, SOL)').setRequired(true))
         .addStringOption((o) =>
-          o.setName('amount').setDescription('Amount or percentage (e.g. 25, 0.01, 50%)').setRequired(true),
+          o.setName('from').setDescription('FROM$ amount + currency (e.g. $25 USDC, 50% SOL, $25)'),
+        )
+        .addStringOption((o) => o.setName('to').setDescription('TO$ currency (e.g. ETH, BTC, USDC)'))
+        .addStringOption((o) => o.setName('asset').setDescription('Base asset (e.g. BTC, ETH, SOL)'))
+        .addStringOption((o) =>
+          o.setName('amount').setDescription('Amount or percentage (e.g. 25, 0.01, 50%)'),
         )
         .addStringOption((o) =>
           o
@@ -253,8 +257,12 @@ export const COMMANDS = [
               { name: 'Hyperliquid', value: 'hyperliquid' },
             ),
         )
-        .addStringOption((o) => o.setName('asset').setDescription('Base asset').setRequired(true))
-        .addStringOption((o) => o.setName('amount').setDescription('Fixed amount or % (e.g. 25, 50%)').setRequired(true))
+        .addStringOption((o) =>
+          o.setName('from').setDescription('FROM$ amount + currency (e.g. $25 USDC, 50% SOL, $25)'),
+        )
+        .addStringOption((o) => o.setName('to').setDescription('TO$ currency (e.g. ETH, BTC, USDC)'))
+        .addStringOption((o) => o.setName('asset').setDescription('Base asset'))
+        .addStringOption((o) => o.setName('amount').setDescription('Fixed amount or % (e.g. 25, 50%)'))
         .addStringOption((o) =>
           o
             .setName('side')
@@ -342,9 +350,13 @@ export const COMMANDS = [
               { name: 'Phantom', value: 'phantom' },
             ),
         )
-        .addStringOption((o) => o.setName('asset').setDescription('Base asset (e.g. SOL, BTC, BONK)').setRequired(true))
         .addStringOption((o) =>
-          o.setName('amount').setDescription('Amount or percentage (e.g. 25, 100%, 50%)').setRequired(true),
+          o.setName('from').setDescription('FROM$ amount + currency (e.g. 50% SOL, $25 USDC)'),
+        )
+        .addStringOption((o) => o.setName('to').setDescription('TO$ currency (e.g. USDC, SOL, BONK)'))
+        .addStringOption((o) => o.setName('asset').setDescription('Base asset (e.g. SOL, BTC, BONK)'))
+        .addStringOption((o) =>
+          o.setName('amount').setDescription('Amount or percentage (e.g. 25, 100%, 50%)'),
         )
         .addStringOption((o) =>
           o
@@ -373,8 +385,12 @@ export const COMMANDS = [
               { name: 'Phantom', value: 'phantom' },
             ),
         )
-        .addStringOption((o) => o.setName('asset').setDescription('Base asset').setRequired(true))
-        .addStringOption((o) => o.setName('amount').setDescription('Fixed amount or % (e.g. 50%, 25)').setRequired(true))
+        .addStringOption((o) =>
+          o.setName('from').setDescription('FROM$ amount + currency (e.g. 50% SOL, $25 USDC)'),
+        )
+        .addStringOption((o) => o.setName('to').setDescription('TO$ currency (e.g. USDC, SOL, BONK)'))
+        .addStringOption((o) => o.setName('asset').setDescription('Base asset'))
+        .addStringOption((o) => o.setName('amount').setDescription('Fixed amount or % (e.g. 50%, 25)'))
         .addStringOption((o) =>
           o
             .setName('side')
