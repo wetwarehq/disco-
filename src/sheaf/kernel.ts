@@ -366,23 +366,28 @@ export function restrictNeighborStalk(
 
   const scored = neighbor.atoms
     .map((atom) => {
-      let score = 0;
+      let relevance = 0;
       for (const token of atom.nomenclature) {
-        if (activeNomSet.has(token)) score += 3;
+        if (activeNomSet.has(token)) relevance += 3;
       }
-      if (sharedTopicSet.has(atom.topic)) score += 2;
+      if (sharedTopicSet.has(atom.topic)) relevance += 2;
       for (const w of contentWords(atom.prose)) {
-        if (queryWords.has(w)) score += 1;
+        if (queryWords.has(w)) relevance += 1;
       }
-      if (atom.kind === 'decision') score += 0.75;
-      else if (atom.kind === 'fact') score += 0.5;
-      return { atom, score };
+      const kindBonus = atom.kind === 'decision' ? 0.75 : atom.kind === 'fact' ? 0.5 : 0;
+      return { atom, relevance, score: relevance + kindBonus };
     })
     .sort((a, b) => b.score - a.score || b.atom.createdAt - a.atom.createdAt);
 
-  // Always include top-scoring atoms; if edge coupled purely via prose embedding, keep most recent decisions/summaries.
-  const selected = scored
-    .filter((entry, idx) => entry.score > 0 || idx < Math.min(2, maxAtoms))
+  const relevant = scored.filter((entry) => entry.relevance > 0);
+  // Only fall back to recent atoms when the edge coupled purely via prose embedding.
+  const selected = (
+    relevant.length > 0
+      ? relevant
+      : edge.embeddingScore > 0
+        ? scored.slice(0, Math.min(2, maxAtoms))
+        : []
+  )
     .slice(0, maxAtoms)
     .map((entry) => entry.atom);
 
