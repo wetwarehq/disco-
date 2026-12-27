@@ -12,6 +12,7 @@ import type { ResearchOptions } from '../src/tools/research.js';
 import type { VideoInput, VideoResult } from '../src/tools/video.js';
 import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 import type { AnalyzeRunners } from '../src/tools/analyze.js';
+import type { LinearOps } from '../src/tools/linear-ops.js';
 
 const hookToken = 'test-hook-token';
 const httpToken = 'test-http-token';
@@ -231,6 +232,29 @@ describe('POST /hook', () => {
     expect(research).toHaveBeenNthCalledWith(2, 'terminal agents', { depth: 'quick' });
   });
 
+  it('attributes optional research comments through LinearOps', async () => {
+    const linearOps = { comment: vi.fn(async () => ({ url: 'https://linear.app/comment/2' })) } as unknown as LinearOps;
+    const { url } = await listen({
+      hook: {
+        research: vi.fn(async () => 'finished report'),
+        linearOps,
+      },
+    });
+
+    const response = await postHook(url, {
+      cmd: 'research',
+      args: { subject: 'agentic routing', issue: 'wet-123' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ linear: { url: 'https://linear.app/comment/2' } });
+    expect(linearOps.comment).toHaveBeenCalledWith(
+      { name: 'hook' },
+      'WET-123',
+      'finished report',
+    );
+  });
+
   it('keeps the research report when its optional Linear comment fails', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const linear = makeLinear();
@@ -328,6 +352,77 @@ describe('POST /hook', () => {
       url: 'https://linear.app/comment/1',
     });
     expect(linear.comment).toHaveBeenCalledWith('WET-123', 'A comment');
+  });
+
+  it('routes Linear operations, returns primary text and validates operation arguments', async () => {
+    const ops = {
+      update: vi.fn(async () => ({
+        identifier: 'WET-198',
+        url: 'https://linear.app/issue/WET-198',
+        summary: ['assignee → none', 'project → none'],
+      })),
+    } as unknown as LinearOps;
+    const notify = vi.fn(async () => {});
+    const { url } = await listen({ hook: { linearOps: ops, notify } });
+
+    const response = await postHook(url, {
+      cmd: 'linear',
+      args: {
+        op: 'update',
+        issue: 'wet-198',
+        assignee: 'none',
+        project: 'none',
+        addLabels: ['bug', 'urgent'],
+        removeLabels: 'infra',
+        cycle: 'none',
+        due: 'none',
+        estimate: 'none',
+        parent: 'none',
+      },
+      channel: defaultChannel,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      cmd: 'linear',
+      identifier: 'WET-198',
+      url: 'https://linear.app/issue/WET-198',
+      summary: ['assignee → none', 'project → none'],
+      primary: '**WET-198**: assignee → none, project → none <https://linear.app/issue/WET-198>',
+      echo: 'sent',
+    });
+    expect(ops.update).toHaveBeenCalledWith(
+      { name: 'hook' },
+      'WET-198',
+      {
+        assignee: null,
+        project: null,
+        addLabels: ['bug', 'urgent'],
+        removeLabels: ['infra'],
+        cycle: null,
+        dueDate: null,
+        estimate: null,
+        parent: null,
+      },
+    );
+    expect(notify).toHaveBeenCalledWith(defaultChannel, expect.stringContaining('**WET-198**'));
+
+    await jsonError(
+      await postHook(url, { cmd: 'linear', args: { op: 'update', issue: 'WET-198', priority: 'maximum' } }),
+      400,
+      'priority must be none, urgent, high, medium, low, or 0-4',
+    );
+    await jsonError(
+      await postHook(url, { cmd: 'linear', args: { op: 'update', issue: 'WET-198', addLabels: [] } }),
+      400,
+      'nothing to change',
+    );
+    await jsonError(
+      await postHook(url, { cmd: 'linear', args: { op: 'view', issue: 'WET-198', unexpected: true } }),
+      400,
+      'unknown linear argument: unexpected',
+    );
+    await jsonError(await postHook(url, { cmd: 'linear', args: { op: 'remove' } }), 400, 'unknown linear op');
   });
 
   it('returns 503 when command dependencies or the Linear team are missing', async () => {

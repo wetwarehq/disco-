@@ -158,4 +158,50 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(requests[1]?.body).toEqual({ cmd: 'check', args: { target: 'a Linear issue' } });
     expect(requests[2]?.body).toEqual({ cmd: 'confirm', args: { claim: 'a claim', depth: 'deep' } });
   });
+
+  it('sends Linear operations and repeatable labels as structured arguments', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-linear-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+
+    const update = await runCli(url, tempDir, [
+      'linear', 'update', 'wet-198',
+      '--status', 'In Review',
+      '--priority', 'high',
+      '--add-label', 'bug, urgent',
+      '--add-label', 'infra',
+      '--remove-label', 'old "label"',
+      '--project', 'none',
+      '--cycle', 'none',
+      '--due', 'none',
+      '--estimate', 'none',
+      '--parent', 'none',
+    ]);
+    expect(update.code).toBe(0);
+    expect(requests[0]?.body).toEqual({
+      cmd: 'linear',
+      args: {
+        op: 'update',
+        issue: 'wet-198',
+        status: 'In Review',
+        priority: 'high',
+        addLabels: ['bug, urgent', 'infra'],
+        removeLabels: ['old "label"'],
+        project: 'none',
+        cycle: 'none',
+        due: 'none',
+        estimate: 'none',
+        parent: 'none',
+      },
+    });
+
+    const edited = await runCli(url, tempDir, [
+      'linear', 'edit-comment', '--comment', 'https://linear.app/issue/WET-198#comment-abc', '--text', 'Updated',
+    ]);
+    expect(edited.code).toBe(0);
+    expect(requests[1]?.body).toEqual({
+      cmd: 'linear',
+      args: { op: 'edit-comment', comment: 'https://linear.app/issue/WET-198#comment-abc', text: 'Updated' },
+    });
+  });
 });

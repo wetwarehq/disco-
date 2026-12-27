@@ -13,6 +13,9 @@ Usage:
   disco rubrics
   disco issue "title" [--description D]
   disco comment WET-1 "text"
+  disco linear <op> [ID|query] [--status S] [--assignee A] [--priority P] [--add-label L]... [--remove-label L]...
+    [--title T] [--description D] [--project P] [--cycle N] [--due D] [--estimate N] [--parent ID]
+    [--team K] [--label L] [--comment REF] [--text T]
   disco build owner/repo "task"
   disco image "prompt" [--style S] [--out FILE]
   disco video "prompt" [--style S] [--out FILE]
@@ -46,9 +49,50 @@ issue=
 description=
 style=
 out=
+linear_status=
+linear_assignee=
+linear_priority=
+linear_add_labels_json=
+linear_add_labels_count=0
+linear_remove_labels_json=
+linear_remove_labels_count=0
+linear_title=
+linear_description=
+linear_project=
+linear_cycle=
+linear_due=
+linear_estimate=
+linear_parent=
+linear_team=
+linear_label=
+linear_comment=
+linear_text=
 positional_count=0
 positional_one=
 positional_two=
+
+json_str() {
+  printf '%s' "$1" |
+    LC_ALL=C od -A n -v -t u1 |
+    LC_ALL=C awk '
+      BEGIN { printf "\"" }
+      {
+        for (i = 1; i <= NF; i++) {
+          n = $i + 0
+          if (n == 34) printf "\\\""
+          else if (n == 92) printf "\\\\"
+          else if (n == 8) printf "\\b"
+          else if (n == 9) printf "\\t"
+          else if (n == 10) printf "\\n"
+          else if (n == 12) printf "\\f"
+          else if (n == 13) printf "\\r"
+          else if (n < 32) printf "\\u%04x", n
+          else printf "%c", n
+        }
+      }
+      END { printf "\"" }
+    '
+}
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -77,8 +121,45 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --description)
-      [ "$command" = issue ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --description requires a value for issue' >&2; exit 2; }
-      description=$2
+      { [ "$command" = issue ] || [ "$command" = linear ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --description requires a value for issue or linear' >&2; exit 2; }
+      if [ "$command" = issue ]; then description=$2; else linear_description=$2; fi
+      shift 2
+      ;;
+    --status|--assignee|--priority|--add-label|--remove-label|--title|--project|--cycle|--due|--estimate|--parent|--team|--label|--comment|--text)
+      [ "$command" = linear ] && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for linear\n' "$1" >&2; exit 2; }
+      case "$1" in
+        --status) linear_status=$2 ;;
+        --assignee) linear_assignee=$2 ;;
+        --priority) linear_priority=$2 ;;
+        --add-label)
+          encoded_label=$(json_str "$2")
+          if [ "$linear_add_labels_count" -eq 0 ]; then
+            linear_add_labels_json="[${encoded_label}]"
+          else
+            linear_add_labels_json="${linear_add_labels_json%]},${encoded_label}]"
+          fi
+          linear_add_labels_count=$((linear_add_labels_count + 1))
+          ;;
+        --remove-label)
+          encoded_label=$(json_str "$2")
+          if [ "$linear_remove_labels_count" -eq 0 ]; then
+            linear_remove_labels_json="[${encoded_label}]"
+          else
+            linear_remove_labels_json="${linear_remove_labels_json%]},${encoded_label}]"
+          fi
+          linear_remove_labels_count=$((linear_remove_labels_count + 1))
+          ;;
+        --title) linear_title=$2 ;;
+        --project) linear_project=$2 ;;
+        --cycle) linear_cycle=$2 ;;
+        --due) linear_due=$2 ;;
+        --estimate) linear_estimate=$2 ;;
+        --parent) linear_parent=$2 ;;
+        --team) linear_team=$2 ;;
+        --label) linear_label=$2 ;;
+        --comment) linear_comment=$2 ;;
+        --text) linear_text=$2 ;;
+      esac
       shift 2
       ;;
     --style)
@@ -111,32 +192,19 @@ case "$command" in
   ask|research|explain|check|confirm|issue|image|video) expected_count=1 ;;
   rubric|comment|build) expected_count=2 ;;
   rubrics) expected_count=0 ;;
+  linear)
+    [ "$positional_count" -ge 1 ] && [ "$positional_count" -le 2 ] || { usage >&2; exit 2; }
+    case "$positional_one" in
+      view|update|archive|unarchive) [ "$positional_count" -eq 2 ] || { usage >&2; exit 2; } ;;
+      search|docs|edit-comment) [ "$positional_count" -le 2 ] || { usage >&2; exit 2; } ;;
+      projects|cycles) [ "$positional_count" -eq 1 ] || { usage >&2; exit 2; } ;;
+      *) printf 'disco: unknown linear operation: %s\n' "$positional_one" >&2; exit 2 ;;
+    esac
+    expected_count=$positional_count
+    ;;
   *) printf 'disco: unknown command: %s\n' "$command" >&2; usage >&2; exit 2 ;;
 esac
 [ "$positional_count" -eq "$expected_count" ] || { usage >&2; exit 2; }
-
-json_str() {
-  printf '%s' "$1" |
-    LC_ALL=C od -A n -v -t u1 |
-    LC_ALL=C awk '
-      BEGIN { printf "\"" }
-      {
-        for (i = 1; i <= NF; i++) {
-          n = $i + 0
-          if (n == 34) printf "\\\""
-          else if (n == 92) printf "\\\\"
-          else if (n == 8) printf "\\b"
-          else if (n == 9) printf "\\t"
-          else if (n == 10) printf "\\n"
-          else if (n == 12) printf "\\f"
-          else if (n == 13) printf "\\r"
-          else if (n < 32) printf "\\u%04x", n
-          else printf "%c", n
-        }
-      }
-      END { printf "\"" }
-    '
-}
 
 args_json=
 append_arg() {
@@ -144,6 +212,11 @@ append_arg() {
   encoded_value=$(json_str "$2")
   if [ -n "$args_json" ]; then args_json="${args_json},"; fi
   args_json="${args_json}${encoded_key}:${encoded_value}"
+}
+append_json_arg() {
+  encoded_key=$(json_str "$1")
+  if [ -n "$args_json" ]; then args_json="${args_json},"; fi
+  args_json="${args_json}${encoded_key}:$2"
 }
 
 case "$command" in
@@ -183,6 +256,36 @@ case "$command" in
   image|video)
     append_arg prompt "$positional_one"
     [ -z "$style" ] || append_arg style "$style"
+    ;;
+  linear)
+    append_arg op "$positional_one"
+    case "$positional_one" in
+      view|update|archive|unarchive) append_arg issue "$positional_two" ;;
+      search) [ "$positional_count" -lt 2 ] || append_arg query "$positional_two" ;;
+      docs) [ "$positional_count" -lt 2 ] || append_arg query "$positional_two" ;;
+      edit-comment)
+        if [ -n "$linear_comment" ]; then append_arg comment "$linear_comment"
+        elif [ "$positional_count" -eq 2 ]; then append_arg comment "$positional_two"
+        else printf '%s\n' 'disco: linear edit-comment requires --comment REF or a comment argument' >&2; exit 2
+        fi
+        [ -n "$linear_text" ] || { printf '%s\n' 'disco: linear edit-comment requires --text' >&2; exit 2; }
+        append_arg text "$linear_text"
+        ;;
+    esac
+    [ -z "$linear_status" ] || append_arg status "$linear_status"
+    [ -z "$linear_assignee" ] || append_arg assignee "$linear_assignee"
+    [ -z "$linear_priority" ] || append_arg priority "$linear_priority"
+    [ "$linear_add_labels_count" -eq 0 ] || append_json_arg addLabels "$linear_add_labels_json"
+    [ "$linear_remove_labels_count" -eq 0 ] || append_json_arg removeLabels "$linear_remove_labels_json"
+    [ -z "$linear_title" ] || append_arg title "$linear_title"
+    [ -z "$linear_description" ] || append_arg description "$linear_description"
+    [ -z "$linear_project" ] || append_arg project "$linear_project"
+    [ -z "$linear_cycle" ] || append_arg cycle "$linear_cycle"
+    [ -z "$linear_due" ] || append_arg due "$linear_due"
+    [ -z "$linear_estimate" ] || append_arg estimate "$linear_estimate"
+    [ -z "$linear_parent" ] || append_arg parent "$linear_parent"
+    [ -z "$linear_team" ] || append_arg team "$linear_team"
+    [ -z "$linear_label" ] || append_arg label "$linear_label"
     ;;
 esac
 

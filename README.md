@@ -179,6 +179,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/image prompt style?` | Generate a photoreal, pseudoreal, or anime image. |
 | `/issue title description?` | Create an issue in `defaults.linearTeam`. |
 | `/comment issue text` | Add a comment to a Linear issue. |
+| `/linear view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Read and update Linear issues, projects, cycles and documents. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
 | `/explain target` | Explain text, a Linear issue, a GitHub pull request, or a repository README. |
@@ -191,7 +192,11 @@ Research threads use three kebab-case slug words followed by one emoji, for exam
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll-images <text>` to roll prompts from a message, or `@disco video <text>` / `@disco image <text>` to create media. Prefix the video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style; attach an image to a roll command to use it as visual input. Roll results are posted one prompt per Discord message.
 
-`/issue` and `/comment` require `defaults.linearTeam` and `LINEAR_API_KEY`. The key is used only by the daemon and is not passed to Pi or agy.
+`/issue`, `/comment`, and `/linear` require `LINEAR_API_KEY`; `/issue` also requires `defaults.linearTeam`. `/linear update` resolves status, assignee, labels, projects, cycles and parent issues by name, and `none` clears nullable fields. Archive is the strongest available action; Disco has no delete operation.
+
+When a mentioned request clearly asks to change a named Linear issue, Disco can plan up to five update, archive, unarchive or comment operations. Questions and ambiguous requests continue through ordinary chat. Writes are attributed with `— <actor> via disco`; update/archive actions also add an audit comment, and the Linear webhook echoes its events. To map Discord accounts for the `"me"` assignee, configure `integrations.linear.users` as Discord user IDs to Linear names or email addresses. Hook actors use the Linear viewer as `"me"` when no mapping exists.
+
+The same operations are available from the authenticated hook as `{"cmd":"linear","args":{"op":"view","issue":"WET-1"}}` and from the CLI, for example `disco linear update WET-1 --status "In Review" --add-label bug`. The CLI accepts repeatable `--add-label` and `--remove-label` flags; hook label arguments accept arrays or comma-separated strings. Optional hook channel echo is available with `--channel ID`.
 
 `/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel.
 
