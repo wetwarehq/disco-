@@ -14,6 +14,10 @@ RestartSec=5
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
 ProtectHome=true
+# Upstream ssh-hypervisor accepts any SSH credential; restrict port 2222 to
+# loopback and private/WireGuard networks via systemd's cgroup BPF firewall.
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16
 
 [Install]
 WantedBy=multi-user.target
