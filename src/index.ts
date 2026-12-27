@@ -24,6 +24,7 @@ import {
   explain as analyzeExplain,
   type AnalyzeRunners,
 } from './tools/analyze.js';
+import { germinateNotebook, publishNotebook, type AnalyseInput, type PublishedNotebook } from './tools/analyse.js';
 import { makeImage, renderImagePrompt, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { InvestService } from './tools/invest/index.js';
@@ -321,6 +322,20 @@ const imageRunner = rt.openrouterApiKey
         openartToken: rt.openartToken,
       })
   : null;
+const analyseRunner: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null =
+  rt.appsToken && rt.openrouterApiKey
+    ? async (input) => {
+        const result = await germinateNotebook(input, {
+          apiKey: rt.openrouterApiKey!,
+          model: fleet.defaults.models?.engineering ?? fleet.defaults.model,
+          ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
+          ...(linearClient ? { linear: linearClient } : {}),
+          parse: parseUrl,
+        });
+        return publishNotebook(rt, result.spec);
+      }
+    : null;
+
 const bots = new Map(
   fleet.bots.map((b) => {
     const roll = rt.openrouterApiKey
@@ -408,6 +423,7 @@ const bots = new Map(
       (e) => route(e, fleet, false) !== null,
       createPromptBook,
       investService,
+      analyseRunner,
       ensemble,
     );
     return [b.name, bot] as const;
@@ -722,6 +738,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       token: rt.hookToken,
       research: researchRunner,
       analyze: analyzeRunners,
+      analyse: analyseRunner,
       linear: linearClient,
       linearOps,
       builds: githubBuilds,
