@@ -403,26 +403,46 @@ export class ThreadSheafService {
       }
     }
 
-    const neighbors: NeighborContext[] = scored.map((item) => {
-      const tension = tensionByTarget.get(item.candidate.threadKey) ?? { energy: 0, conflict: false };
-      // Project only the atoms coupled to shared symbols (or latest 3 atoms if prose-coupled)
-      const sharedSet = new Set(item.sharedSymbols);
-      const coupled =
-        sharedSet.size > 0
-          ? item.candidate.atoms.filter((atom) => atom.nomenclature.some((sym) => sharedSet.has(sym)))
-          : [];
-      const selectedAtoms = (coupled.length > 0 ? coupled : item.candidate.atoms).slice(-3);
-      return {
-        threadKey: item.candidate.threadKey,
-        threadId: item.candidate.threadId,
-        title: item.candidate.title,
-        weight: item.weight,
-        energy: tension.energy,
-        conflict: tension.conflict,
-        sharedSymbols: item.sharedSymbols,
-        atoms: selectedAtoms,
-      };
-    });
+    const diffusedSelf = diff.diffused[0] ?? null;
+    const diffusedSelfNorm = diffusedSelf ? normalize(diffusedSelf) : null;
+    const totalW = this.config.nomenclatureWeight + this.config.embeddingWeight;
+
+    const neighbors: NeighborContext[] = scored
+      .map((item, i) => {
+        const tension = tensionByTarget.get(item.candidate.threadKey) ?? { energy: 0, conflict: false };
+        const diffusedNeighbor = diff.diffused[i + 1] ?? null;
+        let effectiveWeight = item.weight;
+        if (diffusedSelfNorm && diffusedNeighbor) {
+          const diffusedCos = Math.max(0, dot(diffusedSelfNorm, normalize(diffusedNeighbor)));
+          const hasNom = selfSymbols.length > 0 && item.candidate.nomenclature.length > 0;
+          effectiveWeight = hasNom
+            ? totalW > 0
+              ? (this.config.nomenclatureWeight * item.nomenclatureScore + this.config.embeddingWeight * diffusedCos) /
+                totalW
+              : 0.5 * (item.nomenclatureScore + diffusedCos)
+            : diffusedCos;
+          effectiveWeight = Math.max(0, Math.min(1, effectiveWeight));
+        }
+
+        // Project only the atoms coupled to shared symbols (or latest 3 atoms if prose-coupled)
+        const sharedSet = new Set(item.sharedSymbols);
+        const coupled =
+          sharedSet.size > 0
+            ? item.candidate.atoms.filter((atom) => atom.nomenclature.some((sym) => sharedSet.has(sym)))
+            : [];
+        const selectedAtoms = (coupled.length > 0 ? coupled : item.candidate.atoms).slice(-3);
+        return {
+          threadKey: item.candidate.threadKey,
+          threadId: item.candidate.threadId,
+          title: item.candidate.title,
+          weight: effectiveWeight,
+          energy: tension.energy,
+          conflict: tension.conflict,
+          sharedSymbols: item.sharedSymbols,
+          atoms: selectedAtoms,
+        };
+      })
+      .sort((a, b) => Number(b.conflict) - Number(a.conflict) || b.weight - a.weight);
 
     const markdown = formatMutualContext(neighbors, this.config.maxBytes);
     return {
