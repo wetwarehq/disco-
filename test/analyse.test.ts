@@ -195,8 +195,8 @@ describe('Static Activity notebook bundle & germination', () => {
     const badSpec = {
       version: 1,
       title: 'Broken',
-      summary: 'Has runtime error',
-      cells: [{ id: 'c1', title: 'C1', kind: 'code', source: 'const x = missingVar + 1; return x;' }],
+      summary: 'Has syntax error',
+      cells: [{ id: 'c1', title: 'C1', kind: 'code', source: 'const x = (; return x;' }],
     };
     const goodSpec = sampleNotebook();
     const fetchFn = vi

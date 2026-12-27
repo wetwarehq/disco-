@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import vm from 'node:vm';
 import type { Fetch } from '../context/github.js';
 import type { Runtime } from '../fleet/config.js';
 import { appHash, publishApp } from '../apps/publish.js';
 import { writeNotebookBundle } from '../notebook/bundle.js';
-import { evaluateNotebook } from '../notebook/dag.js';
+import { buildDag } from '../notebook/dag.js';
 import type { NotebookCell, NotebookSpec } from '../notebook/types.js';
 import { ANALYSE_SYSTEM_PROMPT } from './analyse-prompts.js';
 import type { LinearClient } from './linear.js';
@@ -127,16 +128,22 @@ export function normalizeNotebookSpec(raw: unknown, fallbackSubject: string): No
 }
 
 export function validateNotebookSpec(spec: NotebookSpec): string[] {
-  const evalRes = evaluateNotebook(spec.cells, spec.controls ?? {});
+  const dag = buildDag(spec.cells);
   const errors: string[] = [];
-  if (evalRes.dag.cycles.length > 0) {
-    errors.push(`cycles: ${evalRes.dag.cycles.map((c) => c.join(' -> ')).join('; ')}`);
+  if (dag.cycles.length > 0) {
+    errors.push(`cycles: ${dag.cycles.map((c) => c.join(' -> ')).join('; ')}`);
   }
-  if (evalRes.dag.duplicateDefs.length > 0) {
-    errors.push(`duplicate defs: ${evalRes.dag.duplicateDefs.map((d) => d.variable).join(', ')}`);
+  if (dag.duplicateDefs.length > 0) {
+    errors.push(`duplicate defs: ${dag.duplicateDefs.map((d) => d.variable).join(', ')}`);
   }
-  for (const [id, res] of evalRes.results) {
-    if (res.error) errors.push(`cell ${id}: ${res.error}`);
+  // Parse-only syntax check (never executes untrusted model-generated JS in the daemon process).
+  for (const cell of spec.cells) {
+    if (cell.kind !== 'code') continue;
+    try {
+      new vm.Script(`(function() {\n"use strict";\n${cell.source}\n})`);
+    } catch (error) {
+      errors.push(`cell ${cell.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   return errors;
 }
@@ -167,8 +174,13 @@ async function resolveContextBlock(input: AnalyseInput, deps: AnalyseDeps): Prom
     }
   }
   if (input.dataContent && input.dataContent.trim()) {
+    if (input.dataContent.length > MAX_DATA_CHARS) {
+      throw new Error(
+        `attached data exceeds the ${MAX_DATA_CHARS} character limit (${input.dataContent.length} characters)`,
+      );
+    }
     const label = input.dataName ? `Attached data (${input.dataName})` : 'Attached data';
-    parts.push(`${label}:\n${input.dataContent.slice(0, MAX_DATA_CHARS)}`);
+    parts.push(`${label}:\n${input.dataContent}`);
   }
   return parts.join('\n\n');
 }
