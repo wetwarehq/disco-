@@ -99,6 +99,7 @@ export class UpdateLoopService {
   /** Re-scores a feed's stored items when its topics or the threshold changed since they were scored. */
   private applyFilters(): void {
     const deltas: Graph[] = [];
+    const applied: [string, string][] = [];
     for (const feed of this.feeds) {
       const key = `filter:${feed.id}`;
       const filter = JSON.stringify([feed.topics, this.minScore]);
@@ -108,16 +109,19 @@ export class UpdateLoopService {
         for (const item of this.store.all(feed.id)) {
           const score = scoreItem(item, feed.topics, this.minScore);
           this.store.rescore(item.vid, score.score, score.shared, score.matched);
-          if (score.matched && !item.matched) {
+          if (score.matched) {
             deltas.push(triggerDelta(itemVertex(feed.id, item.guid).vertex, { feedId: feed.id, score: score.score, shared: score.shared }));
           }
         }
       }
-      this.store.setMeta(key, filter);
+      applied.push([key, filter]);
     }
-    if (deltas.length === 0) return;
-    this.graph = joinUpdates(this.graph, deltas);
-    this.store.setMeta('graph', serializeGraph(this.graph));
+    if (deltas.length > 0) {
+      this.graph = joinUpdates(this.graph, deltas);
+      this.store.setMeta('graph', serializeGraph(this.graph));
+    }
+    // Recorded last, so an interrupted run re-scores and re-joins (idempotently) on the next start.
+    for (const [key, filter] of applied) this.store.setMeta(key, filter);
   }
 
   start(): void {
