@@ -304,7 +304,7 @@ export class AutoInvestService {
     if (terms.sell) {
       return [
         `**Sell ${formatToken(terms.sell.tokens, terms.decimals)} ${terms.ticker} on ${this.venues[terms.chain]?.name ?? terms.chain}?**`,
-        `Expected: ${formatUsd(Number(terms.expectedOut))} USDC, at least ${formatUsd(Number(terms.minOut))}.`,
+        `Expected: ${formatUsd(Number(terms.expectedOut))} USDC, at least ${formatUsd(Math.floor(Number(terms.minOut) / 10_000) * 10_000)}.`,
         `Paid to: \`${terms.sell.payout}\``,
         `Token: \`${terms.token}\``,
         `Route (${terms.hops.length} step${terms.hops.length === 1 ? '' : 's'}, one transaction):`,
