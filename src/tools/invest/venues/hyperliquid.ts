@@ -48,6 +48,80 @@ function hyperliquidDomainSeparator(): Buffer {
   );
 }
 
+/** Minimal canonical MessagePack encoder for Hyperliquid L1 action hashing. */
+export function encodeMsgpack(value: unknown): Buffer {
+  if (value === null || value === undefined) return Buffer.from([0xc0]);
+  if (typeof value === 'boolean') return Buffer.from([value ? 0xc3 : 0xc2]);
+  if (typeof value === 'number') {
+    if (Number.isInteger(value)) {
+      if (value >= 0 && value <= 0x7f) return Buffer.from([value]);
+      if (value < 0 && value >= -32) return Buffer.from([value & 0xff]);
+      if (value >= 0 && value <= 0xff) return Buffer.from([0xcc, value]);
+      if (value >= 0 && value <= 0xffff) {
+        const b = Buffer.alloc(3);
+        b[0] = 0xcd;
+        b.writeUInt16BE(value, 1);
+        return b;
+      }
+      if (value >= 0 && value <= 0xffffffff) {
+        const b = Buffer.alloc(5);
+        b[0] = 0xce;
+        b.writeUInt32BE(value, 1);
+        return b;
+      }
+      const b = Buffer.alloc(9);
+      b[0] = value >= 0 ? 0xcf : 0xd3;
+      if (value >= 0) b.writeBigUInt64BE(BigInt(value), 1);
+      else b.writeBigInt64BE(BigInt(value), 1);
+      return b;
+    }
+    const b = Buffer.alloc(9);
+    b[0] = 0xcb;
+    b.writeDoubleBE(value, 1);
+    return b;
+  }
+  if (typeof value === 'string') {
+    const utf8 = Buffer.from(value, 'utf8');
+    if (utf8.length <= 31) return Buffer.concat([Buffer.from([0xa0 | utf8.length]), utf8]);
+    if (utf8.length <= 0xff) return Buffer.concat([Buffer.from([0xd9, utf8.length]), utf8]);
+    const h = Buffer.alloc(3);
+    h[0] = 0xda;
+    h.writeUInt16BE(utf8.length, 1);
+    return Buffer.concat([h, utf8]);
+  }
+  if (Array.isArray(value)) {
+    const items = value.map((item) => encodeMsgpack(item));
+    const header =
+      value.length <= 15
+        ? Buffer.from([0x90 | value.length])
+        : (() => {
+            const h = Buffer.alloc(3);
+            h[0] = 0xdc;
+            h.writeUInt16BE(value.length, 1);
+            return h;
+          })();
+    return Buffer.concat([header, ...items]);
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);
+    const header =
+      entries.length <= 15
+        ? Buffer.from([0x80 | entries.length])
+        : (() => {
+            const h = Buffer.alloc(3);
+            h[0] = 0xde;
+            h.writeUInt16BE(entries.length, 1);
+            return h;
+          })();
+    const parts: Buffer[] = [header];
+    for (const [k, v] of entries) {
+      parts.push(encodeMsgpack(k), encodeMsgpack(v));
+    }
+    return Buffer.concat(parts);
+  }
+  throw new Error(`Unsupported MessagePack value type: ${typeof value}`);
+}
+
 export function signHyperliquidAction(
   action: Record<string, unknown>,
   nonce: number,
@@ -57,7 +131,7 @@ export function signHyperliquidAction(
   const nonceBuf = Buffer.alloc(8);
   nonceBuf.writeBigUInt64BE(BigInt(nonce));
   const actionHash = keccak256(
-    Buffer.concat([Buffer.from(JSON.stringify(action)), nonceBuf, Buffer.from([0x00])]),
+    Buffer.concat([encodeMsgpack(action), nonceBuf, Buffer.from([0x00])]),
   );
   const sourceHash = keccak256(Buffer.from(isTestnet ? 'b' : 'a'));
   const structHash = keccak256(Buffer.concat([AGENT_TYPEHASH, sourceHash, actionHash]));
