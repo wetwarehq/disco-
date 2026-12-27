@@ -63,6 +63,10 @@ describe('percival [A2H] + jax-js [Aa] Activity surface', () => {
     // Zero external CDN script/link tags
     expect(html).not.toMatch(/<script[^>]+src="https?:\/\//i);
     expect(html).not.toMatch(/<link[^>]+href="https?:\/\//i);
+    // Inline notebook script must parse cleanly in JS
+    const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeTruthy();
+    expect(() => new Function(scriptMatch![1])).not.toThrow();
     expect(PERCIVAL_WORKER_JS).toContain('self.onmessage');
     // Verify Datalog worker projects head arguments and evaluates multi-hop derived rules
     let workerResult: { ok: boolean; derived: Array<{ predicate: string; args: string[] }> } | undefined;

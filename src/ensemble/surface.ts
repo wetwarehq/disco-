@@ -337,7 +337,7 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
           const frame = document.getElementById('sshx-frame');
           const raw = (input && input.value || '').trim();
           if (!raw) return;
-          if (/^(https:\/\/|\/ensemble\/sshx\/)/i.test(raw)) {
+          if (raw.startsWith('https://') || raw.startsWith('/ensemble/sshx/')) {
             frame.src = raw;
             frame.classList.remove('hidden');
           }
