@@ -318,6 +318,9 @@ export function buildDreamDelta(
     );
     const rank = linkedMaxRank + 1;
 
+    const normalizedBuckets = [
+      ...new Set((draft.buckets ?? []).map((b) => b.trim().toLowerCase()).filter(Boolean)),
+    ].sort();
     const payload: MemoryPayload = {
       kind: 'memory',
       namespace: ns,
@@ -325,7 +328,7 @@ export function buildDreamDelta(
       memoryKind: draft.memoryKind,
       isStatic: draft.isStatic,
       isInference: Boolean(draft.isInference || deriveRefs.length >= 2),
-      buckets: draft.buckets ?? [],
+      buckets: normalizedBuckets,
       forgetAfter: draft.forgetAfter ?? null,
       createdAt: nowIso,
     };
