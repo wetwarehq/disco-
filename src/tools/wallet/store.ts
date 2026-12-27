@@ -311,10 +311,19 @@ export class WalletStore {
     this.db.prepare('UPDATE autoinvest_runs SET tx = ? WHERE id = ?').run(transaction, id);
   }
 
-  /** Runs cut off mid-swap by a restart: their outcome is unknown, so they become `uncertain`. */
+  /** Records that a run is about to sign; an empty transaction ID stands for "signing, not sent yet". */
+  noteInvestSigning(id: string): void {
+    this.db.prepare("UPDATE autoinvest_runs SET tx = '' WHERE id = ?").run(id);
+  }
+
+  /**
+   * Settles runs cut off by a restart. One that had not reached signing moved no money and fails;
+   * one that had is `uncertain`, and is returned.
+   */
   interruptInvests(): InvestRecord[] {
+    this.db.exec("UPDATE autoinvest_runs SET status = 'failed' WHERE status = 'paying' AND tx IS NULL");
     const rows = this.db.prepare("SELECT * FROM autoinvest_runs WHERE status = 'paying'").all() as unknown as InvestRow[];
-    this.db.exec("UPDATE autoinvest_runs SET status = 'uncertain' WHERE status = 'paying'");
+    this.db.exec("UPDATE autoinvest_runs SET status = 'uncertain', tx = NULLIF(tx, '') WHERE status = 'paying'");
     return rows.map(toInvest);
   }
 

@@ -162,6 +162,7 @@ export class AutoInvestService {
     let signed = false;
     let transaction: string | null = null;
     try {
+      if (claimed.requestedBy === AUTO_USER && this.paused) throw new WalletError('Scheduled buying was paused before this run started.');
       const { target, venue } = this.resolve(terms.ticker);
       if (target.address !== terms.token || target.chain !== terms.chain) throw new WalletError('The target changed after the quote.');
       let quote = await venue.quote(target, amount, this.slippageBps);
@@ -175,6 +176,7 @@ export class AutoInvestService {
       const outcome = await venue.swap(target, amount, quote, floor, {
         signing: () => {
           if (signed) throw new WalletError('This swap was already signed once.');
+          this.store.noteInvestSigning(id);
           signed = true;
         },
         sent: (sent) => {

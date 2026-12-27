@@ -249,6 +249,40 @@ describe('autoinvest safety around restarts and pauses', () => {
     expect(await restarted.tick(HOUR * 2000)).toEqual([]);
     expect(store.spentLastDay()).toBe(10_000_000);
   });
+
+  it('fails a run that a restart cut off before signing, without counting it as spent', async () => {
+    const stuck = venue({ quote: vi.fn(() => new Promise<never>(() => {})) as never });
+    const invest = service(stuck);
+    const run = await service(venue()).request({ ticker: 'WETH', budgetUsd: 20 }, USER);
+    void invest.approve(run.id, USER);
+    await vi.waitFor(() => expect(stuck.quote).toHaveBeenCalled());
+    expect(store.spentLastDay()).toBe(20_000_000);
+    service(venue());
+    expect(store.invest(run.id)).toMatchObject({ status: 'failed', transaction: null });
+    expect(store.spentLastDay()).toBe(0);
+  });
+
+  it('does not sign a scheduled run that was paused while it waited its turn', async () => {
+    let release = () => {};
+    const base = venue();
+    vi.mocked(base.swap).mockImplementationOnce(async (_t, _a, _q, _f, hooks) => {
+      hooks.signing();
+      await new Promise<void>((resolve) => (release = resolve));
+      return { transaction: TX, received: 1n };
+    });
+    const invest = service(base);
+    const manual = await invest.request({ ticker: 'WETH', budgetUsd: 1 }, USER);
+    const first = invest.approve(manual.id, USER);
+    await vi.waitFor(() => expect(base.swap).toHaveBeenCalledOnce());
+    const sweep = invest.tick(HOUR * 1000);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    invest.setPaused(true, USER);
+    release();
+    await first;
+    const [result] = await sweep;
+    expect(result).toMatchObject({ record: { status: 'failed' }, detail: expect.stringContaining('paused') });
+    expect(base.swap).toHaveBeenCalledOnce();
+  });
 });
 
 describe('router calldata check', () => {
