@@ -17,7 +17,7 @@ async function main(): Promise<void> {
   }
   try {
     const result = await crawl(url, { maxPages: pages });
-    process.stdout.write(JSON.stringify(result));
+    process.stdout.write(JSON.stringify({ ...result, pages: result.pages.map((page) => ({ ...page, markdown: '' })) }));
   } catch (error) {
     process.stdout.write(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
     process.exitCode = 1;
