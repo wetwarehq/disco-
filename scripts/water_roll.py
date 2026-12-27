@@ -13,6 +13,8 @@ from water.tree import bodies, tree_id, validate
 CONTROL_ORDER = ("angle", "speed", "height", "mass", "length", "stiffness")
 ANGLE_OPTIONS = (15, 35, 55, 75)
 SCALE_OPTIONS = (0.5, 0.75, 1.5, 2)
+ZERO_SPEED_OPTIONS = (2, 5, 10, 20)
+ZERO_VALUE_OPTIONS = (1, 2, 5, 10)
 
 
 def _body_info(body):
@@ -75,6 +77,8 @@ def _environment_info(tree):
 def _option_values(control, current):
     if control == "angle":
         return ANGLE_OPTIONS
+    if current == 0:
+        return ZERO_SPEED_OPTIONS if control == "speed" else ZERO_VALUE_OPTIONS
     return tuple(float(f"{current * factor:.3g}") for factor in SCALE_OPTIONS)
 
 

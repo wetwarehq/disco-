@@ -91,6 +91,15 @@ describe('roll story template and hinge selection', () => {
     expect(nextHinge([{ control: 'mass', unit: 'kg', value: 2 }], 'mass')?.control).toBe('mass');
   });
 
+  it('skips controls with rounded duplicate or unchanged options', () => {
+    const collapsed = { control: 'speed', unit: 'm/s', value: Number.MIN_VALUE };
+    expect(
+      nextHinge([collapsed, { control: 'height', unit: 'm', value: 0 }])?.control,
+    ).toBe('height');
+    expect(nextHinge([collapsed])).toBeUndefined();
+    expect(nextHinge([{ control: 'speed', unit: 'm/s', value: 0 }])?.control).toBe('speed');
+  });
+
   it('writes the reported incipit fields and omits unreported observations', () => {
     const complete: WaterRollResult = {
       universe_id: universe('complete'),

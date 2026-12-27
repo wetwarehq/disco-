@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { incipitFor } from '../src/tools/roll-story.js';
+import { incipitFor, RollStoryService } from '../src/tools/roll-story.js';
 import { NoDynamicBodyError, runWaterRoll, type WaterRollOptions } from '../src/tools/water-roll.js';
 
 const waterPath = process.env.WATER_PATH ?? '/opt/disco/vendor/water';
@@ -106,6 +106,24 @@ waterDescribe('water roll subprocess', () => {
     expect(result.universe_id).toBe('sha256:44cd15198919b17da963b6aa3c0d77e5594f370343d944b5df31ce7972d0c071');
     expect(result.options).toHaveLength(4);
     expect(new Set(result.options?.map((option) => option.universe_id)).size).toBe(4);
+  });
+
+  it('offers four distinct nonzero speed options for a zero-speed drop', async () => {
+    const roll = new RollStoryService({
+      water: (input) => runWaterRoll(input, { waterPath }),
+      narrate: async () => 'You read the drop.',
+    });
+    const started = await roll.start(
+      'reader',
+      'A 2 kg steel ball is dropped from 10 m onto a wooden floor.',
+    );
+    expect(started.status).toBe('started');
+    if (started.status !== 'started') return;
+    const speeds = started.beat.options.map((option) => option.value);
+    expect(started.beat.control).toBe('speed');
+    expect(speeds).toEqual([2, 5, 10, 20]);
+    expect(new Set(speeds).size).toBe(4);
+    expect(speeds.every((speed) => speed !== 0)).toBe(true);
   });
 
   it('renders the known scene as the golden Fountain screenplay', async () => {
