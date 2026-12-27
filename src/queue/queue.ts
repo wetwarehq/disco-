@@ -228,8 +228,28 @@ export class Queue {
   }
 
   stopExploreThread(threadId: string): boolean {
-    const result = this.db.prepare('DELETE FROM explore_threads WHERE thread_id = ?').run(threadId);
-    return result.changes === 1;
+    return this.transaction(() => {
+      const result = this.db.prepare('DELETE FROM explore_threads WHERE thread_id = ?').run(threadId);
+      this.discardQueuedExplore(threadId);
+      return result.changes === 1;
+    });
+  }
+
+  private discardQueuedExplore(threadId: string): void {
+    const rows = this.db
+      .prepare("SELECT rowid, envelope FROM jobs WHERE state = 'queued' ORDER BY rowid")
+      .all() as { rowid: number; envelope: string }[];
+    for (const row of rows) {
+      let envelope: Envelope;
+      try {
+        envelope = JSON.parse(row.envelope) as Envelope;
+      } catch {
+        continue;
+      }
+      if (envelope.explore !== true || envelope.threadId !== threadId) continue;
+      const result = this.db.prepare("DELETE FROM jobs WHERE rowid = ? AND state = 'queued'").run(row.rowid);
+      if (Number(result.changes) === 1) this.dbSequence.delete(row.rowid);
+    }
   }
 
   expireExploreThreads(now = Date.now()): number {

@@ -61,6 +61,44 @@ describe('Queue', () => {
     q.close();
   });
 
+  it('cancels queued automatic explore turns but preserves running and mentioned jobs', () => {
+    const q = new Queue(':memory:');
+    const thread = {
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    };
+    const threadMessage = (id: string, explore = true): Envelope =>
+      env(id, {
+        channelId: 'thread-1',
+        parentChannelId: 'channel-1',
+        threadId: 'thread-1',
+        ...(explore ? { explore: true } : {}),
+      });
+
+    q.startExploreThread(thread);
+    q.enqueue(threadMessage('running'));
+    const running = q.claim(1)!;
+    q.enqueue(threadMessage('queued-auto-1'));
+    q.enqueue(threadMessage('queued-auto-2'));
+
+    expect(q.stopExploreThread('thread-1')).toBe(true);
+    q.done(running.rowid);
+    expect(q.claim(1)).toBeNull();
+
+    q.startExploreThread(thread);
+    q.enqueue(threadMessage('running-2'));
+    const running2 = q.claim(1)!;
+    q.enqueue(threadMessage('queued-auto-3'));
+    q.enqueue(threadMessage('queued-mentioned', false));
+    expect(q.stopExploreThread('thread-1')).toBe(true);
+    q.done(running2.rowid);
+    expect(q.claim(1)?.envelope.id).toBe('queued-mentioned');
+    q.close();
+  });
+
   it('fails interrupted runs instead of re-executing, and resumes deliveries', () => {
     const q = new Queue(':memory:');
     q.enqueue(env('1'));

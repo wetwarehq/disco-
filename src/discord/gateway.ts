@@ -289,7 +289,7 @@ export class BotClient {
         }
         if (exploreThread && exploreThread.bot !== this.bot.name && !mentioned) return;
         if (!mentioned && exploreThread?.bot === this.bot.name) {
-          this.onMessage(toEnvelope(this.bot.name, m), true);
+          this.onMessage({ ...toEnvelope(this.bot.name, m), explore: true }, true);
           return;
         }
         const cmd = mentioned ? voiceCommand(m.content) : null;
