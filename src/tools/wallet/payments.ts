@@ -141,13 +141,19 @@ export class PaymentService {
       if (!match) throw new WalletError('The price or payee changed after approval.');
       return match.source;
     });
-    client.register(NETWORK, new ExactEvmScheme(account));
+    client.register(
+      NETWORK,
+      new ExactEvmScheme({
+        address: account.address,
+        signTypedData: async (message) => {
+          if (signed) throw new WalletError('This payment was already signed once.');
+          signed = true;
+          return account.signTypedData(message as Parameters<typeof account.signTypedData>[0]);
+        },
+      }),
+    );
     client.setSpendControls({
       allowedAssets: [{ network: NETWORK, asset: USDC, maxAmountPerPayment: String(this.maxPayment) }],
-    });
-    client.onBeforePaymentCreation(async () => {
-      if (signed) return { abort: true, reason: 'already signed once' };
-      signed = true;
     });
 
     const signal = AbortSignal.timeout(PAY_TIMEOUT_MS);

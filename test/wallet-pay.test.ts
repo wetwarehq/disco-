@@ -132,6 +132,15 @@ describe('PaymentService', () => {
     expect(store.spentLastDay()).toBe(0);
   });
 
+  it('does not count a payment that fails before signing', async () => {
+    const { fetchFn, payments } = shop(() => [offer({ extra: {} })]);
+    const pay = service({ fetchFn });
+    const { id } = await pay.request(URL_, USER);
+    expect((await pay.approve(id, USER)).record.status).toBe('failed');
+    expect(payments).toEqual([]);
+    expect(store.spentLastDay()).toBe(0);
+  });
+
   it.each([
     ['a dropped connection', () => Promise.reject(new Error('socket hang up'))],
     ['a second 402', () => new Response('{}', { status: 402, headers: { 'PAYMENT-REQUIRED': encode({ x402Version: 2, accepts: [offer()] }) } })],
