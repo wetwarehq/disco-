@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { delegate, handoff, laneOf, MAX_HOPS, type Envelope } from '../src/envelope.js';
 import { Queue } from '../src/queue/queue.js';
@@ -41,6 +45,53 @@ describe('Queue', () => {
     expect(resume).toMatchObject([{ rowid: b.rowid, response: 'answer', sent: 1 }]);
     q.done(b.rowid);
     expect(q.claim(5)).toBeNull();
+  });
+
+  it('reopens an existing database and keeps its queued jobs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'queue-reopen-'));
+    const path = join(dir, 'queue.db');
+    try {
+      const original = new Queue(path);
+      original.enqueue(env('existing'));
+      original.close();
+
+      const reopened = new Queue(path);
+      expect(reopened.claim(5)?.envelope.id).toBe('existing');
+      reopened.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back a failed claim transaction', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'queue-rollback-'));
+    const path = join(dir, 'queue.db');
+    try {
+      const seeded = new Queue(path);
+      seeded.enqueue(env('rollback'));
+      seeded.close();
+
+      const setup = new DatabaseSync(path);
+      setup.exec(`CREATE TRIGGER fail_running
+        BEFORE UPDATE OF state ON jobs
+        WHEN NEW.state = 'running'
+        BEGIN SELECT RAISE(ABORT, 'claim failed'); END;`);
+      setup.close();
+
+      const failing = new Queue(path);
+      expect(() => failing.claim(5)).toThrow('claim failed');
+      failing.close();
+
+      const repair = new DatabaseSync(path);
+      repair.exec('DROP TRIGGER fail_running');
+      repair.close();
+
+      const reopened = new Queue(path);
+      expect(reopened.claim(5)?.envelope.id).toBe('rollback');
+      reopened.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

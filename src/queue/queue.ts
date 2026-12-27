@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { laneOf, type Envelope } from '../envelope.js';
 
 export interface Job {
@@ -15,11 +15,11 @@ export interface Job {
  * already have written files. An interrupted delivery resumes at `sent`.
  */
 export class Queue {
-  private db: Database.Database;
+  private db: DatabaseSync;
 
   constructor(path: string) {
-    this.db = new Database(path);
-    this.db.pragma('journal_mode = WAL');
+    this.db = new DatabaseSync(path);
+    this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec(`CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
       lane TEXT NOT NULL,
@@ -43,7 +43,7 @@ export class Queue {
 
   /** Claims the oldest queued job whose lane is idle, respecting the fleet cap. */
   claim(cap: number): Job | null {
-    return this.db.transaction((): Job | null => {
+    return this.transaction((): Job | null => {
       const busy = this.db.prepare("SELECT count(*) AS n FROM jobs WHERE state IN ('running','delivering')").get() as { n: number };
       if (busy.n >= cap) return null;
       const row = this.db
@@ -56,7 +56,7 @@ export class Queue {
       if (!row) return null;
       this.db.prepare("UPDATE jobs SET state = 'running' WHERE rowid = ?").run(row.rowid);
       return { rowid: row.rowid, envelope: JSON.parse(row.envelope) as Envelope, response: null, sent: 0 };
-    })();
+    });
   }
 
   setResponse(rowid: number, response: string): void {
@@ -91,5 +91,17 @@ export class Queue {
 
   close(): void {
     this.db.close();
+  }
+
+  private transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 }
