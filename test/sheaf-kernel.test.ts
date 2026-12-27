@@ -122,9 +122,19 @@ describe('cellular sheaf kernel over git/1 join-semilattice', () => {
     expect(tensions.length).toBe(1);
     expect(tensions[0]!.topic).toBe('storage');
 
-    // Restriction map prioritizes coupled atoms over unrelated neighbor facts.
-    const restricted = restrictNeighborStalk(left.nomenclature, left.prose, right, edge, 1);
+    // Restriction map excludes unrelated neighbor facts even when maxAtoms > 1.
+    const restricted = restrictNeighborStalk(left.nomenclature, left.prose, right, edge, 4);
     expect(restricted.atoms).toHaveLength(1);
     expect(restricted.atoms[0]!.text).toContain('WET-198');
+  });
+
+  it('does not flag paraphrased agreeing decisions as a cross-thread conflict', () => {
+    const left = makeStalk('g:t-a', [
+      { kind: 'decision', topic: 'storage', text: 'For WET-198 we decided to use SQLite WAL for stalks.' },
+    ]);
+    const right = makeStalk('g:t-b', [
+      { kind: 'decision', topic: 'storage', text: 'Confirmed: WET-198 will go with SQLite WAL for persistence.' },
+    ]);
+    expect(computeCoboundaryTensions(left, right)).toEqual([]);
   });
 });

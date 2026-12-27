@@ -159,13 +159,14 @@ export function splitNomenclature(text: string, options: NomenclatureOptions = {
   // 8. GitHub owner/repo slugs.
   masked = masked.replace(REPO_SLUG_RE, (_, slug: string) => {
     // Avoid natural-language slashes like "and/or" or "read/write".
-    const [left, right] = slug.split('/');
+    const cleanSlug = slug.replace(/\.+$/, '');
+    const [left, right] = cleanSlug.split('/');
     if (!left || !right) return slug;
     if (/^(and|or|yes|no|true|false|read|write|on|off|in|out)$/i.test(left) && /^(and|or|yes|no|true|false|read|write|on|off|in|out)$/i.test(right)) {
       return slug;
     }
-    addToken(tokens, 'repo', slug.toLowerCase());
-    return ' ';
+    addToken(tokens, 'repo', cleanSlug.toLowerCase());
+    return slug.slice(cleanSlug.length) || ' ';
   });
 
   // 9. Slash commands and rubric callsigns.

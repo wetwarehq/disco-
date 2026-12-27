@@ -207,4 +207,57 @@ describe('ThreadSheafService', () => {
       sheaf.close();
     }
   });
+
+  it('detects conflicts against the current turn message and embeds the recent tail on long threads', async () => {
+    const dir = makeTempDir();
+    const embeddedInputs: string[] = [];
+    const mockFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { input?: string | string[] };
+      const text = Array.isArray(body.input) ? body.input[0] : body.input;
+      if (text) embeddedInputs.push(text);
+      return new Response(
+        JSON.stringify({ data: [{ index: 0, embedding: [0.8, 0.6, 0.0, 0.0] }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const sheaf = new ThreadSheafService({
+      dbPath: join(dir, 'sheaf.db'),
+      openrouterApiKey: 'sk-test',
+      fetchFn: mockFetch,
+    });
+
+    try {
+      const t1 = makeEnvelope({
+        channelId: 'thread-1',
+        threadId: 'thread-1',
+        text: 'For WET-198 we decided to keep SQLite WAL enabled for thread stalks.',
+      });
+      await sheaf.updateThread(t1, 'Confirmed decision for WET-198.');
+
+      // Current message in thread-2 contradicts thread-1 without prior stored atoms in thread-2.
+      const t2 = makeEnvelope({
+        channelId: 'thread-2',
+        threadId: 'thread-2',
+        text: 'For WET-198 we decided not to use SQLite WAL for thread stalks.',
+      });
+      const mutual = await sheaf.mutualContext(t2);
+      expect(mutual).not.toBeNull();
+      expect(mutual!.tensions.length).toBeGreaterThanOrEqual(1);
+      expect(mutual!.formatted).toContain('Potential cross-thread conflicts');
+
+      // Long thread (>4000 prose chars) still embeds recent message tail.
+      const longPad = 'historical context sentence about architecture and design. '.repeat(90);
+      await sheaf.updateThread(t2, longPad);
+      const t2Followup = makeEnvelope({
+        channelId: 'thread-2',
+        threadId: 'thread-2',
+        text: 'Now discussing fresh canary topic zebra-quantum-lattice for WET-198.',
+      });
+      await sheaf.mutualContext(t2Followup);
+      expect(embeddedInputs[embeddedInputs.length - 1]).toContain('zebra-quantum-lattice');
+    } finally {
+      sheaf.close();
+    }
+  });
 });

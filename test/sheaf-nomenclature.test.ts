@@ -55,4 +55,11 @@ describe('nomenclature (--except:nomenclature)', () => {
     expect(split.prose).not.toContain('joinValidated');
     expect(split.prose).toContain('validates acyclicity');
   });
+
+  it('classifies backticked paths, protocol tags, and repo slugs identically to plain text', () => {
+    const plain = splitNomenclature('Update src/ledger/git1.ts for git/1 in wetwarehq/disco-.');
+    const backticked = splitNomenclature('Update `src/ledger/git1.ts` for `git/1` in `wetwarehq/disco-`.');
+    expect(backticked.tokens).toEqual(plain.tokens);
+    expect(nomenclatureOverlap(plain.tokens, backticked.tokens).score).toBe(1);
+  });
 });
