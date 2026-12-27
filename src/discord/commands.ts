@@ -200,6 +200,44 @@ export const COMMANDS = [
     .setDescription('Start an automatic conversation in a new thread')
     .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop automatic replies in this explore thread'),
+  new SlashCommandBuilder()
+    .setName('ensemble')
+    .setDescription('Manage collaborative [agent]ensemble rooms')
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('start')
+        .setDescription('Create an ensemble room for this channel or thread')
+        .addStringOption((option) => option.setName('topic').setDescription('Optional room topic').setMaxLength(300))
+        .addStringOption((option) => option.setName('room').setDescription('Optional custom room ID (lowercase slug)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('status')
+        .setDescription('Show active ensemble room details')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand.setName('list').setDescription('List active ensemble rooms'),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('pad-read')
+        .setDescription('Read the shared rustpad scratchpad for a room')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('pad-append')
+        .setDescription('Append text to the shared rustpad scratchpad')
+        .addStringOption((option) => option.setName('text').setDescription('Text to append').setRequired(true).setMaxLength(4000))
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('stop')
+        .setDescription('Close an active ensemble room')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {

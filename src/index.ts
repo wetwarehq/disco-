@@ -8,6 +8,7 @@ import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
+import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
@@ -43,6 +44,12 @@ const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
 cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
+const ensemble = new EnsembleManager({
+  dbPath: join(rt.dataDir, 'ensemble.db'),
+  config: fleet.integrations?.ensemble,
+  publicBaseUrl: rt.appsUrl,
+  rustpadUrl: rt.rustpadUrl,
+});
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
 const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
@@ -354,6 +361,7 @@ const bots = new Map(
       recurseRunner,
       queue,
       (e) => route(e, fleet, false) !== null,
+      ensemble,
     );
     return [b.name, bot] as const;
   }),
@@ -487,7 +495,17 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const prompt = await gate.prompt(e, r, { delegate: opts.delegate });
+  const activeRoom = e.ensembleRoomId
+    ? ensemble.get(e.ensembleRoomId)
+    : ensemble.findByChannel(e.parentChannelId, e.threadId);
+  const roomContext = activeRoom && activeRoom.status === 'active' ? [ensembleTurnContext(activeRoom)] : [];
+  if (activeRoom && activeRoom.status === 'active' && e.persona) {
+    ensemble.attach(activeRoom.id, e.persona);
+  }
+  const prompt = await gate.prompt(e, r, {
+    delegate: opts.delegate,
+    ...(roomContext.length ? { turnContext: roomContext } : {}),
+  });
   const text = await withFallback(
     (model) =>
       runHarness(rt, r.harness, {
@@ -543,8 +561,15 @@ async function run(job: Job): Promise<void> {
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
     await deliver(job, text, 0);
+    const activeRoom = e.ephemeral
+      ? null
+      : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
+    const delegatedSource =
+      activeRoom && activeRoom.status === 'active' && !e.ensembleRoomId
+        ? { ...e, ensembleRoomId: activeRoom.id }
+        : e;
     for (const [index, delegation] of parsed.delegations.entries()) {
-      const pe = delegate(e, delegation.persona, delegation.text, index);
+      const pe = delegate(delegatedSource, delegation.persona, delegation.text, index);
       if (pe && queue.enqueue(pe)) {
         log('persona delegated', { bot: e.bot, persona: delegation.persona, id: pe.id });
         pump();
@@ -640,6 +665,7 @@ if (rt.httpToken || rt.hookToken) {
       notifyFile: (channelId, content, file) => bots.get(firstBotName)!.notifyFile(channelId, content, file),
       rubric: rubricRunner,
       listRubrics,
+      ensemble,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),

@@ -31,6 +31,7 @@ describe('COMMANDS', () => {
       'recurse',
       'explore',
       'stop',
+      'ensemble',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
@@ -182,7 +183,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(17);
+    expect(registrar.create).toHaveBeenCalledTimes(18);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -192,7 +193,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(17);
+    expect(create).toHaveBeenCalledTimes(18);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -210,7 +211,7 @@ describe('registerCommands', () => {
     });
     expect(remove).toHaveBeenCalledOnce();
     expect(remove).toHaveBeenCalledWith('legacy');
-    expect(create).toHaveBeenCalledTimes(17);
+    expect(create).toHaveBeenCalledTimes(18);
   });
 });
 
