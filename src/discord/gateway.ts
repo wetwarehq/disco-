@@ -251,6 +251,7 @@ export class BotClient {
       Queue,
       'startExploreThread' | 'getExploreThread' | 'touchExploreThread' | 'stopExploreThread'
     > | null = null,
+    private routesWithoutMention: (e: Envelope) => boolean = () => false,
   ) {
     this.client = new Client({
       intents: [
@@ -278,6 +279,15 @@ export class BotClient {
         const me = this.client.user;
         const mentioned = me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false;
         if (mentioned && exploreThread && /^stop[.!?]?$/i.test(stripMentions(m.content).trim())) {
+          if (this.routesWithoutMention(toEnvelope(this.bot.name, m))) {
+            if (m.channel.isSendable()) {
+              void m.reply({
+                content: "This channel always replies; cruise control can't be turned off here.",
+                allowedMentions: { parse: [] },
+              }).catch(this.onError);
+            }
+            return;
+          }
           this.exploreThreads?.stopExploreThread(m.channelId);
           if (m.channel.isSendable()) {
             void m.reply({
@@ -1069,6 +1079,26 @@ export class BotClient {
       });
       return;
     }
+    const channel = interaction.channel;
+    const thread = channel?.isThread() ? channel : null;
+    const routeProbe = slashEnvelope(this.bot.name, {
+      id: interaction.id,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      parentId: thread?.parentId ?? interaction.channelId,
+      isThread: thread !== null,
+      userId: interaction.user.id,
+      userName: interaction.user.username,
+      prompt: '',
+    });
+    if (this.routesWithoutMention(routeProbe)) {
+      await interaction.reply({
+        content: 'This channel already replies to every message.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     if (!this.exploreThreads) {
       await interaction.reply({
         content: 'Cruise control is unavailable.',
@@ -1078,7 +1108,6 @@ export class BotClient {
       return;
     }
 
-    const channel = interaction.channel;
     const permissions = interaction.appPermissions;
     if (
       !channel ||
@@ -1142,11 +1171,29 @@ export class BotClient {
 
   private async handleStopCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const channel = interaction.channel;
-    const threadId = channel?.isThread() ? channel.id : null;
+    const thread = channel?.isThread() ? channel : null;
+    const threadId = thread?.id ?? null;
     if (!threadId || !this.exploreThreads?.getExploreThread(threadId)) {
       await interaction.reply({
         content: 'No cruise control here.',
         flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const routeProbe = slashEnvelope(this.bot.name, {
+      id: interaction.id,
+      guildId: interaction.guildId,
+      channelId: threadId,
+      parentId: thread?.parentId ?? threadId,
+      isThread: true,
+      userId: interaction.user.id,
+      userName: interaction.user.username,
+      prompt: 'stop',
+    });
+    if (this.routesWithoutMention(routeProbe)) {
+      await interaction.reply({
+        content: "This channel always replies; cruise control can't be turned off here.",
         allowedMentions: { parse: [] },
       });
       return;

@@ -271,6 +271,7 @@ const bots = new Map(
       b.name === firstBotName,
       parseUrl,
       queue,
+      (e) => route(e, fleet, false) !== null,
     );
     return [b.name, bot] as const;
   }),

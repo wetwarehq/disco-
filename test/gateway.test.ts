@@ -21,6 +21,7 @@ import type { ParsedTextResult } from '../src/tools/parse-run.js';
 import type { ParseResult } from '../src/tools/parse.js';
 import type { AnalyzeRunners } from '../src/tools/analyze.js';
 import type { ExploreThread, Queue } from '../src/queue/queue.js';
+import type { Envelope } from '../src/envelope.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
 type ExploreStore = Pick<
@@ -191,6 +192,7 @@ describe('/explore and active explore threads', () => {
     store = makeExploreStore(),
     nameThread: ((subject: string) => Promise<string>) | null = null,
     botName = 'disco',
+    routesWithoutMention: ((envelope: Envelope) => boolean) | null = null,
   ) => {
     const client = new BotClient(
       { name: botName, tokenEnv: 'TOKEN', role: '', channels: [] },
@@ -212,6 +214,7 @@ describe('/explore and active explore threads', () => {
       true,
       null,
       store,
+      routesWithoutMention ?? (() => false),
     );
     clients.push(client);
     return client;
@@ -323,6 +326,50 @@ describe('/explore and active explore threads', () => {
       content: 'Cruise control on. <#thread-1>',
       allowedMentions: { parse: [] },
     });
+  });
+
+  it('refuses cruise control where the normal route already replies', async () => {
+    const store = makeExploreStore();
+    const routesWithoutMention = vi.fn((envelope: Envelope) => envelope.parentChannelId === 'channel-1');
+    const client = makeClient(vi.fn(), store, null, 'disco', routesWithoutMention);
+    const explore = makeInteraction();
+
+    await handle(client, explore.interaction);
+
+    expect(explore.mocks.reply).toHaveBeenCalledWith({
+      content: 'This channel already replies to every message.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect((explore.textChannel as { send: ReturnType<typeof vi.fn> }).send).not.toHaveBeenCalled();
+    expect(store.startExploreThread).not.toHaveBeenCalled();
+
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const stop = makeInteraction({
+      commandName: 'stop',
+      channel: { id: 'thread-1', parentId: 'channel-1', isThread: () => true },
+    });
+    await handle(client, stop.interaction);
+    expect(stop.mocks.reply).toHaveBeenCalledWith({
+      content: "This channel always replies; cruise control can't be turned off here.",
+      allowedMentions: { parse: [] },
+    });
+
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123' } });
+    const mentionStop = message({ content: '<@123> stop', mentioned: true });
+    client.client.emit(Events.MessageCreate, mentionStop as never);
+    expect(mentionStop.reply).toHaveBeenCalledWith({
+      content: "This channel always replies; cruise control can't be turned off here.",
+      allowedMentions: { parse: [] },
+    });
+    expect(store.stopExploreThread).not.toHaveBeenCalled();
+    expect(store.getExploreThread('thread-1')).not.toBeNull();
   });
 
   it('refuses DMs and voice mode', async () => {
