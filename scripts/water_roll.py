@@ -6,6 +6,7 @@ import sys
 
 from water.blueprint import render
 from water.flow import UNITS, _usable, rewrite, value
+from water import lexicon
 from water.mechanics import simulate
 from water.read import read
 from water.tree import bodies, tree_id, validate
@@ -93,6 +94,18 @@ def _validate(tree):
 
 
 def run(request):
+    if request.get("vocabulary") is True:
+        return {
+            "BODY_NOUNS": sorted(lexicon.BODY_NOUNS),
+            "MATERIALS": sorted(lexicon.MATERIALS),
+            "MEDIA": sorted(lexicon.MEDIA),
+            "BODY_OF_WATER": sorted(lexicon.BODY_OF_WATER),
+            "PLACES": sorted(lexicon.PLACES),
+            "ANCHOR_NOUNS": sorted(lexicon.ANCHOR_NOUNS),
+            "ROD_NOUNS": sorted(lexicon.ROD_NOUNS),
+            "GROUND_NOUNS": sorted(lexicon.GROUND_NOUNS),
+            "INCLINE_NOUNS": sorted(lexicon.INCLINE_NOUNS),
+        }
     scene = request.get("scene")
     if not isinstance(scene, str) or not scene.strip():
         raise ValueError("scene is required")
@@ -125,6 +138,7 @@ def run(request):
         "universe_id": tree_id(tree),
         "xml": render(tree, observations, unread),
         "body": _body_info(next(body for body in bodies(tree) if body.id == body_id)),
+        "bodies": [_body_info(body) for body in dynamic],
         "observe": observations,
         "unread": list(unread),
         "environment": _environment_info(tree),

@@ -1,10 +1,17 @@
-import type { ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { incipitFor, RollStoryService } from '../src/tools/roll-story.js';
-import { NoDynamicBodyError, runWaterRoll, type WaterRollOptions } from '../src/tools/water-roll.js';
+import { stagerInstructions } from '../src/tools/roll-staging.js';
+import {
+  NoDynamicBodyError,
+  runWaterRoll,
+  runWaterVocabulary,
+  type WaterRollOptions,
+  type WaterVocabulary,
+} from '../src/tools/water-roll.js';
 
 const waterPath = process.env.WATER_PATH ?? '/opt/disco/vendor/water';
 const hasWaterCheckout = existsSync(resolve(waterPath, 'water', 'read.py'));
@@ -37,22 +44,51 @@ function fakeSpawner() {
   return { children, inputs, spawnFn };
 }
 
-function finishFakeChild(child: FakeChild): void {
-  child.stdout.emit(
-    'data',
-    JSON.stringify({
+function finishFakeChild(
+  child: FakeChild,
+  response: unknown = {
       universe_id: 'sha256:fake',
       xml: '<universe/>',
       body: { id: 'body' },
       observe: {},
       unread: [],
       controls: [],
-    }),
-  );
+    },
+): void {
+  child.stdout.emit('data', JSON.stringify(response));
   child.emit('close', 0, null);
 }
 
 describe('water subprocess concurrency', () => {
+  it('caches Water vocabulary once per process and path', async () => {
+    const fake = fakeSpawner();
+    const options: WaterRollOptions = {
+      waterPath: '/water/vocabulary-cache-test',
+      entry: 'water_roll.py',
+      spawnFn: fake.spawnFn,
+    };
+    const response: WaterVocabulary = {
+      BODY_NOUNS: ['ball', 'block'],
+      MATERIALS: ['steel'],
+      MEDIA: ['air'],
+      BODY_OF_WATER: ['lake'],
+      PLACES: ['moon'],
+      ANCHOR_NOUNS: ['wall'],
+      ROD_NOUNS: ['string'],
+      GROUND_NOUNS: ['floor'],
+      INCLINE_NOUNS: ['ramp'],
+    };
+    const first = runWaterVocabulary(options);
+    await vi.waitFor(() => expect(fake.children).toHaveLength(1));
+    const second = runWaterVocabulary(options);
+    finishFakeChild(fake.children[0]!, response);
+
+    await expect(first).resolves.toEqual(response);
+    await expect(second).resolves.toEqual(response);
+    expect(fake.inputs).toEqual([{ vocabulary: true }]);
+    expect(fake.spawnFn).toHaveBeenCalledTimes(1);
+  });
+
   it('runs two processes and starts queued calls in FIFO order', async () => {
     const fake = fakeSpawner();
     const options: WaterRollOptions = { waterPath: '/water', entry: 'water_roll.py', spawnFn: fake.spawnFn };
@@ -100,6 +136,36 @@ describe('water subprocess concurrency', () => {
 });
 
 waterDescribe('water roll subprocess', () => {
+  it('returns the sorted lists from Water lexicon', async () => {
+    const fields = [
+      'BODY_NOUNS',
+      'MATERIALS',
+      'MEDIA',
+      'BODY_OF_WATER',
+      'PLACES',
+      'ANCHOR_NOUNS',
+      'ROD_NOUNS',
+      'GROUND_NOUNS',
+      'INCLINE_NOUNS',
+    ];
+    const expected = JSON.parse(
+      execFileSync(
+        'python3',
+        [
+          '-c',
+          `import json; from water import lexicon; fields = ${JSON.stringify(fields)}; print(json.dumps({field: sorted(getattr(lexicon, field)) for field in fields}))`,
+        ],
+        { env: { PATH: process.env.PATH ?? '', PYTHONPATH: waterPath } },
+      ).toString('utf8'),
+    ) as WaterVocabulary;
+
+    const vocabulary = await runWaterVocabulary({ waterPath });
+    expect(vocabulary).toEqual(expected);
+    const prompt = stagerInstructions(vocabulary);
+    for (const words of Object.values(vocabulary)) expect(prompt).toContain(words.join(', '));
+    expect(prompt).not.toContain('{BODY_NOUNS}');
+  });
+
   it('matches the pinned ball universe and produces four distinct angle outcomes', async () => {
     const result = await runWaterRoll({ scene, rewrites: [], hinge: { control: 'angle' } }, { waterPath });
 

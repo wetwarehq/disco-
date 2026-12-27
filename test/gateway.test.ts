@@ -19,6 +19,7 @@ import {
   prefixPersonaChunk,
   rollBeatPayload,
   rollClosingPayload,
+  rollStagePayload,
   sendVoiceRollPayload,
   voiceCommand,
   voiceEnvelope,
@@ -1807,6 +1808,124 @@ describe('/roll story gateway', () => {
       { name: 'Universe', value: '0123456789ab', inline: true },
     ]);
     expect(followUp).not.toHaveBeenCalled();
+  });
+
+  it('shows a staged concept with numbered loglines and stage-only buttons', () => {
+    const payload = rollStagePayload('session-1', 'a heist on the Moon', [
+      { logline: 'A'.repeat(100) },
+      { logline: 'The thief steals the moon.' },
+    ]);
+    const components = payload.components?.[0]?.toJSON().components ?? [];
+
+    expect(payload.content).toBe(
+      `**a heist on the Moon**\n\n1. ${'A'.repeat(100)}\n2. The thief steals the moon.`,
+    );
+    expect(components.map((component) => ('custom_id' in component ? component.custom_id : undefined))).toEqual([
+      'roll:session-1:stage:0',
+      'roll:session-1:stage:1',
+      'roll:session-1:stop',
+    ]);
+    expect(components.map((component) => ('label' in component ? component.label?.length ?? 0 : 0))).toEqual([
+      80,
+      'The thief steals the moon.'.length,
+      4,
+    ]);
+    expect(components.some((component) => 'custom_id' in component && component.custom_id.includes(':auto'))).toBe(
+      false,
+    );
+  });
+
+  it('caps long staging text within Discord content limits and keeps all four choices', () => {
+    const loglines = [1, 2, 3, 4].map((index) => ({ logline: `Logline ${index}: ${'story '.repeat(100)}` }));
+    const concept = `${'heist '.repeat(500)}\n${'moon '.repeat(599)}moon`;
+    expect(concept.length).toBe(6000);
+    const payload = rollStagePayload('session-1', concept, loglines);
+    const lines = payload.content.split('\n');
+
+    expect(payload.content.length).toBeLessThanOrEqual(2000);
+    expect(lines).toHaveLength(6);
+    expect(lines[0]).toContain('**heist heist');
+    expect(lines[0]).toContain('…**');
+    for (const index of [1, 2, 3, 4]) {
+      expect(lines[index + 1]).toContain(`${index}. Logline ${index}:`);
+      expect(lines[index + 1]?.length).toBeLessThanOrEqual(303);
+      expect(lines[index + 1]?.endsWith('…')).toBe(true);
+    }
+  });
+
+  it('acknowledges a staging choice before waiting for its simulation', async () => {
+    let resolveChoice!: (value: { status: 'beat'; beat: typeof beat }) => void;
+    const order: string[] = [];
+    const chooseStaging = vi.fn(
+      () =>
+        new Promise<{ status: 'beat'; beat: typeof beat }>((resolve) => {
+          order.push('choose');
+          resolveChoice = resolve;
+        }),
+    );
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      chooseStaging,
+    } as unknown as RollStoryService;
+    const update = vi.fn(async () => {
+      order.push('ack');
+    });
+    const interaction = {
+      customId: 'roll:session-1:stage:0',
+      user: { id: 'reader-1' },
+      message: { components: [], flags: { has: () => false }, edit: vi.fn(async () => {}) },
+      update,
+      reply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    } as unknown as ButtonInteraction;
+    const handle = (client as unknown as { handleRollButton: (value: ButtonInteraction) => Promise<void> })
+      .handleRollButton.bind(client);
+
+    const pending = handle(interaction);
+    await vi.waitFor(() => expect(chooseStaging).toHaveBeenCalledOnce());
+    expect(chooseStaging).toHaveBeenCalledWith('session-1', 'reader-1', 0);
+    expect(order).toEqual(['ack', 'choose']);
+    resolveChoice({ status: 'beat', beat });
+    await pending;
+  });
+
+  it('sends the staging hinge instead of a frame when /roll needs a staging choice', async () => {
+    const start = vi.fn(async () => ({
+      status: 'staging' as const,
+      sessionId: 'session-1',
+      concept: 'a heist on the Moon',
+      stagings: [
+        { logline: 'The thief lifts a moonstone.' },
+        { logline: 'A guard catches the thief.' },
+      ],
+    }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+    } as unknown as RollStoryService;
+    const editReply = vi.fn(async (_payload: unknown) => {});
+    const interaction = {
+      commandName: 'roll',
+      user: { id: 'reader-1' },
+      options: {
+        getString: (name: string) => (name === 'scene' ? 'a heist on the Moon' : null),
+        getAttachment: () => null,
+        getInteger: () => null,
+      },
+      deferReply: vi.fn(async () => {}),
+      editReply,
+      followUp: vi.fn(async () => {}),
+    } as unknown as ChatInputCommandInteraction;
+
+    await handleChatInput(client, interaction);
+
+    const payload = editReply.mock.calls[0]?.[0] as {
+      content: string;
+      components: ActionRowBuilder<ButtonBuilder>[];
+    };
+    expect(payload.content).toContain('**a heist on the Moon**');
+    expect(payload.content).toContain('1. The thief lifts a moonstone.');
+    expect(payload.components[0]!.toJSON().components).toHaveLength(3);
   });
 
   it('opens a Reader-only heading modal with the specified fields', async () => {

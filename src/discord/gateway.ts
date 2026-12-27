@@ -45,6 +45,7 @@ import {
   type RollAutopilotUpdate,
   type RollBeat,
   type RollClosing,
+  type RollStageTrace,
   type RollStoryService,
 } from '../tools/roll-story.js';
 import type { ParseResult } from '../tools/parse.js';
@@ -129,6 +130,56 @@ function rollFlightButtons(sessionId: string): ActionRowBuilder<ButtonBuilder>[]
       new ButtonBuilder().setCustomId(`roll:${sessionId}:stop`).setLabel('Stop').setStyle(ButtonStyle.Secondary),
     ),
   ];
+}
+
+function stageButtonLabel(logline: string): string {
+  if (logline.length <= 80) return logline;
+  let label = '';
+  for (const character of logline) {
+    if (`${label}${character}`.length > 79) break;
+    label += character;
+  }
+  return `${label}…`;
+}
+
+function stageMenuText(value: string): string {
+  const compact = value.trim().replace(/\s+/g, ' ');
+  if (compact.length <= 300) return compact;
+  let text = '';
+  for (const character of compact) {
+    if (`${text}${character}…`.length > 300) break;
+    text += character;
+  }
+  return `${text.trimEnd()}…`;
+}
+
+function rollStageButtons(
+  sessionId: string,
+  stagings: Pick<RollStageTrace, 'logline'>[],
+): ActionRowBuilder<ButtonBuilder>[] {
+  const buttons = stagings.map((staging, index) =>
+    new ButtonBuilder()
+      .setCustomId(`roll:${sessionId}:stage:${index}`)
+      .setLabel(stageButtonLabel(staging.logline))
+      .setStyle(ButtonStyle.Primary),
+  );
+  buttons.push(new ButtonBuilder().setCustomId(`roll:${sessionId}:stop`).setLabel('Stop').setStyle(ButtonStyle.Secondary));
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)];
+}
+
+export function rollStagePayload(
+  sessionId: string,
+  concept: string,
+  stagings: Pick<RollStageTrace, 'logline'>[],
+): RollMessagePayload {
+  const loglines = stagings
+    .map((staging, index) => `${index + 1}. ${stageMenuText(staging.logline)}`)
+    .join('\n');
+  return {
+    content: `**${stageMenuText(concept)}**\n\n${loglines}`,
+    allowedMentions: { parse: [] },
+    components: rollStageButtons(sessionId, stagings),
+  };
 }
 
 function rollHeadingModal(sessionId: string): ModalBuilder {
@@ -877,6 +928,10 @@ export class BotClient {
       return;
     }
     const result = await this.rollStory.start(readerId, scene, count);
+    if (result.status === 'staging') {
+      await send(rollStagePayload(result.sessionId, result.concept, result.stagings));
+      return;
+    }
     if (result.status === 'no-dynamic-body') {
       await say(ROLL_IMAGE_FALLBACK);
       await this.rollMessage(say, scene, imageUrl, count);
@@ -887,7 +942,7 @@ export class BotClient {
   }
 
   private async handleRollButton(interaction: ButtonInteraction): Promise<void> {
-    const match = /^roll:([a-zA-Z0-9-]{1,64}):(stop|auto|take|[0-7])$/.exec(interaction.customId);
+    const match = /^roll:([a-zA-Z0-9-]{1,64}):(stop|auto|take|stage:\d+|[0-7])$/.exec(interaction.customId);
     if (!match) {
       await interaction.reply({
         content: 'This book has closed.',
@@ -900,7 +955,8 @@ export class BotClient {
       await this.handleRollAutopilotButton(interaction, match[1]!);
       return;
     }
-    const selection = match[2] === 'stop' ? 'stop' : match[2] === 'take' ? 'take' : Number(match[2]);
+    const stageSelection = /^stage:(\d+)$/.exec(match[2]!);
+    const selection = match[2] === 'stop' ? 'stop' : match[2] === 'take' ? 'take' : Number(stageSelection?.[1] ?? match[2]);
     const originalButtons = enabledRollButtons(interaction);
     await interaction.update({ components: disabledRollButtons(interaction) });
     const ephemeral = interaction.message.flags.has(MessageFlags.Ephemeral);
@@ -947,7 +1003,11 @@ export class BotClient {
         }
         return;
       }
-      const result = await this.rollStory?.choose(match[1]!, interaction.user.id, selection) ?? { status: 'expired' };
+      const result = stageSelection
+        ? await this.rollStory?.chooseStaging(match[1]!, interaction.user.id, Number(stageSelection[1])) ??
+          { status: 'expired' as const }
+        : await this.rollStory?.choose(match[1]!, interaction.user.id, selection as number | 'stop') ??
+          { status: 'expired' as const };
       if (result.status === 'reader') {
         await sendEphemeral('Only the Reader can choose.');
         await restoreButtons();
