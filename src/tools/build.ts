@@ -361,8 +361,8 @@ export class GitHubBuilds {
       job.onAgentSummary?.(summary);
 
       const env = hostGitEnv();
+      await this.repoGit(gitDir, tree, ['add', '-A'], env);
       if (job.beforeCommit) {
-        await this.repoGit(gitDir, tree, ['add', '-A'], env);
         const staged = stagedPaths(
           await this.repoGit(gitDir, tree, ['diff', '--cached', '--name-status', '-z'], env),
         );
