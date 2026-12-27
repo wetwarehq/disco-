@@ -2,9 +2,9 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { listOpenBaoSecrets, openBaoConfigFromEnv, sealIntoOpenBao, type OpenBaoConfig } from './keystore/openbao.js';
 import { readStore, sealInto } from './keystore/store.js';
-import { generateAgentWallet } from './tools/invest/wallet.js';
+import { generateAgentWallet } from './tools/wallet/keys.js';
 
-export function runInvestKey(
+export function runWalletKey(
   args: string[],
   write: (text: string) => void = (text) => process.stdout.write(text),
 ): void {
@@ -22,7 +22,7 @@ export function runInvestKey(
       throw new Error(`unknown option "${arg}"`);
     }
   }
-  if (!storePath) throw new Error('usage: invest-key --store <keystore.sealed> [--rotate]');
+  if (!storePath) throw new Error('usage: wallet-key --store <keystore.sealed> [--rotate]');
   const store = readStore(storePath);
   if ((store.secrets.DISCO_WALLET_EVM_KEY || store.secrets.DISCO_WALLET_SOLANA_KEY) && !rotate) {
     throw new Error('DISCO_WALLET keys already exist; pass --rotate to replace them');
@@ -36,7 +36,7 @@ export function runInvestKey(
   write(`evm ${wallet.evmAddress}\nsolana ${wallet.solanaAddress}\n`);
 }
 
-export async function runInvestKeyAsync(
+export async function runWalletKeyAsync(
   args: string[],
   write: (text: string) => void = (text) => process.stdout.write(text),
   options: { env?: NodeJS.ProcessEnv; openbao?: OpenBaoConfig } = {},
@@ -44,7 +44,7 @@ export async function runInvestKeyAsync(
   const hasStore = args.includes('--store');
   const baoConfig = options.openbao ?? openBaoConfigFromEnv(options.env ?? process.env);
   if (hasStore || !baoConfig) {
-    runInvestKey(args, write);
+    runWalletKey(args, write);
     return;
   }
   let rotate = false;
@@ -67,9 +67,9 @@ export async function runInvestKeyAsync(
 
 async function main(): Promise<void> {
   try {
-    await runInvestKeyAsync(process.argv.slice(2));
+    await runWalletKeyAsync(process.argv.slice(2));
   } catch (error) {
-    console.error(`invest-key: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`wallet-key: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
   }
 }
