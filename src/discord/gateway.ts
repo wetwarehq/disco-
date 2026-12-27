@@ -1653,8 +1653,8 @@ export class BotClient {
     const lookupKey = id ?? identifier;
     const reaction =
       message.reactions.resolve(lookupKey) ??
-      [...message.reactions.cache.values()].find(
-        (r) => r.emoji.id === lookupKey || r.emoji.name === lookupKey || r.emoji.toString() === display,
+      [...message.reactions.cache.values()].find((r) =>
+        id ? r.emoji.id === id : r.emoji.name === identifier || r.emoji.toString() === display,
       );
     if (!reaction) {
       throw new Error(`Reaction ${display} was not found on message \`${message.id}\`.`);
