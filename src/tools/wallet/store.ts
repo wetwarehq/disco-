@@ -37,7 +37,7 @@ interface PaymentRow {
   expires_at: number;
 }
 
-export type InvestChain = 'base' | 'polygon' | 'solana';
+export type InvestChain = 'base' | 'polygon' | 'ethereum' | 'bsc' | 'solana';
 
 export interface InvestTerms {
   ticker: string;

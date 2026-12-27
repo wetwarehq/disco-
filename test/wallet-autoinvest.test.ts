@@ -2,7 +2,9 @@ import { encodeFunctionData, parseAbi } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseFleet } from '../src/fleet/config.js';
 import { AUTO_USER, AutoInvestService, type AutoInvestConfig } from '../src/tools/wallet/autoinvest/index.js';
-import { checkSwapCalldata } from '../src/tools/wallet/autoinvest/evm.js';
+import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction } from 'discord.js';
+import { BotClient } from '../src/discord/gateway.js';
+import { EvmVenue, KYBER_ROUTER, checkSwapCalldata } from '../src/tools/wallet/autoinvest/evm.js';
 import {
   SOLANA_USDC,
   associatedTokenAddress,
@@ -87,8 +89,11 @@ describe('autoinvest requests', () => {
     await expect(invest.request({ ticker: 'WETH', budgetUsd: 5 }, '999')).rejects.toThrow('not authorized');
     await expect(service(venue(), []).request({ ticker: 'WETH', budgetUsd: 5 }, USER)).rejects.toThrow('/wallet is off');
     const off = new AutoInvestService(store, [USER], { venues: { base: venue() } });
-    await expect(off.request({ ticker: 'WETH', budgetUsd: 5 }, USER)).rejects.toThrow('Autoinvest is off');
-    expect(off.status()).toContain('Autoinvest is off');
+    await expect(off.request({ ticker: 'WETH', budgetUsd: 5 }, USER)).rejects.toThrow('Investing is off');
+    expect(off.status()).toContain('Investing is off');
+    expect(off.scheduled).toBe(false);
+    expect(invest.scheduled).toBe(true);
+    expect(invest.tickers()).toEqual(['WETH', 'DCA']);
   });
 
   it('refuses budgets over the cap, long routes and costly routes', async () => {
@@ -282,6 +287,95 @@ describe('autoinvest safety around restarts and pauses', () => {
     const [result] = await sweep;
     expect(result).toMatchObject({ record: { status: 'failed' }, detail: expect.stringContaining('paused') });
     expect(base.swap).toHaveBeenCalledOnce();
+  });
+});
+
+describe('/wallet invest', () => {
+  const bot = (invest: AutoInvestService) => {
+    const client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { wallet: unknown }).wallet = {
+      autoinvest: invest,
+      assertAllowed: (id: string) => {
+        if (id !== USER) throw new Error('not authorized');
+      },
+    };
+    return client as unknown as {
+      handleWalletCommand(interaction: ChatInputCommandInteraction): Promise<void>;
+      handleInvestButton(interaction: ButtonInteraction): Promise<void>;
+    };
+  };
+  const slash = (options: { ticker?: string; usd?: number }) => {
+    const interaction = {
+      user: { id: USER },
+      guildId: '1',
+      options: {
+        getSubcommand: () => 'invest',
+        getString: () => options.ticker ?? null,
+        getNumber: () => options.usd ?? null,
+      },
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async (_payload: { content: string; components: { components: { data: { custom_id: string } }[] }[] }) => {}),
+    };
+    return { interaction, as: interaction as unknown as ChatInputCommandInteraction };
+  };
+  const ids = (payload: { components: { components: { data: { custom_id: string } }[] }[] }) =>
+    payload.components.flatMap((row) => row.components.map((button) => button.data.custom_id));
+
+  it('shows status with a pause button when empty, and a buy card with a ticker and amount', async () => {
+    const client = bot(service(venue()));
+    const status = slash({});
+    await client.handleWalletCommand(status.as);
+    const shown = status.interaction.editReply.mock.calls[0]![0];
+    expect(shown.content).toContain('**Invest**');
+    expect(ids(shown)).toEqual(['invest:pause']);
+
+    const half = slash({ ticker: 'WETH' });
+    await client.handleWalletCommand(half.as);
+    expect(half.interaction.editReply.mock.calls[0]![0].content).toContain('Add `usd`');
+
+    const buy = slash({ ticker: 'WETH', usd: 5 });
+    await client.handleWalletCommand(buy.as);
+    const card = buy.interaction.editReply.mock.calls[0]![0];
+    expect(card.content).toContain('**Buy WETH with $5.00 on Base?**');
+    expect(ids(card)).toEqual([expect.stringMatching(/^invest:approve:/), expect.stringMatching(/^invest:cancel:/)]);
+  });
+
+  it('pauses and resumes scheduled buying from the status button, for allowed people only', async () => {
+    const invest = service(venue());
+    const client = bot(invest);
+    const click = (customId: string, userId = USER) => {
+      const interaction = { customId, user: { id: userId }, guildId: '1', reply: vi.fn(async () => {}), update: vi.fn(async (_p: never) => {}) };
+      return { interaction, as: interaction as unknown as ButtonInteraction };
+    };
+    const stranger = click('invest:pause', '3');
+    await client.handleInvestButton(stranger.as);
+    expect(stranger.interaction.reply).toHaveBeenCalledWith(expect.objectContaining({ flags: MessageFlags.Ephemeral }));
+    expect(invest.paused).toBe(false);
+
+    const pause = click('invest:pause');
+    await client.handleInvestButton(pause.as);
+    expect(invest.paused).toBe(true);
+    expect(ids(pause.interaction.update.mock.calls[0]![0])).toEqual(['invest:resume']);
+    await client.handleInvestButton(click('invest:resume').as);
+    expect(invest.paused).toBe(false);
+  });
+});
+
+describe('BNB Chain USDC', () => {
+  it('is quoted in its own 18 decimals', async () => {
+    const usdc = '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d';
+    const fetchFn = vi.fn(async (url: string) => {
+      const amountIn = new URL(url).searchParams.get('amountIn');
+      const routeSummary = {
+        tokenIn: usdc, tokenOut: WETH, amountIn, amountOut: '1000', amountInUsd: '5', amountOutUsd: '4.99',
+        route: [[{ tokenIn: usdc, tokenOut: WETH, exchange: 'pancake' }]],
+      };
+      return new Response(JSON.stringify({ data: { routeSummary, routerAddress: KYBER_ROUTER } }));
+    });
+    const bnb = new EvmVenue({ chain: 'bsc', evmKey: `0x${'11'.repeat(32)}`, fetchFn });
+    const quote = await bnb.quote({ ticker: 'X', chain: 'bsc', address: WETH, decimals: 18 }, 5_000_000n, 100);
+    expect(new URL(fetchFn.mock.calls[0]![0]).searchParams.get('amountIn')).toBe('5000000000000000000');
+    expect(quote).toMatchObject({ expectedOut: 1000n, minOut: 990n, impactBps: 20 });
   });
 });
 

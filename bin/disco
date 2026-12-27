@@ -21,7 +21,7 @@ Usage:
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
   disco wallet pay URL --channel ID
-  disco wallet autoinvest TICKER --budget USD [--max-hops N] --channel ID
+  disco wallet invest TICKER --usd USD --channel ID
   disco event <list|view|create|update|guests|invite|add-guest|guest-status|calendar> [event] [--name N] [--start S] [--end E] [--timezone TZ] [--location L] [--meeting-url U] [--description D] [--visibility V] [--capacity N] [--filter F] [--status S] [--emails E] [--email E] [--guest G] [--message M]
   disco memory <add|search|profile|forget|merge|root|stats> [namespace] [--text T] [--apply]
   disco emote <list|create|rename|delete|react|unreact|reactions> [--guild ID] [--name N] [--emoji E] [--url U] [--message ID] [--channel ID]
@@ -220,10 +220,10 @@ while [ "$#" -gt 0 ]; do
       style=$2
       shift 2
       ;;
-    --budget|--max-hops)
+    --usd|--budget|--max-hops)
       [ "$command" = wallet ] && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for wallet\n' "$1" >&2; exit 2; }
       case "$1" in
-        --budget) wallet_budget=$2 ;;
+        --usd|--budget) wallet_budget=$2 ;;
         --max-hops) wallet_max_hops=$2 ;;
       esac
       shift 2
@@ -366,7 +366,7 @@ case "$command" in
   wallet)
     case "$positional_one" in
       pay) [ -n "$channel" ] || { usage >&2; exit 2; } ;;
-      autoinvest) [ -n "$channel" ] && [ -n "$wallet_budget" ] || { usage >&2; exit 2; } ;;
+      invest|autoinvest) [ -n "$channel" ] && [ -n "$wallet_budget" ] || { usage >&2; exit 2; } ;;
       *) usage >&2; exit 2 ;;
     esac
     expected_count=2
@@ -508,13 +508,14 @@ case "$command" in
     [ -z "$repo" ] || append_arg repo "$repo"
     ;;
   wallet)
-    append_arg op "$positional_one"
-    if [ "$positional_one" = autoinvest ]; then
+    if [ "$positional_one" = pay ]; then
+      append_arg op pay
+      append_arg url "$positional_two"
+    else
+      append_arg op invest
       append_arg ticker "$positional_two"
       append_arg budget_usd "$wallet_budget"
       [ -z "$wallet_max_hops" ] || append_arg max_hops "$wallet_max_hops"
-    else
-      append_arg url "$positional_two"
     fi
     ;;
   ensemble)

@@ -15,7 +15,7 @@ const ALL = '*';
 
 export interface AutoInvestTargetConfig {
   chain: InvestChain;
-  /** Token contract on Base or Polygon, or mint on Solana. */
+  /** Token contract on an EVM chain, or mint on Solana. */
   address: string;
   decimals: number;
   /** Buys this much on a schedule without asking; off when absent. */
@@ -92,11 +92,23 @@ export class AutoInvestService {
     this.venues = opts.venues ?? {
       base: new EvmVenue({ chain: 'base', evmKey, fetchFn, rpcUrl: config.rpcUrls?.base }),
       polygon: new EvmVenue({ chain: 'polygon', evmKey, fetchFn, rpcUrl: config.rpcUrls?.polygon }),
+      ethereum: new EvmVenue({ chain: 'ethereum', evmKey, fetchFn, rpcUrl: config.rpcUrls?.ethereum }),
+      bsc: new EvmVenue({ chain: 'bsc', evmKey, fetchFn, rpcUrl: config.rpcUrls?.bsc }),
       solana: new SolanaVenue({ solanaKey, fetchFn, rpcUrl: config.rpcUrls?.solana }),
     };
     for (const cut of this.store.interruptInvests()) {
       if (cut.requestedBy === AUTO_USER) this.store.setAutoPaused(cut.terms.ticker, true);
     }
+  }
+
+  /** Tickers that may be bought, for suggestions. */
+  tickers(): string[] {
+    return [...this.targets.keys()];
+  }
+
+  /** Whether any target is bought on a schedule. */
+  get scheduled(): boolean {
+    return [...this.targets.values()].some((target) => target.auto);
   }
 
   get paused(): boolean {
@@ -226,8 +238,8 @@ export class AutoInvestService {
   }
 
   status(): string {
-    if (this.targets.size === 0) return 'Autoinvest is off: set `integrations.wallet.autoinvest.targets` in fleet.json.';
-    const lines = [`**Autoinvest** — up to ${formatUsd(this.maxPayment)} per run, ${formatUsd(this.maxDaily)} per 24 hours, ${this.maxHops} hops.`];
+    if (this.targets.size === 0) return 'Investing is off: set `integrations.wallet.autoinvest.targets` in fleet.json.';
+    const lines = [`**Invest** — up to ${formatUsd(this.maxPayment)} per run, ${formatUsd(this.maxDaily)} per 24 hours, ${this.maxHops} hops.`];
     for (const target of this.targets.values()) {
       const venue = this.venues[target.chain]?.name ?? target.chain;
       const state = this.store.autoState(target.ticker);
@@ -272,7 +284,7 @@ export class AutoInvestService {
       ...(record.transaction && venue ? [`<${venue.explorer(record.transaction)}>`] : []),
       ...(detail ? [detail] : []),
       ...(record.status === 'uncertain' && record.requestedBy === AUTO_USER
-        ? [`Scheduled buying of ${terms.ticker} is paused. Run \`/wallet autoinvest action:resume\` once the wallet is checked.`]
+        ? [`Scheduled buying of ${terms.ticker} is paused. Press Resume under \`/wallet invest\` once the wallet is checked.`]
         : []),
     ].join('\n');
   }
@@ -307,7 +319,7 @@ export class AutoInvestService {
 
   private resolve(ticker: string): { target: InvestTarget; venue: Venue } {
     if (this.targets.size === 0) {
-      throw new WalletError('Autoinvest is off: set integrations.wallet.autoinvest.targets in fleet.json.');
+      throw new WalletError('Investing is off: set integrations.wallet.autoinvest.targets in fleet.json.');
     }
     const target = this.targets.get(ticker.trim().replace(/^\$/, '').toUpperCase());
     if (!target) throw new WalletError(`That ticker is not on the allowlist. Allowed: ${[...this.targets.keys()].join(', ')}.`);
