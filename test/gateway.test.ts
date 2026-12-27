@@ -33,7 +33,7 @@ import type { LinearOps } from '../src/tools/linear-ops.js';
 import type { ParsedTextResult } from '../src/tools/parse-run.js';
 import type { ParseResult } from '../src/tools/parse.js';
 import type { AnalyzeRunners } from '../src/tools/analyze.js';
-import type { RollStoryService } from '../src/tools/roll-story.js';
+import { RollStoryService } from '../src/tools/roll-story.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
 
@@ -1321,6 +1321,7 @@ describe('/roll story gateway', () => {
     const messageEdit = vi.fn(async (_payload: unknown) => {});
     const message = { components: [], flags: { has: () => false }, edit: messageEdit };
     const showModal = vi.fn(async (_modal: unknown) => {});
+    const origins = (client as unknown as { rollModalOrigins: Map<string, unknown> }).rollModalOrigins;
     const button = {
       customId: 'roll:session-1:auto',
       user: { id: 'reader-1' },
@@ -1330,6 +1331,7 @@ describe('/roll story gateway', () => {
     };
 
     await handleRollButton(client, button);
+    expect(origins.has('session-1')).toBe(true);
 
     const modal = showModal.mock.calls[0]?.[0] as { toJSON(): { custom_id: string; title: string; components: unknown[] } };
     expect(modal.toJSON()).toMatchObject({
@@ -1356,6 +1358,7 @@ describe('/roll story gateway', () => {
       followUp: vi.fn(async () => {}),
     };
     await handleRollHeadingModal(client, submit);
+    expect(origins.has('session-1')).toBe(false);
 
     expect(startAutopilot).toHaveBeenCalledWith(
       'session-1',
@@ -1375,6 +1378,72 @@ describe('/roll story gateway', () => {
       content: 'Autopilot engaged.',
       allowedMentions: { parse: [] },
     });
+  });
+
+  it('cleans up a dismissed heading modal when its roll session expires', async () => {
+    let now = 0;
+    const story = new RollStoryService({
+      water: async () => ({
+        universe_id: 'sha256:session',
+        xml: '<universe/>',
+        body: {
+          id: 'ball-body',
+          name: 'ball',
+          mass: 2,
+          shape: { type: 'sphere', radius: 0.5 },
+          height: 1,
+          speed: 6,
+        },
+        observe: {},
+        unread: [],
+        controls: [{ control: 'angle', unit: 'degrees', value: 40 }],
+        options: [15, 35, 55, 75].map((value, index) => ({
+          value,
+          universe_id: `sha256:option-${index}`,
+        })),
+      }),
+      narrate: async () => 'You read the scene.',
+      now: () => now,
+      newSessionId: () => 'session-1',
+    });
+    const started = await story.start('reader-1', 'A ball moves.');
+    if (started.status !== 'started') throw new Error('expected a started session');
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      undefined,
+      null,
+      story,
+    );
+    const origins = (client as unknown as { rollModalOrigins: Map<string, unknown> }).rollModalOrigins;
+    const showModal = vi.fn(async (_modal: unknown) => {});
+
+    await handleRollButton(client, {
+      customId: 'roll:session-1:auto',
+      user: { id: 'reader-1' },
+      message: { components: [], flags: { has: () => false } },
+      showModal,
+    });
+    expect(showModal).toHaveBeenCalledOnce();
+    expect(origins.has('session-1')).toBe(true);
+
+    now += 30 * 60 * 1000;
+    expect(story.trace('session-1')).toBeUndefined();
+    expect(origins.has('session-1')).toBe(false);
   });
 
   it('keeps the hinge available after invalid modal input', async () => {

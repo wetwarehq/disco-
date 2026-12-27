@@ -390,6 +390,7 @@ export class BotClient {
   private rollCooldowns = new Map<string, number>();
   private rollsInFlight = new Set<string>();
   private rollModalOrigins = new Map<string, { message: Message; readerId: string; ephemeral: boolean }>();
+  private rollSessionEndUnsubscribe?: () => void;
   private personaWebhooks = new Map<string, Webhook>();
   private personaWebhookLoads = new Map<string, Promise<Webhook>>();
   private personaWebhookFailures = new Map<string, { until: number; error: string }>();
@@ -428,6 +429,9 @@ export class BotClient {
     private parse: ((url: string) => Promise<ParseResult>) | null = null,
     private rollStory: RollStoryService | null = null,
   ) {
+    this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
+      this.rollModalOrigins.delete(sessionId);
+    });
     this.client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
@@ -975,9 +979,11 @@ export class BotClient {
       });
       return;
     }
+    const sessionId = match[1]!;
+    const origin = this.rollModalOrigins.get(sessionId);
+    this.rollModalOrigins.delete(sessionId);
     const heading = parseRollHeading(interaction.fields.getTextInputValue('heading'));
     if (!heading) {
-      this.rollModalOrigins.delete(match[1]!);
       await interaction.reply({
         content: 'A heading is six digits, 0–4, one per control.',
         flags: MessageFlags.Ephemeral,
@@ -985,8 +991,6 @@ export class BotClient {
       });
       return;
     }
-    const sessionId = match[1]!;
-    const origin = this.rollModalOrigins.get(sessionId);
     if (!origin || origin.readerId !== interaction.user.id) {
       await interaction.reply({
         content: origin ? 'Only the Reader can choose.' : 'This book has closed.',
@@ -1007,12 +1011,10 @@ export class BotClient {
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
-      this.rollModalOrigins.delete(sessionId);
       return;
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    this.rollModalOrigins.delete(sessionId);
     let currentMessage = origin.message;
     let latestBeat: RollBeat | undefined;
     const send = (payload: RollMessagePayload) =>
@@ -2187,6 +2189,8 @@ export class BotClient {
 
   destroy(): Promise<void> {
     for (const s of this.voice.values()) s.leave();
+    this.rollSessionEndUnsubscribe?.();
+    this.rollSessionEndUnsubscribe = undefined;
     return this.client.destroy();
   }
 }

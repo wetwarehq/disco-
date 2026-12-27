@@ -432,6 +432,7 @@ function optionBits(options: WaterOption[]): number {
 
 export class RollStoryService {
   private sessions = new Map<string, Session>();
+  private sessionEndListeners = new Set<(sessionId: string) => void>();
   private readonly now: () => number;
   private readonly newSessionId: () => string;
 
@@ -559,6 +560,11 @@ export class RollStoryService {
   trace(sessionId: string): RollTraceEvent[] | undefined {
     const session = this.getSession(sessionId);
     return session?.trace.map((event) => ({ ...event }));
+  }
+
+  onSessionEnd(listener: (sessionId: string) => void): () => void {
+    this.sessionEndListeners.add(listener);
+    return () => this.sessionEndListeners.delete(listener);
   }
 
   checkReader(sessionId: string, readerId: string): 'ok' | 'reader' | 'expired' | 'busy' {
@@ -847,9 +853,10 @@ export class RollStoryService {
   }
 
   private removeSession(session: Session): void {
+    if (!this.sessions.delete(session.id)) return;
     if (session.expiry) clearTimeout(session.expiry);
     this.clearAutopilot(session);
-    this.sessions.delete(session.id);
+    for (const listener of this.sessionEndListeners) listener(session.id);
   }
 
   private clearAutopilot(session: Session): void {
