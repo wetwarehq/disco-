@@ -2358,7 +2358,12 @@ export class BotClient {
     }
 
     if (interaction.commandName === 'explore') {
-      await this.handleExploreCommand(interaction);
+      const sub = typeof interaction.options.getSubcommand === 'function' ? interaction.options.getSubcommand(false) : null;
+      if (sub === 'stop') {
+        await this.handleStopCommand(interaction);
+      } else {
+        await this.handleExploreCommand(interaction);
+      }
       return;
     }
 
@@ -2392,11 +2397,20 @@ export class BotClient {
     }
 
     if (interaction.commandName === 'research') {
+      const mode = interaction.options.getString('mode');
+      if (mode === 'explain' || mode === 'confirm' || mode === 'check') {
+        await this.handleAnalyzeCommand(interaction, mode);
+        return;
+      }
       await this.handleResearchCommand(interaction);
       return;
     }
 
     if (interaction.commandName === 'build') {
+      if (interaction.options.getString('source')) {
+        await this.handleRecurseCommand(interaction);
+        return;
+      }
       await this.handleBuildCommand(interaction);
       return;
     }
@@ -2484,7 +2498,11 @@ export class BotClient {
       return;
     }
 
-    if (interaction.commandName === 'join' || interaction.commandName === 'leave') {
+    if (interaction.commandName === 'voice' || interaction.commandName === 'join' || interaction.commandName === 'leave') {
+      const voiceAction =
+        interaction.commandName === 'voice'
+          ? (interaction.options.getSubcommand(true) as 'join' | 'leave')
+          : interaction.commandName;
       if (!interaction.guildId) {
         await interaction.reply({
           content: 'Voice works in servers only.',
@@ -2505,7 +2523,7 @@ export class BotClient {
         return reply;
       };
       try {
-        await this.voiceCommand(interaction.commandName, interaction.guildId, member ?? null, say);
+        await this.voiceCommand(voiceAction, interaction.guildId, member ?? null, say);
       } catch (error) {
         log('interaction error', {
           bot: this.bot.name,
@@ -3082,7 +3100,15 @@ export class BotClient {
       });
       return;
     }
-    const repo = interaction.options.getString('repo', true).trim();
+    const repo = interaction.options.getString('repo')?.trim() ?? '';
+    if (!repo) {
+      await interaction.reply({
+        content: 'Specify a `repo` (owner/repo) for `/build`, or pass `source` to distil a feature.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const task = interaction.options.getString('task', true);
     const thread = interaction.channel?.isThread() ? interaction.channel : null;
     const envelope: Envelope = {
@@ -3139,7 +3165,15 @@ export class BotClient {
       return;
     }
 
-    const feature = interaction.options.getString('feature', true).trim();
+    const feature = (interaction.options.getString('feature') ?? interaction.options.getString('task', true)).trim();
+    if (!feature || feature.length > 500) {
+      await interaction.reply({
+        content: 'With `source` set, `task` must be 1–500 characters.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const source = interaction.options.getString('source', true);
     const repo = interaction.options.getString('repo')?.trim() || undefined;
     const preflight = recurse.preflight(repo);
@@ -3297,8 +3331,11 @@ export class BotClient {
     }
   }
 
-  private async handleAnalyzeCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    const command = interaction.commandName;
+  private async handleAnalyzeCommand(
+    interaction: ChatInputCommandInteraction,
+    modeOverride?: 'explain' | 'confirm' | 'check',
+  ): Promise<void> {
+    const command = modeOverride ?? interaction.commandName;
     if (!this.analyze) {
       await interaction.reply({
         content: `/${command} isn't configured.`,
@@ -3308,8 +3345,28 @@ export class BotClient {
       return;
     }
 
-    const input =
-      command === 'confirm'
+    if (modeOverride) {
+      if (interaction.options.getString('issue')) {
+        await interaction.reply({
+          content: 'The `issue` option is only supported when `mode` is `research`.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if ((command === 'explain' || command === 'check') && interaction.options.getString('depth')) {
+        await interaction.reply({
+          content: 'The `depth` option is only supported when `mode` is `research` or `confirm`.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    }
+
+    const input = modeOverride
+      ? interaction.options.getString('subject', true)
+      : command === 'confirm'
         ? interaction.options.getString('claim', true)
         : interaction.options.getString('target', true);
     const depth = command === 'confirm' && interaction.options.getString('depth') === 'deep' ? 'deep' : 'quick';
