@@ -66,7 +66,7 @@ describe('percival [A2H] + jax-js [Aa] Activity surface', () => {
     // Inline notebook script must parse cleanly in JS
     const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
     expect(scriptMatch?.[1]).toBeTruthy();
-    expect(() => new Function(scriptMatch![1])).not.toThrow();
+    expect(() => new Function(scriptMatch?.[1] ?? '')).not.toThrow();
     expect(PERCIVAL_WORKER_JS).toContain('self.onmessage');
     // Verify Datalog worker projects head arguments and evaluates multi-hop derived rules
     let workerResult: { ok: boolean; derived: Array<{ predicate: string; args: string[] }> } | undefined;
@@ -81,8 +81,10 @@ describe('percival [A2H] + jax-js [Aa] Activity surface', () => {
         id: 'facts',
         source: [
           'participant("alice", 1).',
-          'member_name(Name) :- participant(Name, Order).',
+          'edge("a", "b", "c").',
+          'member_name(Name) :- participant(Name, _).',
           'highlighted(Name) :- member_name(Name).',
+          'has_edge(X) :- edge(X, _, _).',
         ].join('\n'),
       },
     });
@@ -90,7 +92,21 @@ describe('percival [A2H] + jax-js [Aa] Activity surface', () => {
     expect(workerResult?.derived).toEqual([
       { predicate: 'member_name', args: ['alice'] },
       { predicate: 'highlighted', args: ['alice'] },
+      { predicate: 'has_edge', args: ['a'] },
     ]);
+    // Unbound head variable must error instead of emitting empty facts
+    let errResult: { ok: boolean; error?: string } | undefined;
+    mockSelf.postMessage = (m) => {
+      errResult = m as typeof errResult;
+    };
+    mockSelf.onmessage?.({
+      data: {
+        id: 'bad',
+        source: 'participant("alice", 1).\nbad(Missing) :- participant(Name, _).',
+      },
+    });
+    expect(errResult?.ok).toBe(false);
+    expect(errResult?.error).toContain('Unbound variable');
     manager.closeDb();
   });
 

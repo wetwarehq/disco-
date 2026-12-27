@@ -118,6 +118,7 @@ self.onmessage = (event) => {
           let ok = true;
           for (let i = 0; i < rule.body.args.length; i++) {
             const term = rule.body.args[i];
+            if (term === '_') continue;
             if (isVar(term)) {
               if (term in env && env[term] !== f.args[i]) { ok = false; break; }
               env[term] = f.args[i];
@@ -126,7 +127,12 @@ self.onmessage = (event) => {
             }
           }
           if (!ok) continue;
-          const projected = rule.head.args.map((t) => (isVar(t) ? (t in env ? env[t] : '') : unquote(t)));
+          const projected = rule.head.args.map((t) => {
+            if (t === '_' || (isVar(t) && !(t in env))) {
+              throw new Error('Unbound variable in rule head: ' + t);
+            }
+            return isVar(t) ? env[t] : unquote(t);
+          });
           const next = { predicate: rule.head.predicate, args: projected };
           const key = factKey(next);
           if (!seen.has(key)) {
