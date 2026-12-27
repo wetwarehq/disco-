@@ -1322,7 +1322,7 @@ export class BotClient {
         return;
       }
       if (sub === 'terminal') {
-        await interaction.deferReply();
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const { session } = await this.ensemble.openTerminal(roomId);
         await interaction.editReply({
           content: `Started shared sshx terminal for \`${roomId}\`: ${session.url}`,
