@@ -11,12 +11,15 @@ export interface WebSocketLike {
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const EMPTY_HISTORY_GRACE_MS = 50;
 
 /**
  * Applies a single ekzhang/rustpad Operational Transformation sequence to `base`.
- * Positive integer = retain N UTF-16 code units, string = insert text, negative integer = delete |N| code units.
+ * Positive integer = retain N Unicode scalar values (Rust `char`s), string = insert text,
+ * negative integer = delete |N| Unicode scalar values.
  */
 export function applyOtOperation(base: string, operation: readonly OtComponent[]): string {
+  const chars = Array.from(base);
   let cursor = 0;
   let out = '';
   for (const component of operation) {
@@ -24,15 +27,15 @@ export function applyOtOperation(base: string, operation: readonly OtComponent[]
       out += component;
     } else if (typeof component === 'number' && Number.isInteger(component)) {
       if (component > 0) {
-        if (cursor + component > base.length) {
-          throw new Error(`rustpad: retain ${component} exceeds document length ${base.length} at ${cursor}`);
+        if (cursor + component > chars.length) {
+          throw new Error(`rustpad: retain ${component} exceeds document length ${chars.length} at ${cursor}`);
         }
-        out += base.slice(cursor, cursor + component);
+        out += chars.slice(cursor, cursor + component).join('');
         cursor += component;
       } else if (component < 0) {
         const del = -component;
-        if (cursor + del > base.length) {
-          throw new Error(`rustpad: delete ${del} exceeds document length ${base.length} at ${cursor}`);
+        if (cursor + del > chars.length) {
+          throw new Error(`rustpad: delete ${del} exceeds document length ${chars.length} at ${cursor}`);
         }
         cursor += del;
       }
@@ -40,22 +43,24 @@ export function applyOtOperation(base: string, operation: readonly OtComponent[]
       throw new Error(`rustpad: invalid OT component "${String(component)}"`);
     }
   }
-  if (cursor !== base.length) {
-    throw new Error(`rustpad: OT operation length mismatch (consumed ${cursor} of ${base.length})`);
+  if (cursor !== chars.length) {
+    throw new Error(`rustpad: OT operation length mismatch (consumed ${cursor} of ${chars.length})`);
   }
   return out;
 }
 
 export function buildAppendOperation(currentText: string, addition: string): OtComponent[] {
   const ops: OtComponent[] = [];
-  if (currentText.length > 0) ops.push(currentText.length);
+  const len = Array.from(currentText).length;
+  if (len > 0) ops.push(len);
   if (addition.length > 0) ops.push(addition);
   return ops;
 }
 
 export function buildReplaceOperation(currentText: string, nextText: string): OtComponent[] {
   const ops: OtComponent[] = [];
-  if (currentText.length > 0) ops.push(-currentText.length);
+  const len = Array.from(currentText).length;
+  if (len > 0) ops.push(-len);
   if (nextText.length > 0) ops.push(nextText);
   return ops;
 }
@@ -94,14 +99,16 @@ export class RustpadClient {
   private readonly baseUrl: string;
   private readonly createSocket: WebSocketFactory;
   private readonly timeoutMs: number;
+  private readonly emptyHistoryGraceMs: number;
 
   constructor(
     baseUrl: string,
-    options: { createSocket?: WebSocketFactory; timeoutMs?: number } = {},
+    options: { createSocket?: WebSocketFactory; timeoutMs?: number; emptyHistoryGraceMs?: number } = {},
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.createSocket = options.createSocket ?? defaultWebSocketFactory;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.emptyHistoryGraceMs = options.emptyHistoryGraceMs ?? EMPTY_HISTORY_GRACE_MS;
   }
 
   async read(docId: string): Promise<RustpadSnapshot> {
@@ -110,29 +117,22 @@ export class RustpadClient {
 
   async append(docId: string, addition: string, author?: string): Promise<RustpadSnapshot> {
     const prefix = author ? `\n\n<!-- ${author} -->\n` : '\n';
-    return this.withSession(docId, async (state, send) => {
-      const payload = state.text.length > 0 ? `${prefix}${addition}` : author ? `<!-- ${author} -->\n${addition}` : addition;
+    return this.withSession(docId, async (state, send, waitForRevision) => {
+      const payload =
+        state.text.length > 0 ? `${prefix}${addition}` : author ? `<!-- ${author} -->\n${addition}` : addition;
       const operation = buildAppendOperation(state.text, payload);
       if (operation.length === 0) return state;
       send({ Edit: { revision: state.revision, operation } });
-      return {
-        ...state,
-        text: applyOtOperation(state.text, operation),
-        revision: state.revision + 1,
-      };
+      return await waitForRevision(state.revision + 1);
     });
   }
 
   async replace(docId: string, nextText: string): Promise<RustpadSnapshot> {
-    return this.withSession(docId, async (state, send) => {
+    return this.withSession(docId, async (state, send, waitForRevision) => {
       const operation = buildReplaceOperation(state.text, nextText);
       if (operation.length === 0) return state;
       send({ Edit: { revision: state.revision, operation } });
-      return {
-        ...state,
-        text: nextText,
-        revision: state.revision + 1,
-      };
+      return await waitForRevision(state.revision + 1);
     });
   }
 
@@ -145,22 +145,43 @@ export class RustpadClient {
 
   private withSession<T>(
     docId: string,
-    action: (snapshot: RustpadSnapshot, send: (msg: Record<string, unknown>) => void) => Promise<T>,
+    action: (
+      snapshot: RustpadSnapshot,
+      send: (msg: Record<string, unknown>) => void,
+      waitForRevision: (targetRev: number) => Promise<RustpadSnapshot>,
+    ) => Promise<T>,
   ): Promise<T> {
     const url = rustpadSocketUrl(this.baseUrl, docId);
     return new Promise<T>((resolvePromise, rejectPromise) => {
       let settled = false;
+      let startedAction = false;
       let text = '';
       let revision = 0;
       let language: string | undefined;
       let gotIdentity = false;
       let gotHistory = false;
+      let historyGraceTimer: ReturnType<typeof setTimeout> | null = null;
+      let pendingAck: { targetRev: number; resolve: (snap: RustpadSnapshot) => void; reject: (err: Error) => void } | null =
+        null;
       let ws: WebSocketLike;
+
+      const snapshot = (): RustpadSnapshot => ({
+        docId,
+        text,
+        revision,
+        ...(language ? { language } : {}),
+      });
 
       const finish = (err: unknown, value?: T) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (historyGraceTimer) clearTimeout(historyGraceTimer);
+        if (pendingAck && err !== null) {
+          const ack = pendingAck;
+          pendingAck = null;
+          ack.reject(err instanceof Error ? err : new Error(String(err)));
+        }
         try {
           ws?.close(1000, 'done');
         } catch {
@@ -183,12 +204,40 @@ export class RustpadClient {
         ws.send(JSON.stringify(msg));
       };
 
-      const maybeAct = () => {
-        if (!gotIdentity || !gotHistory || settled) return;
+      const waitForRevision = (targetRev: number): Promise<RustpadSnapshot> => {
+        if (revision >= targetRev) return Promise.resolve(snapshot());
+        return new Promise<RustpadSnapshot>((resolveAck, rejectAck) => {
+          pendingAck = { targetRev, resolve: resolveAck, reject: rejectAck };
+        });
+      };
+
+      const startAction = () => {
+        if (startedAction || settled) return;
+        startedAction = true;
+        if (historyGraceTimer) {
+          clearTimeout(historyGraceTimer);
+          historyGraceTimer = null;
+        }
         void Promise.resolve()
-          .then(() => action({ docId, text, revision, ...(language ? { language } : {}) }, send))
+          .then(() => action(snapshot(), send, waitForRevision))
           .then((result) => finish(null, result))
           .catch((error) => finish(error));
+      };
+
+      const maybeAct = () => {
+        if (!gotIdentity || startedAction || settled) return;
+        if (gotHistory) {
+          startAction();
+          return;
+        }
+        // Rustpad omits the initial History frame on untouched empty documents;
+        // wait briefly after Identity in case History follows immediately.
+        if (!historyGraceTimer) {
+          historyGraceTimer = setTimeout(() => {
+            historyGraceTimer = null;
+            startAction();
+          }, this.emptyHistoryGraceMs);
+        }
       };
 
       ws.addEventListener('error', () => {
@@ -196,7 +245,7 @@ export class RustpadClient {
       });
 
       ws.addEventListener('close', () => {
-        if (!settled) finish(new Error(`rustpad: websocket closed before sync on ${docId}`));
+        if (!settled) finish(new Error(`rustpad: websocket closed before confirmation on ${docId}`));
       });
 
       ws.addEventListener('message', (event) => {
@@ -222,15 +271,22 @@ export class RustpadClient {
           const start = typeof history.start === 'number' ? history.start : 0;
           const ops = Array.isArray(history.operations) ? history.operations : [];
           try {
-            for (const entry of ops) {
+            const skip = Math.max(0, revision - start);
+            for (const entry of ops.slice(skip)) {
               text = applyOtOperation(text, extractOperation(entry));
             }
           } catch (error) {
             finish(error);
             return;
           }
-          revision = start + ops.length;
+          revision = Math.max(revision, start + ops.length);
           gotHistory = true;
+          if (pendingAck && revision >= pendingAck.targetRev) {
+            const ack = pendingAck;
+            pendingAck = null;
+            ack.resolve(snapshot());
+            return;
+          }
           maybeAct();
         }
       });
