@@ -49,6 +49,11 @@ function cleanSegment(value: string, label: string): string {
   return cleaned;
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
+}
+
 function cleanAddr(value: string): string {
   const trimmed = value.trim().replace(/\/+$/, '');
   let parsed: URL;
@@ -59,6 +64,9 @@ function cleanAddr(value: string): string {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`unsupported OPENBAO_ADDR protocol "${parsed.protocol}"`);
+  }
+  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+    throw new Error(`OPENBAO_ADDR must use https:// for non-loopback host "${parsed.hostname}"`);
   }
   return trimmed;
 }
