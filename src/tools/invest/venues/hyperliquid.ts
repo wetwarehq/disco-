@@ -390,7 +390,10 @@ export class HyperliquidAdapter implements VenueAdapter {
     const user = this.accountAddress();
     if (!user) throw new Error('Hyperliquid account address is not configured.');
     const oid = /^\d+$/.test(orderId) ? Number(orderId) : cloidFromIdempotency(idempotencyKey);
-    const res = await this.info<{ status?: string; order?: { status?: string; order?: { sz?: string; limitPx?: string } } }>({
+    const res = await this.info<{
+      status?: string;
+      order?: { status?: string; order?: { sz?: string; origSz?: string; limitPx?: string } };
+    }>({
       type: 'orderStatus',
       user,
       oid,
@@ -398,13 +401,22 @@ export class HyperliquidAdapter implements VenueAdapter {
     const st = (res.order?.status ?? res.status ?? 'unknown').toLowerCase();
     const mapped: OrderReceipt['status'] =
       st === 'filled' ? 'filled' : st === 'open' ? 'open' : st.includes('cancel') ? 'canceled' : 'uncertain';
+    const ord = res.order?.order;
+    let filledSize: string | undefined;
+    if (mapped === 'filled') {
+      filledSize = ord?.origSz ?? ord?.sz;
+    } else if (ord?.origSz && ord?.sz) {
+      // Hyperliquid `sz` is remaining size; filled = origSz - sz
+      const diff = Number(ord.origSz) - Number(ord.sz);
+      if (Number.isFinite(diff) && diff > 0) filledSize = normalizeDecimal(diff.toFixed(8));
+    }
     return {
       venue: this.name,
       orderId,
       idempotencyKey,
       status: mapped,
-      filledSize: res.order?.order?.sz,
-      avgPrice: res.order?.order?.limitPx,
+      filledSize,
+      avgPrice: ord?.limitPx,
     };
   }
 
