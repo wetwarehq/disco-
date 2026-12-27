@@ -90,10 +90,42 @@ const BLOCK_DSLS: { lang: string; test: (block: string) => boolean }[] = [
     test: matches(/^(?:SELECT\s[\s\S]+\sFROM\s|INSERT INTO\s|UPDATE\s[\s\S]+\sSET\s|DELETE FROM\s|CREATE (?:TABLE|VIEW|INDEX)\s|WITH\s+\w+\s+AS\s*\()[\s\S]*;$/),
   },
   { lang: 'xml', test: matches(/^<(?:\?xml|svg|math|!DOCTYPE|html)\b[\s\S]*>$/i) },
-  { lang: 'diff', test: matches(/^diff --git /) },
   { lang: 'prolog', test: matches(/^(?:[a-z]\w*\([^\n]*\)\s*(?::-[^\n]*)?\.(?:\n|$))+$/) },
   { lang: '', test: matches(/^(?:\[[\w-]+\]\s*)?[A-Z]{2,}\b[^\n{}]*\)\s*\{[\s\S]*\}\s*;?$/) },
 ];
+
+/** Follows hunk line counts, because blank context lines make a patch span paragraphs. */
+function fenceDiffs(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; ) {
+    if (!lines[i]!.startsWith('diff --git ')) {
+      out.push(lines[i++]!);
+      continue;
+    }
+    const start = i++;
+    let before = 0;
+    let after = 0;
+    for (; i < lines.length; i++) {
+      const line = lines[i]!;
+      const inHunk = before > 0 || after > 0;
+      const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (hunk) {
+        before = Number(hunk[1] ?? 1);
+        after = Number(hunk[2] ?? 1);
+      } else if (inHunk && /^(?:[ +\-\\]|$)/.test(line)) {
+        if (!/^[+\\]/.test(line)) before--;
+        if (!/^[-\\]/.test(line)) after--;
+      } else if (!line.trim() || inHunk) {
+        break;
+      }
+    }
+    let end = i;
+    while (!lines[end - 1]!.trim()) end--;
+    out.push(fence('diff', lines.slice(start, end).join('\n')), ...lines.slice(end, i));
+  }
+  return out.join('\n');
+}
 
 const MAX_BLOCK_PARAGRAPHS = 12;
 
@@ -123,13 +155,16 @@ function fenceBlocks(text: string): string {
   return out;
 }
 
+function outsideFences(text: string, format: (part: string) => string): string {
+  return text
+    .split(new RegExp(`(${FENCED})`))
+    .map((part, i) => (i % 2 ? part : format(part)))
+    .join('');
+}
+
 /** Puts unfenced DSL source (math, diagrams, data, queries) in code blocks. Idempotent. */
 export function prettify(text: string): string {
-  const blocks = text
-    .split(new RegExp(`(${FENCED})`))
-    .map((part, i) => (i % 2 ? part : fenceBlocks(part)))
-    .join('');
-  return fenceMath(blocks);
+  return fenceMath(outsideFences(outsideFences(text, fenceDiffs), fenceBlocks));
 }
 
 function prettifyWithin(value: unknown, limit: number): unknown {

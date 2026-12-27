@@ -44,6 +44,7 @@ describe('prettify block DSLs', () => {
     ['sql', 'SELECT a\nFROM t;'],
     ['xml', '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>'],
     ['prolog', 'edge(a, b).\npath(X, Y) :- edge(X, Y).'],
+    ['diff', 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a = "$x=1$"\n+a = "$x=2$"\n \n b = "$y=1$"'],
     ['', "RENDER All DSLs ( EXAMPLE Math ){ USE 'codeblocks' };"],
   ])('fences %s', (lang, source) => {
     const expected = `Before\n\n${block(lang, source)}\n\nAfter`;
@@ -66,6 +67,16 @@ describe('outgoing messages', () => {
       expect(part.match(/```/g)).toHaveLength(2);
       expect(prettify(part)).toBe(part);
     }
+  });
+
+  it.each([1900, 1980, 1990, 1991, 1992, 1993, 2100, 4000])('keeps a %i-character JSON line within the limit', (size) => {
+    const json = JSON.stringify({ v: 'a'.repeat(size - 8) });
+    const parts = chunk(json);
+    for (const part of parts) {
+      expect(part.length).toBeLessThanOrEqual(2000);
+      expect(part).toMatch(/^```json\n[^`]+\n```$/);
+    }
+    expect(parts.map((part) => part.slice(8, -4)).join('')).toBe(json);
   });
 
   it('formats every message route and nothing else', async () => {
