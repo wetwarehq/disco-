@@ -23,6 +23,11 @@ import {
   type Webhook,
 } from 'discord.js';
 import type { Envelope } from '../envelope.js';
+import {
+  formatEnsembleRoom,
+  formatEnsembleRoomList,
+  type EnsembleManager,
+} from '../ensemble/rooms.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
@@ -38,8 +43,22 @@ import {
 } from '../tools/linear-ops.js';
 import type { LinearIntentOp } from '../tools/linear-intent.js';
 import type { GitHubBuilds } from '../tools/build.js';
+import {
+  InvestService,
+  formatApprovalMarkdown,
+  formatBalancesMarkdown,
+  formatLimitsMarkdown,
+  formatOrdersMarkdown,
+  formatPositionsMarkdown,
+  formatWalletMarkdown,
+  toDiscordArgs,
+  tradeToFromTo,
+} from '../tools/invest/index.js';
+import { assertAuthorizedUser } from '../tools/invest/policy.js';
+import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
+import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
 import {
   parseRollHeading,
   type RollAutopilotUpdate,
@@ -500,6 +519,12 @@ export class BotClient {
     private createPromptBook: ((
       input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle },
     ) => Promise<{ id: string; url: string }>) | null = null,
+    private invest: InvestService | null = null,
+    private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
+    private ensemble: EnsembleManager | null = null,
+    private publishEnsembleSurface:
+      | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
+      | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -708,6 +733,10 @@ export class BotClient {
           void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
+        if (interaction.customId.startsWith('invest:')) {
+          void this.handleInvestButton(interaction).catch((error) => this.interactionError(interaction, error));
+          return;
+        }
         if (!interaction.customId.startsWith('launch:')) return;
         const id = interaction.customId.slice('launch:'.length);
         if (!/^[a-z0-9-]{1,80}$/.test(id)) return;
@@ -807,6 +836,18 @@ export class BotClient {
   }
 
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
+    if (this.setChannelApp && interaction.channelId) {
+      try {
+        await this.setChannelApp(interaction.channelId, id);
+      } catch (error) {
+        log('channel app bind before launch failed', {
+          bot: this.bot.name,
+          channel: interaction.channelId,
+          appId: id,
+          error: errorMessage(error),
+        });
+      }
+    }
     try {
       await interaction.launchActivity();
     } catch (error) {
@@ -1233,6 +1274,195 @@ export class BotClient {
     return null;
   }
 
+  private async handleEnsembleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!this.ensemble) {
+      await interaction.reply({
+        content: 'Ensemble rooms are not configured on this fleet.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (!interaction.guildId) {
+      await interaction.reply({
+        content: 'Ensemble rooms are disabled in DM temp mode. Run `/ensemble` in a server channel.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const sub = interaction.options.getSubcommand();
+    const isThread = Boolean(interaction.channel?.isThread());
+    const channelId = isThread
+      ? ((interaction.channel as { parentId?: string | null } | null)?.parentId ?? interaction.channelId)
+      : interaction.channelId;
+    const threadId = isThread ? interaction.channelId : null;
+    const explicitRoom = interaction.options.getString('room')?.trim() || null;
+    const canAccessRoom = (room: { channelId: string; threadId: string | null }): boolean => {
+      if (room.threadId !== null) {
+        return interaction.channelId === room.threadId;
+      }
+      if (room.channelId === channelId || room.channelId === interaction.channelId) return true;
+      const guildChannel = interaction.guild?.channels.cache.get(room.channelId);
+      if (!guildChannel || !('permissionsFor' in guildChannel) || typeof guildChannel.permissionsFor !== 'function') {
+        return false;
+      }
+      const member = interaction.member;
+      if (!member || !('id' in member || member instanceof GuildMember)) return false;
+      const perms = guildChannel.permissionsFor(interaction.user.id);
+      return Boolean(perms?.has(PermissionFlagsBits.ViewChannel));
+    };
+    const resolveRoomId = (): string | null => {
+      if (explicitRoom) return explicitRoom;
+      return this.ensemble!.findByChannel(channelId, threadId)?.id ?? null;
+    };
+
+    try {
+      if (sub === 'start') {
+        const topic = interaction.options.getString('topic') ?? undefined;
+        const room = this.ensemble.create({
+          channelId,
+          threadId,
+          topic,
+          createdBy: interaction.user.username,
+          ...(explicitRoom ? { roomId: explicitRoom } : {}),
+        });
+        await interaction.reply({ content: formatEnsembleRoom(room), allowedMentions: { parse: [] } });
+        return;
+      }
+      if (sub === 'list') {
+        const visible = this.ensemble.list(false).filter((room) => canAccessRoom(room));
+        await interaction.reply({
+          content: formatEnsembleRoomList(visible, DISCORD_LIMIT),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      const roomId = resolveRoomId();
+      if (!roomId) {
+        await interaction.reply({
+          content: 'No active ensemble room in this channel. Run `/ensemble start` first.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      const targetRoom = this.ensemble.get(roomId);
+      if (!targetRoom || !canAccessRoom(targetRoom)) {
+        await interaction.reply({
+          content: `Ensemble room \`${roomId}\` not found.`,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'status') {
+        await interaction.reply({
+          content: formatEnsembleRoom(targetRoom),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'stop') {
+        const closed = this.ensemble.close(roomId);
+        await interaction.reply({
+          content: closed ? `Closed ensemble room \`${closed.id}\`.` : `Ensemble room \`${roomId}\` not found.`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'pad-read') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const snap = await this.ensemble.readPad(roomId);
+        const body = snap.text.trim() ? snap.text.slice(0, 1800) : '(empty pad)';
+        await interaction.editReply({
+          content: `**Pad \`${snap.docId}\` (rev ${snap.revision})**\n\`\`\`\n${body}\n\`\`\``,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'pad-append') {
+        await interaction.deferReply();
+        const text = interaction.options.getString('text', true);
+        const snap = await this.ensemble.appendPad(roomId, text, interaction.user.username);
+        await interaction.editReply({
+          content: `Appended to pad \`${snap.docId}\` (rev ${snap.revision}).`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'tunnel' || sub === 'terminal' || sub === 'workspace') {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+          await interaction.reply({
+            content: 'Only server managers (`Manage Server`) can start bore tunnels, sshx terminals, or workspaces.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+      }
+      if (sub === 'tunnel') {
+        await interaction.deferReply();
+        const port = interaction.options.getInteger('port', true);
+        const { tunnel } = await this.ensemble.openTunnel(roomId, port);
+        await interaction.editReply({
+          content: `Opened bore tunnel for \`${roomId}\`: local \`${tunnel.localPort}\` -> ${tunnel.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'terminal') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { session } = await this.ensemble.openTerminal(roomId);
+        await interaction.editReply({
+          content: `Started shared sshx terminal for \`${roomId}\`: ${session.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'workspace') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { workspace } = await this.ensemble.provisionWorkspace(roomId);
+        await interaction.editReply({
+          content: `Provisioned ${workspace.backend} workspace for \`${roomId}\`: \`${workspace.id}\` (${workspace.endpoint})`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'surface') {
+        if (!this.publishEnsembleSurface) {
+          await interaction.reply({
+            content: 'Activity publishing is not configured on this fleet.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        await interaction.deferReply();
+        const title = interaction.options.getString('title') ?? undefined;
+        const { url } = await this.ensemble.publishSurface(
+          roomId,
+          (dir, r) => this.publishEnsembleSurface!(dir, r.id, interaction.channelId),
+          { title },
+        );
+        await interaction.editReply({
+          content: `Published Percival + JAX.js surface for \`${roomId}\`: ${url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply({ content: msg, allowedMentions: { parse: [] } });
+      } else {
+        await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+      }
+    }
+  }
+
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
     if (interaction.commandName === 'explore') {
       await this.handleExploreCommand(interaction);
@@ -1241,6 +1471,16 @@ export class BotClient {
 
     if (interaction.commandName === 'stop') {
       await this.handleStopCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'analyse') {
+      await this.handleAnalyseCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'ensemble') {
+      await this.handleEnsembleCommand(interaction);
       return;
     }
 
@@ -1272,6 +1512,10 @@ export class BotClient {
     }
     if (interaction.commandName === 'linear') {
       await this.handleManagedLinearCommand(interaction);
+      return;
+    }
+    if (interaction.commandName === 'invest' || interaction.commandName === 'flip') {
+      await this.handleInvestCommand(interaction, interaction.commandName);
       return;
     }
 
@@ -2106,6 +2350,70 @@ export class BotClient {
     }
   }
 
+  private async handleAnalyseCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!this.analyse) {
+      await interaction.reply({
+        content: 'Notebook analysis is not configured (set APPS_PUBLISH_TOKEN to enable Activities).',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const subject = interaction.options.getString('subject', true).trim();
+    const target = interaction.options.getString('target')?.trim() || undefined;
+    const attachment = interaction.options.getAttachment('data');
+    await interaction.deferReply();
+    try {
+      let dataName: string | undefined;
+      let dataContent: string | undefined;
+      if (attachment) {
+        if (attachment.size > 256 * 1024) {
+          await interaction.editReply('Attached data file must be 256 KB or smaller.');
+          return;
+        }
+        const res = await fetch(attachment.url, { signal: AbortSignal.timeout(15_000) });
+        if (!res.ok) throw new Error(`attachment download failed (${res.status})`);
+        dataName = attachment.name;
+        dataContent = await res.text();
+      }
+      const notebook = await this.analyse({
+        subject,
+        ...(target ? { target } : {}),
+        ...(dataName ? { dataName } : {}),
+        ...(dataContent ? { dataContent } : {}),
+      });
+      if (this.setChannelApp && interaction.channelId) {
+        try {
+          await this.setChannelApp(interaction.channelId, notebook.id);
+        } catch (error) {
+          log('channel app bind failed', {
+            bot: this.bot.name,
+            channel: interaction.channelId,
+            appId: notebook.id,
+            error: errorMessage(error),
+          });
+        }
+      }
+      let activities = false;
+      try {
+        const application = await this.client.application?.fetch();
+        if (application?.flags.has(ApplicationFlagsBitField.Flags.Embedded)) activities = true;
+      } catch {
+        activities = false;
+      }
+      await interaction.editReply({
+        content: `**${notebook.title}** — ${notebook.summary} (${notebook.cells} cells)\n${notebook.url}`,
+        components: [launchRow(notebook, activities)],
+      });
+    } catch (error) {
+      log('analyse failed', {
+        bot: this.bot.name,
+        user: interaction.user.id,
+        error: errorMessage(error),
+      });
+      await interaction.editReply(`Notebook analysis failed: ${errorMessage(error)}`);
+    }
+  }
+
   private async handleAnalyzeCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const command = interaction.commandName;
     if (!this.analyze) {
@@ -2680,6 +2988,417 @@ export class BotClient {
       }
     } catch (error) {
       await fallback(error);
+    }
+  }
+
+  private async handleInvestCommand(interaction: ChatInputCommandInteraction, mode: InvestMode): Promise<void> {
+    if (!this.invest) {
+      await interaction.reply({
+        content: `/${mode} is not enabled on this daemon.`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    try {
+      assertAuthorizedUser(interaction.user.id, this.invest.policy);
+    } catch (error) {
+      await interaction.reply({
+        content: errorMessage(error),
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const sub = interaction.options.getSubcommand(true);
+    const isWrite = sub === 'start' || sub === 'end' || sub === 'cancel' || sub === 'pause' || sub === 'resume';
+    if ((isWrite || sub === 'status') && interaction.guildId === null) {
+      await interaction.reply({
+        content: `Refusing /${mode} ${sub} in DM / temp mode. Run this command in an authorized guild channel.`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    await interaction.deferReply({ ...(isWrite ? {} : { flags: MessageFlags.Ephemeral }) });
+    try {
+      if (sub === 'wallet') {
+        await interaction.editReply({
+          content: formatWalletMarkdown(this.invest.walletInfo()),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'limits') {
+        await interaction.editReply({
+          content: formatLimitsMarkdown(this.invest.limitsSummary()),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'pause' || sub === 'resume') {
+        this.invest.setPaused(sub === 'pause', interaction.user.id);
+        await interaction.editReply({
+          content: formatLimitsMarkdown(this.invest.limitsSummary()),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'balances') {
+        const venue = (interaction.options.getString('venue') ?? undefined) as VenueName | undefined;
+        const res = await this.invest.balances(mode, venue);
+        await interaction.editReply({
+          content: formatBalancesMarkdown(mode, res.rows, res.errors),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'positions') {
+        const res = await this.invest.positions(mode);
+        await interaction.editReply({
+          content: formatPositionsMarkdown(res.rows, res.errors),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'orders') {
+        const venue = (interaction.options.getString('venue') ?? undefined) as VenueName | undefined;
+        const res = await this.invest.orders(mode, venue);
+        await interaction.editReply({
+          content: formatOrdersMarkdown(res.rows, res.errors),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'status') {
+        const id = interaction.options.getString('id', true).trim();
+        const existing = this.invest.store.getApproval(id);
+        if (!existing || existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
+          await interaction.editReply({
+            content: `Approval "${id}" not found for your user in this channel.`,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        const { record, live } = await this.invest.checkStatus(id);
+        const extra = live ? `\nLive status: **${live.status}**${live.explorerUrl ? ` (${live.explorerUrl})` : ''}` : '';
+        await interaction.editReply({
+          content: `${formatApprovalMarkdown(record)}${extra}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'cancel') {
+        const venue = (interaction.options.getString('venue') ?? (mode === 'flip' ? 'kraken' : 'coinbase')) as VenueName;
+        const orderId = interaction.options.getString('order-id', true).trim();
+        const res = await this.invest.cancelOrder(mode, venue, orderId, interaction.user.id);
+        await interaction.editReply({
+          content: res.message,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'quote' || sub === 'start' || sub === 'end') {
+        const venue = interaction.options.getString('venue', true) as VenueName;
+        const from = interaction.options.getString('from', true).trim();
+        const to = interaction.options.getString('to', true).trim();
+        const side = interaction.options.getString('side') as TradeSide | null;
+        const limitPrice = interaction.options.getString('limit-price')?.trim();
+        const req = toDiscordArgs({
+          from,
+          to,
+          mode,
+          venue,
+          ...(side ? { side } : {}),
+          ...(limitPrice ? { limitPrice } : {}),
+        });
+        const readOnlyPreview = sub === 'quote';
+        const record = await this.invest.prepareTrade(req, {
+          userId: interaction.user.id,
+          channelId: interaction.channelId,
+          readOnlyPreview,
+        });
+        if (readOnlyPreview) {
+          const flipAmount = req.amount.endsWith('%') ? req.amount : record.preview.estimatedOutput;
+          const components = this.buildQuoteButtons(
+            interaction.user.id,
+            mode,
+            venue,
+            record.preview.side,
+            record.preview.asset,
+            record.preview.quoteAsset,
+            req.amount,
+            flipAmount,
+          );
+          await interaction.editReply({
+            content: formatApprovalMarkdown(record),
+            components,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        await interaction.editReply({
+          content: formatApprovalMarkdown(record),
+          components: [this.buildApprovalButtons(record.id)],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    } catch (error) {
+      await interaction.editReply({
+        content: `/${mode} ${sub} failed: ${errorMessage(error)}`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+    }
+  }
+
+  private buildApprovalButtons(approvalId: string): ActionRowBuilder<ButtonBuilder> {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`invest:approve:${approvalId}`)
+        .setLabel('Approve & Execute')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`invest:reverse:${approvalId}`)
+        .setLabel('Flip FROM$/TO$')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`invest:reject:${approvalId}`)
+        .setLabel('Reject')
+        .setStyle(ButtonStyle.Danger),
+    );
+  }
+
+  private buildQuoteButtons(
+    userId: string,
+    mode: InvestMode,
+    venue: VenueName,
+    side: TradeSide,
+    asset: string,
+    quoteAsset: string,
+    amount: string,
+    flipAmount?: string,
+  ): ActionRowBuilder<ButtonBuilder>[] {
+    const base = `${userId}:${mode}:${venue}:${side}:${asset.toUpperCase()}:${quoteAsset.toUpperCase()}`;
+    const stageId = `invest:stage:${base}:${amount}`;
+    const buttons: ButtonBuilder[] = [];
+    if (stageId.length <= 100) {
+      buttons.push(new ButtonBuilder().setCustomId(stageId).setLabel('Stage Approval').setStyle(ButtonStyle.Primary));
+    }
+    if (flipAmount) {
+      const flipId = `invest:flipq:${base}:${flipAmount}`;
+      if (flipId.length <= 100) {
+        buttons.push(
+          new ButtonBuilder().setCustomId(flipId).setLabel('Flip FROM$/TO$').setStyle(ButtonStyle.Secondary),
+        );
+      }
+    }
+    return buttons.length > 0 ? [new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons)] : [];
+  }
+
+  private async handleInvestButton(interaction: ButtonInteraction): Promise<void> {
+    if (!this.invest) return;
+    if (interaction.guildId === null) {
+      await interaction.reply({
+        content: 'Refusing trade action in DM / temp mode.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    try {
+      assertAuthorizedUser(interaction.user.id, this.invest.policy);
+    } catch (error) {
+      await interaction.reply({
+        content: errorMessage(error),
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const quoteMatch =
+      /^invest:(stage|flipq):(\d{1,32}):(invest|flip):([a-z]+):([a-z]+):([A-Za-z0-9._-]+):([A-Za-z0-9._-]+):([0-9.%]+)$/.exec(
+        interaction.customId,
+      );
+    if (quoteMatch) {
+      const [, action, ownerId, mode, venue, side, asset, quoteAsset, amount] = quoteMatch as unknown as [
+        string,
+        'stage' | 'flipq',
+        string,
+        InvestMode,
+        VenueName,
+        TradeSide,
+        string,
+        string,
+        string,
+      ];
+      if (ownerId !== interaction.user.id) {
+        await interaction.reply({
+          content: 'Only the user who requested this quote can act on it.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.deferUpdate();
+      try {
+        if (action === 'flipq') {
+          const { from, to } = tradeToFromTo(side, asset, quoteAsset);
+          const req = toDiscordArgs({ from: `${amount} ${to}`, to: from, mode, venue });
+          const record = await this.invest.prepareTrade(req, {
+            userId: interaction.user.id,
+            channelId: interaction.channelId,
+            readOnlyPreview: true,
+          });
+          await interaction.editReply({
+            content: formatApprovalMarkdown(record),
+            components: this.buildQuoteButtons(
+              interaction.user.id,
+              mode,
+              venue,
+              record.preview.side,
+              record.preview.asset,
+              record.preview.quoteAsset,
+              req.amount,
+              req.amount.endsWith('%') ? req.amount : record.preview.estimatedOutput,
+            ),
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        const record = await this.invest.prepareTrade(
+          { mode, venue, side, asset, quoteAsset, amount },
+          { userId: interaction.user.id, channelId: interaction.channelId },
+        );
+        await interaction.editReply({
+          content: formatApprovalMarkdown(record),
+          components: [this.buildApprovalButtons(record.id)],
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        await interaction.editReply({
+          content: `/${mode} action failed: ${errorMessage(error)}`,
+          components: [],
+          allowedMentions: { parse: [] },
+        });
+      }
+      return;
+    }
+
+    const match = /^invest:(approve|reject|reverse):([a-f0-9-]{6,36})$/.exec(interaction.customId);
+    if (!match) return;
+    const [, action, id] = match as unknown as [string, 'approve' | 'reject' | 'reverse', string];
+    const existing = this.invest.store.getApproval(id);
+    if (!existing) {
+      await interaction.reply({
+        content: 'Approval request not found.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
+      await interaction.reply({
+        content: 'Only the user who requested this trade in this channel can act on it.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (action === 'reject') {
+      const res = this.invest.reject(id, interaction.user.id);
+      if (!res.ok) {
+        await interaction.reply({
+          content: res.reason ?? 'Unable to reject.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.update({
+        content: `${formatApprovalMarkdown(res.record!)}\n\nRejected by <@${interaction.user.id}>.`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (action === 'reverse') {
+      const rejected = this.invest.reject(id, interaction.user.id);
+      if (!rejected.ok) {
+        await interaction.reply({
+          content: rejected.reason ?? 'Unable to flip this approval.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.deferUpdate();
+      try {
+        const { from, to } = tradeToFromTo(existing.side, existing.asset, existing.quoteAsset);
+        const reverseAmount = existing.amountInput.endsWith('%')
+          ? existing.amountInput
+          : existing.preview.estimatedOutput;
+        if (!reverseAmount) {
+          throw new Error('Cannot flip a fixed-size approval without a quoted output amount.');
+        }
+        const req = toDiscordArgs({
+          from: `${reverseAmount} ${to}`,
+          to: from,
+          mode: existing.mode,
+          venue: existing.venue,
+          ...(existing.preview.limitPrice ? { limitPrice: existing.preview.limitPrice } : {}),
+        });
+        const next = await this.invest.prepareTrade(req, {
+          userId: interaction.user.id,
+          channelId: interaction.channelId,
+        });
+        await interaction.editReply({
+          content: formatApprovalMarkdown(next),
+          components: [this.buildApprovalButtons(next.id)],
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        await interaction.editReply({
+          content: `Previous approval \`${id}\` canceled; flipping FROM$/TO$ failed: ${errorMessage(error)}`,
+          components: [],
+          allowedMentions: { parse: [] },
+        });
+      }
+      return;
+    }
+    await interaction.deferUpdate();
+    try {
+      const { record, receipt, error } = await this.invest.approve(id, interaction.user.id);
+      if (error) {
+        await interaction.editReply({
+          content: `${formatApprovalMarkdown(record)}\n\n**Notice:** ${error}`,
+          components: [],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      const details = [
+        `Executed: **${receipt?.status ?? record.status}**`,
+        receipt?.orderId ? `Order/Tx: \`${receipt.orderId}\`` : null,
+        receipt?.explorerUrl ? `Explorer: ${receipt.explorerUrl}` : null,
+        receipt?.message ? receipt.message : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      await interaction.editReply({
+        content: `${formatApprovalMarkdown(record)}\n\n${details}`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+    } catch (error) {
+      await interaction.followUp({
+        content: `Approval failed: ${errorMessage(error)}`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
     }
   }
 

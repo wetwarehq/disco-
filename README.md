@@ -72,6 +72,8 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `comment` | Linear `issue` and `text` |
 | `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
 | `recurse` | `feature`, `source` (`antigravity` or `prime-intellect`), optional allowed `repo` |
+| `invest` | `op` (`wallet`, `limits`, `balances`, `positions`, `orders`, `quote`, `status`), optional `venue` (`coinbase`, `rainbow`, `hyperliquid`), `asset`, `amount` (fixed or `%`), `side`, `quote`, `id` |
+| `flip` | `op` (`wallet`, `limits`, `balances`, `orders`, `quote`, `status`), optional `venue` (`kraken`, `phantom`), `asset`, `amount` (fixed or `%`), `side`, `quote`, `id` |
 | `image` | `prompt`, optional `style` |
 | `video` | `prompt`, optional `style` |
 
@@ -157,6 +159,14 @@ sudo -u disco -H env HOME=/opt/disco node dist/ledger-key.js --store /var/lib/di
 
 The command prints the public-key fingerprint and PEM, then seals the private key as `LEDGER_SIGNING_KEY`. It refuses to replace an existing key unless `--rotate` is provided. New ledger records use separate `.git1.sig` files and publish the matching public key under `ledger/recurse/keys/`.
 
+Provision Disco's host-sealed Local Agent Wallet keys (EVM + Solana) for `/invest` and `/flip`:
+
+```sh
+sudo -u disco -H env HOME=/opt/disco node dist/invest-key.js --store /var/lib/disco/keystore.sealed
+```
+
+This prints only the public EVM (`0x...`) and Solana (base58) addresses and seals `DISCO_WALLET_EVM_KEY` and `DISCO_WALLET_SOLANA_KEY` into `keystore.sealed`. Configure `integrations.invest` in `fleet.json` (`allowedUsers`, optional `maxTradeUsd` / `maxDailyUsd`, defaulting to `$50`). All `/invest` (Coinbase REST, Rainbow, Hyperliquid) and `/flip` (Kraken, Phantom) writes support fixed or `%` sizing, require explicit Discord button approval, refuse DM/temp mode, and keep venue/wallet secrets strictly host-side.
+
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
 ### Master key
@@ -199,6 +209,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/explain question, URL or ID` | Explain any URL, a Linear issue ID, or a question in your own words, including a sentence with a link. X posts use the X API when `X_BEARER_TOKEN` is configured. |
 | `/check target` | Check a target for concrete engineering defects. |
 | `/confirm claim depth?` | Check a claim against arXiv, alphaXiv, and web sources (quick by default). |
+| `/analyse subject target? data?` | Germinate an interactive collaborative notebook Activity with reactive cells, Tables, Graphs, and Diagrams (Marimo DAG + Rustpad OT room). |
 
 These analysis commands are also available through the CLI (`disco explain "question, URL or ID"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
 

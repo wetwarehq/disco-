@@ -25,6 +25,8 @@ export interface Envelope {
   ephemeral?: boolean;
   /** Automatic /explore turn; queued instances can be cancelled by /stop. */
   explore?: boolean;
+  /** Shared [agent]ensemble room ID propagated across delegated personas. */
+  ensembleRoomId?: string;
   /** Number of bot/persona handoffs that produced this envelope. */
   hops: number;
 }

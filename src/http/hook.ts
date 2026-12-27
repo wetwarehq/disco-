@@ -1,9 +1,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Envelope } from '../envelope.js';
+import {
+  formatEnsembleRoom,
+  formatEnsembleRoomList,
+  type EnsembleManager,
+} from '../ensemble/rooms.js';
 import type { FleetConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
+import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
 import type { ParsedTextResult } from '../tools/parse-run.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
@@ -18,6 +24,17 @@ import {
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
+import {
+  InvestService,
+  formatApprovalMarkdown,
+  formatBalancesMarkdown,
+  formatLimitsMarkdown,
+  formatOrdersMarkdown,
+  formatPositionsMarkdown,
+  formatWalletMarkdown,
+  toDiscordArgs,
+} from '../tools/invest/index.js';
+import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
@@ -43,9 +60,11 @@ export interface HookDeps {
   token?: string;
   research: HookResearch | null;
   analyze: AnalyzeRunners | null;
+  analyse?: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null;
   linear: HookLinear | null;
   linearOps?: LinearOps | null;
   builds: HookBuilds | null;
+  invest?: InvestService | null;
   recurse: HookRecurse | null;
   openRecurseThread: HookRecurseThread | null;
   image: HookImage | null;
@@ -53,6 +72,8 @@ export interface HookDeps {
   canNotify: ((channelId: string) => Promise<boolean>) | null;
   rubric: HookRubric | null;
   listRubrics: (() => Promise<RubricDef[]>) | null;
+  ensemble?: EnsembleManager | null;
+  publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
 }
@@ -708,6 +729,224 @@ async function runCommand(
     };
   }
 
+  if (cmd === 'analyse') {
+    const subject = requiredString(args, 'subject', 4000);
+    const target = optionalString(args, 'target', 1000);
+    const dataName = optionalString(args, 'data_name', 200);
+    const dataContent = optionalString(args, 'data_content', 256 * 1024);
+    if (!deps.analyse) toolUnavailable(cmd);
+    let notebook: PublishedNotebook;
+    try {
+      notebook = await deps.analyse({
+        subject,
+        ...(target ? { target } : {}),
+        ...(dataName ? { dataName } : {}),
+        ...(dataContent ? { dataContent } : {}),
+      });
+    } catch (error) {
+      return toolFailed(cmd, error);
+    }
+    const primary = `${notebook.title} — ${notebook.summary}\n${notebook.url}`;
+    return {
+      status: 200,
+      fields: {
+        id: notebook.id,
+        url: notebook.url,
+        title: notebook.title,
+        summary: notebook.summary,
+        cells: notebook.cells,
+      },
+      primary,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+    };
+  }
+
+  if (cmd === 'invest' || cmd === 'flip') {
+    if (!deps.invest) throw new HttpError(503, `${cmd} is not configured`);
+    const mode = cmd as InvestMode;
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    const venue = optionalString(args, 'venue', 32)?.trim().toLowerCase() as VenueName | undefined;
+    if (op === 'wallet') {
+      const info = deps.invest.walletInfo();
+      return { status: 200, fields: { wallet: info }, primary: formatWalletMarkdown(info) };
+    }
+    if (op === 'limits') {
+      const summary = deps.invest.limitsSummary();
+      return { status: 200, fields: { limits: summary }, primary: formatLimitsMarkdown(summary) };
+    }
+    if (op === 'balances') {
+      const res = await deps.invest.balances(mode, venue);
+      return { status: 200, fields: res, primary: formatBalancesMarkdown(mode, res.rows, res.errors) };
+    }
+    if (op === 'positions') {
+      const res = await deps.invest.positions(mode, venue);
+      return { status: 200, fields: res, primary: formatPositionsMarkdown(res.rows, res.errors) };
+    }
+    if (op === 'orders') {
+      const res = await deps.invest.orders(mode, venue);
+      return { status: 200, fields: res, primary: formatOrdersMarkdown(res.rows, res.errors) };
+    }
+    if (op === 'quote') {
+      const v = requiredString(args, 'venue', 32).trim().toLowerCase() as VenueName;
+      const fromOpt = optionalString(args, 'from', 64)?.trim();
+      const toOpt = optionalString(args, 'to', 64)?.trim();
+      const limitPrice = optionalString(args, 'limitPrice', 64)?.trim();
+      if (fromOpt || toOpt) {
+        if (!fromOpt || !toOpt) {
+          throw new HttpError(400, 'quote requires both "from" and "to"');
+        }
+        let req;
+        try {
+          req = toDiscordArgs({
+            from: fromOpt,
+            to: toOpt,
+            amount: optionalString(args, 'amount', 64)?.trim(),
+            side: optionalString(args, 'side', 16)?.trim().toLowerCase() as TradeSide | undefined,
+            mode,
+            venue: v,
+            ...(limitPrice ? { limitPrice } : {}),
+          });
+        } catch (err) {
+          throw new HttpError(400, err instanceof Error ? err.message : String(err));
+        }
+        const record = await deps.invest.prepareTrade(req, {
+          userId: 'hook',
+          channelId: channel ?? 'hook',
+          readOnlyPreview: true,
+        });
+        return { status: 200, fields: { approval: record }, primary: formatApprovalMarkdown(record) };
+      }
+      const asset = requiredString(args, 'asset', 64).trim();
+      const amount = requiredString(args, 'amount', 64).trim();
+      const side = (optionalString(args, 'side', 16)?.trim().toLowerCase() ?? (mode === 'flip' ? 'sell' : 'buy')) as TradeSide;
+      const quoteAsset = optionalString(args, 'quote', 64)?.trim() ?? 'USDC';
+      const record = await deps.invest.prepareTrade(
+        { mode, venue: v, side, asset, quoteAsset, amount, ...(limitPrice ? { limitPrice } : {}) },
+        { userId: 'hook', channelId: channel ?? 'hook', readOnlyPreview: true },
+      );
+      return { status: 200, fields: { approval: record }, primary: formatApprovalMarkdown(record) };
+    }
+    if (op === 'status') {
+      const id = requiredString(args, 'id', 64).trim();
+      const res = await deps.invest.checkStatus(id);
+      return { status: 200, fields: res, primary: formatApprovalMarkdown(res.record) };
+    }
+    throw new HttpError(400, `unsupported ${cmd} op "${op}" (allowed: wallet, limits, balances, positions, orders, quote, status)`);
+  }
+
+  if (cmd === 'ensemble') {
+    if (!deps.ensemble) throw new HttpError(503, 'ensemble is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    if (op === 'start') {
+      const topic = optionalString(args, 'topic', 300);
+      const roomId = optionalString(args, 'room', 64);
+      const createdBy = optionalString(args, 'actor', 64) ?? 'hook';
+      const room = deps.ensemble.create({
+        channelId: channel ?? 'hook',
+        topic,
+        createdBy,
+        ...(roomId ? { roomId } : {}),
+      });
+      const primary = formatEnsembleRoom(room);
+      return {
+        status: 200,
+        fields: { room, output: primary },
+        primary,
+        ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+      };
+    }
+    if (op === 'list') {
+      const rooms = deps.ensemble.list(false);
+      const primary = formatEnsembleRoomList(rooms);
+      return { status: 200, fields: { rooms, output: primary }, primary };
+    }
+    const roomId = requiredString(args, 'room', 64).trim();
+    if (op === 'status') {
+      const room = deps.ensemble.get(roomId);
+      if (!room) throw new HttpError(404, `ensemble room "${roomId}" not found`);
+      const primary = formatEnsembleRoom(room);
+      return { status: 200, fields: { room, output: primary }, primary };
+    }
+    if (op === 'stop') {
+      const room = deps.ensemble.close(roomId);
+      if (!room) throw new HttpError(404, `ensemble room "${roomId}" not found`);
+      const primary = `Closed ensemble room \`${room.id}\`.`;
+      return {
+        status: 200,
+        fields: { room, output: primary },
+        primary,
+        ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+      };
+    }
+    if (op === 'pad-read') {
+      try {
+        const snap = await deps.ensemble.readPad(roomId);
+        return { status: 200, fields: { snapshot: snap, output: snap.text }, primary: snap.text };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'pad-append') {
+      const text = requiredString(args, 'text', 4000);
+      const actor = optionalString(args, 'actor', 64) ?? 'hook';
+      try {
+        const snap = await deps.ensemble.appendPad(roomId, text, actor);
+        const primary = `Appended to pad ${snap.docId} (rev ${snap.revision}).`;
+        return { status: 200, fields: { snapshot: snap, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'tunnel') {
+      const rawPort = args.port;
+      const port = typeof rawPort === 'number' ? rawPort : Number(rawPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new HttpError(400, 'port must be an integer between 1 and 65535');
+      }
+      try {
+        const { room, tunnel } = await deps.ensemble.openTunnel(roomId, port);
+        const primary = `Opened bore tunnel for \`${room.id}\`: ${tunnel.url}`;
+        return { status: 200, fields: { room, tunnel, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'terminal') {
+      try {
+        const { room, session } = await deps.ensemble.openTerminal(roomId);
+        const primary = `Started sshx terminal for \`${room.id}\`: ${session.url}`;
+        return { status: 200, fields: { room, session, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'workspace') {
+      try {
+        const { room, workspace } = await deps.ensemble.provisionWorkspace(roomId);
+        const primary = `Provisioned ${workspace.backend} workspace for \`${room.id}\`: ${workspace.id}`;
+        return { status: 200, fields: { room, workspace, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'surface') {
+      if (!deps.publishEnsembleSurface) throw new HttpError(503, 'activity publishing is not configured');
+      const title = optionalString(args, 'title', 120);
+      try {
+        const result = await deps.ensemble.publishSurface(
+          roomId,
+          (dir, r) => deps.publishEnsembleSurface!(dir, r.id, channel),
+          { title },
+        );
+        const primary = `Published Percival + JAX.js surface for \`${result.room.id}\`: ${result.url}`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    throw new HttpError(400, `unknown ensemble op "${op}"`);
+  }
+
   throw new HttpError(400, 'unknown command');
 }
 
@@ -755,13 +994,17 @@ export async function handleHookRequest(
       'explain',
       'check',
       'confirm',
+      'analyse',
       'rubric',
       'rubrics',
       'issue',
       'comment',
       'linear',
       'build',
+      'invest',
+      'flip',
       'recurse',
+      'ensemble',
       'image',
       'video',
     ].includes(cmd)

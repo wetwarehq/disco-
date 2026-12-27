@@ -196,10 +196,319 @@ export const COMMANDS = [
     )
     .addStringOption((option) => option.setName('repo').setDescription('Allowed target repository, owner/repo')),
   new SlashCommandBuilder()
+    .setName('analyse')
+    .setDescription('Germinate an interactive collaborative notebook Activity (Tables, Graphs, Diagrams)')
+    .addStringOption((option) =>
+      option.setName('subject').setDescription('Question, topic, or analysis prompt').setRequired(true).setMaxLength(4000),
+    )
+    .addStringOption((option) =>
+      option.setName('target').setDescription('Optional URL, Linear issue ID, or GitHub repo/PR').setMaxLength(1000),
+    )
+    .addAttachmentOption((option) =>
+      option.setName('data').setDescription('Optional CSV, JSON, or text data attachment'),
+    ),
+  new SlashCommandBuilder()
     .setName('explore')
     .setDescription('Start an automatic conversation in a new thread')
     .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop automatic replies in this explore thread'),
+  new SlashCommandBuilder()
+    .setName('invest')
+    .setDescription('Invest via Coinbase, Rainbow, or Hyperliquid (supports % sizing)')
+    .addSubcommand((sub) =>
+      sub
+        .setName('start')
+        .setDescription('Preview and approve an investment order (fixed or % amount)')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue to route to')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Rainbow', value: 'rainbow' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        )
+        .addStringOption((o) =>
+          o.setName('from').setDescription('From amount & currency (e.g. $25 USDC, 50% SOL, $25)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o.setName('to').setDescription('To currency (e.g. ETH, BTC, USDC)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('side')
+            .setDescription('Optional order side override')
+            .addChoices(
+              { name: 'buy', value: 'buy' },
+              { name: 'sell', value: 'sell' },
+              { name: 'swap', value: 'swap' },
+              { name: 'long', value: 'long' },
+              { name: 'short', value: 'short' },
+              { name: 'close', value: 'close' },
+            ),
+        )
+        .addStringOption((o) => o.setName('limit-price').setDescription('Optional limit price')),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('quote')
+        .setDescription('Get a read-only quote without executing')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Rainbow', value: 'rainbow' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        )
+        .addStringOption((o) =>
+          o.setName('from').setDescription('From amount & currency (e.g. $25 USDC, 50% SOL, $25)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o.setName('to').setDescription('To currency (e.g. ETH, BTC, USDC)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('side')
+            .setDescription('Optional side override')
+            .addChoices(
+              { name: 'buy', value: 'buy' },
+              { name: 'sell', value: 'sell' },
+              { name: 'swap', value: 'swap' },
+              { name: 'long', value: 'long' },
+              { name: 'short', value: 'short' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('balances')
+        .setDescription('Show invest venue balances')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Optional venue filter')
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Rainbow', value: 'rainbow' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) => sub.setName('positions').setDescription('Show open Hyperliquid positions'))
+    .addSubcommand((sub) =>
+      sub
+        .setName('orders')
+        .setDescription('Show open orders')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Optional venue filter')
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('status')
+        .setDescription('Check status of an approval or order')
+        .addStringOption((o) => o.setName('id').setDescription('Approval ID').setRequired(true)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('cancel')
+        .setDescription('Cancel an open order')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        )
+        .addStringOption((o) => o.setName('order-id').setDescription('Venue order ID').setRequired(true)),
+    )
+    .addSubcommand((sub) => sub.setName('wallet').setDescription('Show Disco agent wallet addresses and venue status'))
+    .addSubcommand((sub) => sub.setName('limits').setDescription('Show spend caps, 24h usage, and pause state'))
+    .addSubcommand((sub) => sub.setName('pause').setDescription('Pause all trading writes'))
+    .addSubcommand((sub) => sub.setName('resume').setDescription('Resume trading writes')),
+  new SlashCommandBuilder()
+    .setName('flip')
+    .setDescription('Flip or exit via Kraken or Phantom (supports % sizing)')
+    .addSubcommand((sub) =>
+      sub
+        .setName('end')
+        .setDescription('Preview and approve a flip/exit order (fixed or % amount)')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue to route to')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Kraken', value: 'kraken' },
+              { name: 'Phantom', value: 'phantom' },
+            ),
+        )
+        .addStringOption((o) =>
+          o.setName('from').setDescription('From amount & currency (e.g. 50% SOL, $25 USDC)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o.setName('to').setDescription('To currency (e.g. USDC, SOL, BONK)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('side')
+            .setDescription('Optional order side override')
+            .addChoices(
+              { name: 'sell', value: 'sell' },
+              { name: 'buy', value: 'buy' },
+              { name: 'swap', value: 'swap' },
+            ),
+        )
+        .addStringOption((o) => o.setName('limit-price').setDescription('Optional limit price (Kraken)')),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('quote')
+        .setDescription('Get a read-only flip quote without executing')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Kraken', value: 'kraken' },
+              { name: 'Phantom', value: 'phantom' },
+            ),
+        )
+        .addStringOption((o) =>
+          o.setName('from').setDescription('From amount & currency (e.g. 50% SOL, $25 USDC)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o.setName('to').setDescription('To currency (e.g. USDC, SOL, BONK)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('side')
+            .setDescription('Optional side override')
+            .addChoices(
+              { name: 'sell', value: 'sell' },
+              { name: 'buy', value: 'buy' },
+              { name: 'swap', value: 'swap' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('balances')
+        .setDescription('Show flip venue balances')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Optional venue filter')
+            .addChoices(
+              { name: 'Kraken', value: 'kraken' },
+              { name: 'Phantom', value: 'phantom' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) => sub.setName('orders').setDescription('Show open Kraken orders'))
+    .addSubcommand((sub) =>
+      sub
+        .setName('status')
+        .setDescription('Check status of a flip approval or order')
+        .addStringOption((o) => o.setName('id').setDescription('Approval ID').setRequired(true)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('cancel')
+        .setDescription('Cancel an open Kraken order')
+        .addStringOption((o) => o.setName('order-id').setDescription('Kraken order txid').setRequired(true)),
+    )
+    .addSubcommand((sub) => sub.setName('wallet').setDescription('Show Disco agent wallet addresses and venue status'))
+    .addSubcommand((sub) => sub.setName('limits').setDescription('Show spend caps, 24h usage, and pause state'))
+    .addSubcommand((sub) => sub.setName('pause').setDescription('Pause all trading writes'))
+    .addSubcommand((sub) => sub.setName('resume').setDescription('Resume trading writes')),
+  new SlashCommandBuilder()
+    .setName('ensemble')
+    .setDescription('Manage collaborative [agent]ensemble rooms')
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('start')
+        .setDescription('Create an ensemble room for this channel or thread')
+        .addStringOption((option) => option.setName('topic').setDescription('Optional room topic').setMaxLength(300))
+        .addStringOption((option) => option.setName('room').setDescription('Optional custom room ID (lowercase slug)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('status')
+        .setDescription('Show active ensemble room details')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand.setName('list').setDescription('List active ensemble rooms'),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('pad-read')
+        .setDescription('Read the shared rustpad scratchpad for a room')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('pad-append')
+        .setDescription('Append text to the shared rustpad scratchpad')
+        .addStringOption((option) => option.setName('text').setDescription('Text to append').setRequired(true).setMaxLength(4000))
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('tunnel')
+        .setDescription('Expose a local port via bore [A2A] for this room')
+        .addIntegerOption((option) =>
+          option
+            .setName('port')
+            .setDescription('Local TCP port to tunnel (1-65535)')
+            .setRequired(true)
+            .setMinValue(1)
+            .setMaxValue(65535),
+        )
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('terminal')
+        .setDescription('Start a shared sshx [A2A:code] terminal for this room')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('surface')
+        .setDescription('Publish a Percival [A2H] + JAX.js [Aa] Activity notebook for this room')
+        .addStringOption((option) => option.setName('title').setDescription('Optional notebook title').setMaxLength(120))
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('workspace')
+        .setDescription('Provision a Firecracker [/A] (or Docker fallback) workspace for this room')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('stop')
+        .setDescription('Close an active ensemble room')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {

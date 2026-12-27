@@ -16,9 +16,24 @@
       "bucket_name": "disco-apps"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "NOTEBOOK_ROOMS",
+        "class_name": "NotebookRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["NotebookRoom"]
+    }
+  ],
   "vars": {
     "DISCO_URL": "https://disco.getwetware.xyz",
-    "DISCORD_CLIENT_ID": "1585972355900121212"
+    "DISCORD_CLIENT_ID": "1585972355900121212",
+    "ENSEMBLE_UPSTREAM_URL": "https://disco.getwetware.xyz"
   },
   "secrets": {
     "required": ["PUBLISH_TOKEN"]

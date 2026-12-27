@@ -9,6 +9,8 @@ import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
+import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
+import { createWorkspaceProvider } from './ensemble/workspace.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
@@ -23,8 +25,10 @@ import {
   explain as analyzeExplain,
   type AnalyzeRunners,
 } from './tools/analyze.js';
+import { germinateNotebook, publishNotebook, type AnalyseInput, type PublishedNotebook } from './tools/analyse.js';
 import { makeImage, renderImagePrompt, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
+import { InvestService } from './tools/invest/index.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
 import { planLinearWrites } from './tools/linear-intent.js';
@@ -44,6 +48,62 @@ const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
 cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
+const investConfig = fleet.integrations?.invest;
+const investService = new InvestService({
+  dbPath: join(rt.dataDir, 'invest.db'),
+  policy: {
+    allowedUsers: investConfig?.allowedUsers ?? [],
+    ...(investConfig?.venues ? { enabledVenues: investConfig.venues } : {}),
+    ...(investConfig?.maxTradeUsd !== undefined ? { maxTradeUsd: String(investConfig.maxTradeUsd) } : {}),
+    ...(investConfig?.maxDailyUsd !== undefined ? { maxDailyUsd: String(investConfig.maxDailyUsd) } : {}),
+    ...(investConfig?.approvalTtlSec !== undefined ? { approvalTtlMs: investConfig.approvalTtlSec * 1000 } : {}),
+  },
+  credentials: {
+    coinbaseApiKeyName: rt.coinbaseApiKeyName,
+    coinbaseApiPrivateKey: rt.coinbaseApiPrivateKey,
+    coinbasePortfolioId: investConfig?.coinbasePortfolioId ?? rt.coinbasePortfolioId,
+    hyperliquidPrivateKey: rt.hyperliquidPrivateKey,
+    hyperliquidAccountAddress: rt.hyperliquidAccountAddress,
+    krakenApiKey: rt.krakenApiKey,
+    krakenApiSecret: rt.krakenApiSecret,
+    discoWalletEvmKey: rt.discoWalletEvmKey,
+    discoWalletSolanaKey: rt.discoWalletSolanaKey,
+    evmRpcUrl: investConfig?.evmRpcUrl ?? rt.evmRpcUrl,
+    solanaRpcUrl: investConfig?.solanaRpcUrl ?? rt.solanaRpcUrl,
+    rainbowSwapApiUrl: rt.rainbowSwapApiUrl,
+    rainbowSwapApiKey: rt.rainbowSwapApiKey,
+    connectOrigin: rt.walletConnectOrigin,
+  },
+});
+const workspaceProvider = createWorkspaceProvider({
+  preferredBackend: fleet.integrations?.ensemble?.workspaceBackend,
+  sshHypervisorHost: rt.sshHypervisorHost,
+  sshHypervisorPort: rt.sshHypervisorPort,
+  sshHypervisorKey: rt.sshHypervisorKey,
+  sshHypervisorKnownHosts: rt.sshHypervisorKnownHosts,
+  dockerImage: rt.sandboxImage,
+});
+const ensemble = new EnsembleManager({
+  dbPath: join(rt.dataDir, 'ensemble.db'),
+  config: fleet.integrations?.ensemble,
+  publicBaseUrl: rt.appsUrl,
+  rustpadUrl: rt.rustpadUrl,
+  boreServer: rt.boreServer,
+  boreSecret: rt.boreSecret,
+  sshxServer: rt.sshxServer,
+  workspaces: workspaceProvider,
+});
+const publishEnsembleSurface = rt.appsToken
+  ? async (dir: string, roomId: string, channelId?: string) => {
+      const hash = appHash(dir);
+      if (!hash) throw new Error('ensemble surface missing index.html');
+      const published = await publishApp(rt, `ensemble-${roomId}`, dir, hash);
+      if (channelId && /^\d{17,20}$/.test(channelId)) {
+        await setChannelApp(rt, channelId, published.id);
+      }
+      return { id: published.id, url: published.url };
+    }
+  : null;
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
 const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
@@ -174,6 +234,13 @@ const githubBuilds = new GitHubBuilds({
             githubToken: undefined,
             githubWebhookSecret: undefined,
             ledgerSigningKey: undefined,
+            coinbaseApiKeyName: undefined,
+            coinbaseApiPrivateKey: undefined,
+            hyperliquidPrivateKey: undefined,
+            krakenApiKey: undefined,
+            krakenApiSecret: undefined,
+            discoWalletEvmKey: undefined,
+            discoWalletSolanaKey: undefined,
             sandboxImage: rt.frontendSandboxImage!,
           },
           options.harness,
@@ -276,6 +343,20 @@ const imageRunner = rt.openrouterApiKey
         openartToken: rt.openartToken,
       })
   : null;
+const analyseRunner: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null =
+  rt.appsToken && rt.openrouterApiKey
+    ? async (input) => {
+        const result = await germinateNotebook(input, {
+          apiKey: rt.openrouterApiKey!,
+          model: fleet.defaults.models?.engineering ?? fleet.defaults.model,
+          ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
+          ...(linearClient ? { linear: linearClient } : {}),
+          parse: parseUrl,
+        });
+        return publishNotebook(rt, result.spec);
+      }
+    : null;
+
 const bots = new Map(
   fleet.bots.map((b) => {
     const roll = rt.openrouterApiKey
@@ -362,6 +443,10 @@ const bots = new Map(
       queue,
       (e) => route(e, fleet, false) !== null,
       createPromptBook,
+      investService,
+      analyseRunner,
+      ensemble,
+      publishEnsembleSurface,
     );
     return [b.name, bot] as const;
   }),
@@ -495,7 +580,17 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const prompt = await gate.prompt(e, r, { delegate: opts.delegate });
+  const activeRoom = e.ensembleRoomId
+    ? ensemble.get(e.ensembleRoomId)
+    : ensemble.findByChannel(e.parentChannelId, e.threadId);
+  const roomContext = activeRoom && activeRoom.status === 'active' ? [ensembleTurnContext(activeRoom)] : [];
+  if (activeRoom && activeRoom.status === 'active' && e.persona) {
+    ensemble.attach(activeRoom.id, e.persona);
+  }
+  const prompt = await gate.prompt(e, r, {
+    delegate: opts.delegate,
+    ...(roomContext.length ? { turnContext: roomContext } : {}),
+  });
   const text = await withFallback(
     (model) =>
       runHarness(rt, r.harness, {
@@ -551,8 +646,15 @@ async function run(job: Job): Promise<void> {
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
     await deliver(job, text, 0);
+    const activeRoom = e.ephemeral
+      ? null
+      : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
+    const delegatedSource =
+      activeRoom && activeRoom.status === 'active' && !e.ensembleRoomId
+        ? { ...e, ensembleRoomId: activeRoom.id }
+        : e;
     for (const [index, delegation] of parsed.delegations.entries()) {
-      const pe = delegate(e, delegation.persona, delegation.text, index);
+      const pe = delegate(delegatedSource, delegation.persona, delegation.text, index);
       if (pe && queue.enqueue(pe)) {
         log('persona delegated', { bot: e.bot, persona: delegation.persona, id: pe.id });
         pump();
@@ -673,9 +775,11 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       token: rt.hookToken,
       research: researchRunner,
       analyze: analyzeRunners,
+      analyse: analyseRunner,
       linear: linearClient,
       linearOps,
       builds: githubBuilds,
+      invest: investService,
       recurse: recurseRunner,
       openRecurseThread: (channelId, name, header, spec) =>
         bots.get(firstBotName)!.startRecurseThread(channelId, name, header, spec),
@@ -686,6 +790,8 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       notifyFile: (channelId, content, file) => bots.get(firstBotName)!.notifyFile(channelId, content, file),
       rubric: rubricRunner,
       listRubrics,
+      ensemble,
+      publishEnsembleSurface,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),
@@ -714,6 +820,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       httpServer.close(() => resolve());
     });
     void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
+      investService.close();
       queue.close();
       process.exit(0);
     });
