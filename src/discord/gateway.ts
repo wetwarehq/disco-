@@ -468,6 +468,16 @@ export class BotClient {
   private personaWebhookFailures = new Map<string, { until: number; error: string }>();
   private rubricUsers = new Set<string>();
 
+  static reserveVideoSlot(): boolean {
+    if (BotClient.videosInFlight >= MAX_VIDEOS_IN_FLIGHT) return false;
+    BotClient.videosInFlight += 1;
+    return true;
+  }
+
+  static releaseVideoSlot(): void {
+    BotClient.videosInFlight = Math.max(0, BotClient.videosInFlight - 1);
+  }
+
   constructor(
     readonly bot: BotConfig,
     private onMessage: (e: Envelope, mentioned: boolean) => void,
@@ -2504,15 +2514,14 @@ export class BotClient {
         retryAfter: Math.max(1, Math.ceil((cooldownUntil > now ? cooldownUntil - now : 60_000) / 1000)),
       };
     }
-    if (BotClient.videosInFlight >= MAX_VIDEOS_IN_FLIGHT) return { kind: 'fleet' };
+    if (!BotClient.reserveVideoSlot()) return { kind: 'fleet' };
 
     BotClient.videoUsers.add(userId);
-    BotClient.videosInFlight += 1;
     try {
       await run();
     } finally {
       BotClient.videoUsers.delete(userId);
-      BotClient.videosInFlight -= 1;
+      BotClient.releaseVideoSlot();
       BotClient.videoCooldowns.set(userId, Date.now() + 60_000);
     }
     return null;
@@ -2701,6 +2710,18 @@ export class BotClient {
     await channel.send({
       content,
       files: [{ attachment: result.bytes, name: `image.${result.extension}` }],
+      allowedMentions: { parse: [] },
+    });
+  }
+
+  async postPromptBookVideo(channelId: string, result: VideoResult, url: string): Promise<void> {
+    const summary = `Video prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`;
+    const attach = result.bytes.length <= MAX_VIDEO_ATTACHMENT_BYTES;
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+    await channel.send({
+      content: attach ? summary : `${summary}\nVideo: ${url}`,
+      ...(attach ? { files: [{ attachment: result.bytes, name: 'video.mp4' }] } : {}),
       allowedMentions: { parse: [] },
     });
   }

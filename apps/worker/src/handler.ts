@@ -275,15 +275,19 @@ async function getChannel(env: Env, channelId: string): Promise<Response> {
 async function proxyBook(request: Request, env: Env, pathname: string): Promise<Response> {
   const parts = pathname.slice('/api/books/'.length).split('/');
   const id = parts[0] ?? '';
-  if (!BOOK_ID.test(id) || (parts.length > 2) || (parts.length === 2 && parts[1] !== 'render')) {
+  const action = parts[1] ?? '';
+  if (
+    !BOOK_ID.test(id) ||
+    parts.length > 2 ||
+    (parts.length === 2 && !['render', 'video'].includes(action))
+  ) {
     return json({ error: 'invalid book id' }, 400);
   }
-  const render = parts.length === 2;
-  const method = render ? 'POST' : 'GET';
-  if (request.method !== method) return methodNotAllowed(method);
+  const methods = action === 'video' ? ['GET', 'POST'] : [action === 'render' ? 'POST' : 'GET'];
+  if (!methods.includes(request.method)) return methodNotAllowed(methods.join(', '));
 
   let body: Uint8Array | undefined;
-  if (render) {
+  if (request.method === 'POST') {
     try {
       body = await readBounded(request, MAX_BOOK_BODY_BYTES);
     } catch (error) {
@@ -297,11 +301,11 @@ async function proxyBook(request: Request, env: Env, pathname: string): Promise<
   if (bookToken !== null) headers.set('x-book-token', bookToken);
   const contentType = request.headers.get('content-type');
   if (body !== undefined && contentType) headers.set('content-type', contentType);
-  const suffix = render ? '/render' : '';
+  const suffix = action ? `/${action}` : '';
   const bodyBuffer = body === undefined ? undefined : new ArrayBuffer(body.byteLength);
   if (bodyBuffer && body !== undefined) new Uint8Array(bodyBuffer).set(body);
   const upstream = await fetch(new URL(`/activity/books/${id}${suffix}`, env.DISCO_URL), {
-    method,
+    method: request.method,
     headers,
     ...(bodyBuffer !== undefined ? { body: bodyBuffer } : {}),
   });

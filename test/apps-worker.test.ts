@@ -319,6 +319,54 @@ describe('disco-apps worker', () => {
     expect(new TextDecoder().decode(postInit?.body as Uint8Array)).toBe(postBody);
   });
 
+  it('proxies prompt-book video GET and POST with the publishing and book tokens', async () => {
+    const env = makeEnv();
+    const upstreamFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"status":"running","index":0,"remaining":0}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response('{"status":"running"}', {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', upstreamFetch);
+    const id = 'abcdef0123456789abcd';
+    const headers = { 'x-book-token': 'private-book-token' };
+    const get = await handle(req(`/api/books/${id}/video`, { headers }), env);
+    const postBody = '{"index":0}';
+    const post = await handle(
+      req(`/api/books/${id}/video`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: postBody,
+      }),
+      env,
+    );
+
+    expect(get.status).toBe(200);
+    expect(await get.text()).toBe('{"status":"running","index":0,"remaining":0}');
+    expect(post.status).toBe(202);
+    expect(await post.text()).toBe('{"status":"running"}');
+    expect(upstreamFetch).toHaveBeenCalledTimes(2);
+    const [getUrl, getInit] = upstreamFetch.mock.calls[0]!;
+    expect(String(getUrl)).toBe(`https://disco.getwetware.xyz/activity/books/${id}/video`);
+    expect(getInit?.method).toBe('GET');
+    expect(new Headers(getInit?.headers).get('authorization')).toBe(`Bearer ${token}`);
+    expect(new Headers(getInit?.headers).get('x-book-token')).toBe('private-book-token');
+    const [postUrl, postInit] = upstreamFetch.mock.calls[1]!;
+    expect(String(postUrl)).toBe(`https://disco.getwetware.xyz/activity/books/${id}/video`);
+    expect(postInit?.method).toBe('POST');
+    expect(new Headers(postInit?.headers).get('authorization')).toBe(`Bearer ${token}`);
+    expect(new Headers(postInit?.headers).get('x-book-token')).toBe('private-book-token');
+    expect(new TextDecoder().decode(postInit?.body as Uint8Array)).toBe(postBody);
+  });
+
   it('rejects invalid prompt-book ids, oversized POST bodies, and wrong methods', async () => {
     const env = makeEnv();
     const fetchMock = vi.fn();
@@ -332,8 +380,19 @@ describe('disco-apps worker', () => {
       req('/api/books/abcdef0123456789abcd/render'),
       env,
     );
+    const wrongVideoMethod = await handle(
+      req('/api/books/abcdef0123456789abcd/video', { method: 'PUT' }),
+      env,
+    );
     const oversized = await handle(
       req('/api/books/abcdef0123456789abcd/render', {
+        method: 'POST',
+        body: 'x'.repeat(1025),
+      }),
+      env,
+    );
+    const oversizedVideo = await handle(
+      req('/api/books/abcdef0123456789abcd/video', {
         method: 'POST',
         body: 'x'.repeat(1025),
       }),
@@ -343,7 +402,10 @@ describe('disco-apps worker', () => {
     expect(invalidId.status).toBe(400);
     expect(wrongGetMethod.status).toBe(405);
     expect(wrongRenderMethod.status).toBe(405);
+    expect(wrongVideoMethod.status).toBe(405);
+    expect(wrongVideoMethod.headers.get('allow')).toBe('GET, POST');
     expect(oversized.status).toBe(413);
+    expect(oversizedVideo.status).toBe(413);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

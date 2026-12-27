@@ -9,6 +9,7 @@ import { Queue } from '../src/queue/queue.js';
 import type { Route } from '../src/router/rules.js';
 import type { ParseResult } from '../src/tools/parse.js';
 import type { ImageRenderResult } from '../src/tools/image.js';
+import type { VideoResult } from '../src/tools/video.js';
 
 const fleet = parseFleet({
   bots: [{ name: 'a', tokenEnv: 'TOKEN', role: 'builder', channels: [] }],
@@ -18,6 +19,22 @@ const token = 'test-http-token';
 const linearSecret = 'test-linear-webhook-secret';
 const githubSecret = 'test-github-webhook-secret';
 const servers: Server[] = [];
+const videoActivityDefaults: Pick<
+  NonNullable<HttpDeps['activity']>,
+  'video' | 'publishVideo' | 'postVideo' | 'reserveVideoSlot' | 'releaseVideoSlot'
+> = {
+  video: async () => ({
+    style: 'photoreal',
+    prompt: 'A marble rolls across the floor.',
+    model: 'video-model',
+    duration: 5,
+    bytes: Buffer.from('video-bytes'),
+  }),
+  publishVideo: async () => ({ id: 'clip-app', url: 'https://apps.example/a/clip-app/' }),
+  postVideo: async () => {},
+  reserveVideoSlot: () => true,
+  releaseVideoSlot: () => {},
+};
 
 async function listen(
   answer: (e: Envelope, r: Route) => Promise<AnswerResult> = async () => ({ text: 'stub reply' }),
@@ -193,6 +210,7 @@ describe('HTTP server', () => {
       const render = vi.fn(async () => image);
       const postImage = vi.fn(async () => {});
       const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
         token: 'apps-publish-token',
         books: queue,
         models: fleet.defaults.image,
@@ -234,6 +252,8 @@ describe('HTTP server', () => {
         style: 'photoreal',
         renders: 0,
         remaining: 8,
+        video: { status: null, index: null },
+        videosRemaining: 1,
         expiresAt: book.expiresAt,
       });
       const response = await fetch(`${url}/activity/books/${book.id}/render`, {
@@ -276,6 +296,7 @@ describe('HTTP server', () => {
         prompts: ['a fox'],
       });
       const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
         token: 'apps-publish-token',
         books: queue,
         models: fleet.defaults.image,
@@ -350,6 +371,7 @@ describe('HTTP server', () => {
         return pendingImage;
       });
       const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
         token: 'apps-publish-token',
         books: queue,
         models: fleet.defaults.image,
@@ -404,6 +426,7 @@ describe('HTTP server', () => {
         bytes: Buffer.from('rendered-image'),
       };
       const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
         token: 'apps-publish-token',
         books: queue,
         models: fleet.defaults.image,
@@ -450,6 +473,7 @@ describe('HTTP server', () => {
       });
       const postImage = vi.fn(async () => {});
       const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
         token: 'apps-publish-token',
         books: queue,
         models: fleet.defaults.image,
@@ -476,6 +500,286 @@ describe('HTTP server', () => {
         status: 'ok',
         book: { renders: 0 },
       });
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('runs prompt-book clips in the background and exposes the published video URL', async () => {
+    const queue = new Queue(':memory:');
+    let startVideo!: () => void;
+    let finishVideo!: (result: VideoResult) => void;
+    let finishBackground!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startVideo = resolve;
+    });
+    const backgroundFinished = new Promise<void>((resolve) => {
+      finishBackground = resolve;
+    });
+    const pendingVideo = new Promise<VideoResult>((resolve) => {
+      finishVideo = resolve;
+    });
+    let releases = 0;
+    try {
+      const { book, token: bookToken } = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'anime',
+        prompts: ['a fox running through snow --niji --ar 2:3'],
+      });
+      const video = vi.fn(async () => {
+        startVideo();
+        return pendingVideo;
+      });
+      const published = { id: 'clip-app', url: 'https://apps.example/a/clip-app/' };
+      const publishVideo = vi.fn(async () => published);
+      const postVideo = vi.fn(async () => {});
+      const reserveVideoSlot = vi.fn(() => true);
+      const releaseVideoSlot = vi.fn(() => {
+        releases += 1;
+        if (releases === 2) finishBackground();
+      });
+      const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        video,
+        publishVideo,
+        postVideo,
+        reserveVideoSlot,
+        releaseVideoSlot,
+        render: async () => {
+          throw new Error('should not render');
+        },
+        postImage: async () => {},
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      const headers = {
+        authorization: 'Bearer apps-publish-token',
+        'x-book-token': bookToken,
+        'content-type': 'application/json',
+      };
+
+      const initial = await fetch(`${url}/activity/books/${book.id}/video`, { headers });
+      expect(await initial.json()).toEqual({ status: null, index: null, remaining: 1 });
+      const response = await fetch(`${url}/activity/books/${book.id}/video`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ index: 0 }),
+      });
+      expect(response.status).toBe(202);
+      expect(await response.json()).toEqual({ status: 'running' });
+      await started;
+
+      const running = await fetch(`${url}/activity/books/${book.id}/video`, { headers });
+      expect(await running.json()).toEqual({ status: 'running', index: 0, remaining: 0 });
+      const duplicate = await fetch(`${url}/activity/books/${book.id}/video`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ index: 0 }),
+      });
+      expect(duplicate.status).toBe(409);
+      expect(await duplicate.json()).toEqual({ error: 'busy' });
+
+      const result: VideoResult = {
+        style: 'anime',
+        prompt: 'A fox runs through snow.',
+        model: 'video-model',
+        duration: 5,
+        bytes: Buffer.from('video-bytes'),
+      };
+      finishVideo(result);
+      await backgroundFinished;
+
+      const done = await fetch(`${url}/activity/books/${book.id}/video`, { headers });
+      expect(await done.json()).toEqual({
+        status: 'done',
+        index: 0,
+        url: '/a/clip-app/video.mp4',
+        model: 'video-model',
+        remaining: 0,
+      });
+      expect(video).toHaveBeenCalledWith(book.prompts[0], 'anime');
+      expect(publishVideo).toHaveBeenCalledWith(result.bytes);
+      expect(postVideo).toHaveBeenCalledWith(
+        'disco',
+        'channel-1',
+        result,
+        'https://apps.example/a/clip-app/video.mp4',
+      );
+      expect(releaseVideoSlot).toHaveBeenCalledTimes(2);
+      expect(queue.getPromptBook(book.id, bookToken)).toMatchObject({
+        status: 'ok',
+        book: { videoStatus: 'done', videoUrl: '/a/clip-app/video.mp4', videos: 1 },
+      });
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('records video failures and refunds the one-clip quota', async () => {
+    const queue = new Queue(':memory:');
+    let finishBackground!: () => void;
+    const backgroundFinished = new Promise<void>((resolve) => {
+      finishBackground = resolve;
+    });
+    try {
+      const { book, token: bookToken } = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'photoreal',
+        prompts: ['a marble rolling'],
+      });
+      const releaseVideoSlot = vi.fn(finishBackground);
+      const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        video: async () => {
+          throw new Error('provider unavailable');
+        },
+        releaseVideoSlot,
+        render: async () => {
+          throw new Error('should not render');
+        },
+        postImage: async () => {},
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      const headers = {
+        authorization: 'Bearer apps-publish-token',
+        'x-book-token': bookToken,
+        'content-type': 'application/json',
+      };
+      const response = await fetch(`${url}/activity/books/${book.id}/video`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ index: 0 }),
+      });
+      expect(response.status).toBe(202);
+      await backgroundFinished;
+      expect(queue.getPromptBook(book.id, bookToken)).toMatchObject({
+        status: 'ok',
+        book: {
+          videos: 0,
+          videoStatus: 'failed',
+          videoIndex: 0,
+          videoError: 'provider unavailable',
+        },
+      });
+      expect(releaseVideoSlot).toHaveBeenCalledTimes(1);
+      const status = await fetch(`${url}/activity/books/${book.id}/video`, { headers });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toEqual({
+        status: 'failed',
+        index: 0,
+        error: 'provider unavailable',
+        remaining: 1,
+      });
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('returns busy-fleet without claiming a clip when no shared slot is free', async () => {
+    const queue = new Queue(':memory:');
+    try {
+      const { book, token: bookToken } = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'photoreal',
+        prompts: ['a marble rolling'],
+      });
+      const reserveVideoSlot = vi.fn(() => false);
+      const releaseVideoSlot = vi.fn();
+      const video = vi.fn();
+      const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        reserveVideoSlot,
+        releaseVideoSlot,
+        video,
+        render: async () => {
+          throw new Error('should not render');
+        },
+        postImage: async () => {},
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      const response = await fetch(`${url}/activity/books/${book.id}/video`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer apps-publish-token',
+          'x-book-token': bookToken,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ index: 0 }),
+      });
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'busy-fleet' });
+      expect(video).not.toHaveBeenCalled();
+      expect(releaseVideoSlot).not.toHaveBeenCalled();
+      expect(queue.getPromptBook(book.id, bookToken)).toMatchObject({
+        status: 'ok',
+        book: { videos: 0, videoStatus: null },
+      });
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('keeps a completed clip charged when channel posting fails', async () => {
+    const queue = new Queue(':memory:');
+    let finishBackground!: () => void;
+    const backgroundFinished = new Promise<void>((resolve) => {
+      finishBackground = resolve;
+    });
+    try {
+      const { book, token: bookToken } = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'photoreal',
+        prompts: ['a marble rolling'],
+      });
+      const postVideo = vi.fn(async () => {
+        throw new Error('channel unavailable');
+      });
+      const releaseVideoSlot = vi.fn(finishBackground);
+      const activity: NonNullable<HttpDeps['activity']> = {
+        ...videoActivityDefaults,
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        postVideo,
+        releaseVideoSlot,
+        render: async () => {
+          throw new Error('should not render');
+        },
+        postImage: async () => {},
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const response = await fetch(`${url}/activity/books/${book.id}/video`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer apps-publish-token',
+          'x-book-token': bookToken,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ index: 0 }),
+      });
+      expect(response.status).toBe(202);
+      await backgroundFinished;
+
+      expect(postVideo).toHaveBeenCalledTimes(1);
+      expect(queue.getPromptBook(book.id, bookToken)).toMatchObject({
+        status: 'ok',
+        book: { videos: 1, videoStatus: 'done', videoModel: 'video-model' },
+      });
+      expect(releaseVideoSlot).toHaveBeenCalledTimes(1);
     } finally {
       queue.close();
     }

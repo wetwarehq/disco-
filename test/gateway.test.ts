@@ -2569,6 +2569,26 @@ describe('video guard', () => {
     finishes.forEach((finish) => finish());
     await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
   });
+
+  it('shares fleet slots with prompt-book video jobs', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const internals = client as unknown as {
+      runVideoGuard: (
+        userId: string,
+        operation: () => Promise<void>,
+      ) => Promise<{ kind: 'user'; retryAfter: number } | { kind: 'fleet' } | null>;
+    };
+    const reserved = [BotClient.reserveVideoSlot(), BotClient.reserveVideoSlot()];
+    try {
+      expect(reserved).toEqual([true, true]);
+      expect(BotClient.reserveVideoSlot()).toBe(false);
+      await expect(internals.runVideoGuard('video-user-shared', vi.fn())).resolves.toEqual({ kind: 'fleet' });
+    } finally {
+      reserved.forEach((slot) => {
+        if (slot) BotClient.releaseVideoSlot();
+      });
+    }
+  });
 });
 
 describe('image guard', () => {
@@ -2889,6 +2909,36 @@ describe('prompt book Activities', () => {
 
     expect(say).toHaveBeenCalled();
     expect(fetchChannels).not.toHaveBeenCalled();
+  });
+
+  it('attaches small prompt-book clips and links larger clips without replacing the Activity', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const send = vi.fn(async () => {});
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(
+      { isSendable: () => true, send } as never,
+    );
+    const small: VideoResult = {
+      style: 'photoreal',
+      prompt: 'A test prompt.',
+      model: 'video-model',
+      duration: 5,
+      bytes: Buffer.from('small-video'),
+    };
+    await client.postPromptBookVideo('channel-1', small, 'https://apps.example/a/clip/video.mp4');
+
+    expect(send).toHaveBeenCalledWith({
+      content: 'Video prompt: A test prompt. · Model: video-model',
+      files: [{ attachment: small.bytes, name: 'video.mp4' }],
+      allowedMentions: { parse: [] },
+    });
+
+    send.mockClear();
+    const large = { ...small, bytes: Buffer.alloc(10 * 1024 * 1024 + 1) };
+    await client.postPromptBookVideo('channel-1', large, 'https://apps.example/a/clip/video.mp4');
+    expect(send).toHaveBeenCalledWith({
+      content: 'Video prompt: A test prompt. · Model: video-model\nVideo: https://apps.example/a/clip/video.mp4',
+      allowedMentions: { parse: [] },
+    });
   });
 });
 

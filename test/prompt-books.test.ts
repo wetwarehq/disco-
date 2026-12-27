@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promptBookHtml } from '../src/apps/prompt-book.js';
 import { Queue } from '../src/queue/queue.js';
 
@@ -17,7 +21,12 @@ describe('prompt books', () => {
     expect(html).toContain('const bookToken="book-secret"');
     expect(html).toContain("fetch(base,{headers:tokenHeaders})");
     expect(html).toContain("fetch(base+'/render'");
+    expect(html).toContain("fetch(base+'/video'");
     expect(html).toContain('class="spinner"');
+    expect(html).toContain('Making video… (a few minutes)');
+    expect(html).toContain('setTimeout(resolve,5000)');
+    expect(html).toContain('15*60*1000');
+    expect(html).toContain("player.preload='metadata'");
     expect(html).toContain("Rendered here, but couldn't post it to the channel.");
     expect(html).not.toMatch(/<(?:script|link)[^>]+(?:src|href)=["']https?:/i);
   });
@@ -90,6 +99,107 @@ describe('prompt books', () => {
       expect(retry).toMatchObject({ status: 'ok', prompt: 'a marble at rest', remaining: 7 });
     } finally {
       queue.close();
+    }
+  });
+
+  it('claims one video per book and reports a completed clip', () => {
+    const queue = new Queue(':memory:');
+    try {
+      const { book, token } = queue.createPromptBook(promptBookInput);
+      const claim = queue.claimPromptBookVideo(book.id, token, 1);
+
+      expect(claim).toMatchObject({
+        status: 'ok',
+        prompt: 'a marble at rest',
+        remaining: 0,
+        book: { videos: 1, videoStatus: 'running', videoIndex: 1 },
+      });
+      expect(queue.claimPromptBookVideo(book.id, token, 0)).toEqual({ status: 'busy' });
+      queue.finishPromptBookVideo(book.id, { url: 'https://apps.example/a/clip/video.mp4', model: 'video-model' });
+
+      expect(queue.getPromptBook(book.id, token)).toMatchObject({
+        status: 'ok',
+        book: {
+          videos: 1,
+          videoStatus: 'done',
+          videoIndex: 1,
+          videoUrl: 'https://apps.example/a/clip/video.mp4',
+          videoModel: 'video-model',
+          videoError: null,
+        },
+      });
+      expect(queue.claimPromptBookVideo(book.id, token, 0)).toEqual({ status: 'cap' });
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('refunds failed clips and recovers an interrupted clip after restart', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prompt-books-'));
+    const path = join(dir, 'queue.db');
+    let queue = new Queue(path);
+    try {
+      const { book, token } = queue.createPromptBook(promptBookInput);
+      expect(queue.claimPromptBookVideo(book.id, token, 0).status).toBe('ok');
+      queue.finishPromptBookVideo(book.id, { error: 'provider unavailable' });
+      expect(queue.getPromptBook(book.id, token)).toMatchObject({
+        status: 'ok',
+        book: { videos: 0, videoStatus: 'failed', videoError: 'provider unavailable' },
+      });
+
+      expect(queue.claimPromptBookVideo(book.id, token, 0).status).toBe('ok');
+      queue.close();
+      queue = new Queue(path);
+      queue.recover();
+
+      expect(queue.getPromptBook(book.id, token)).toMatchObject({
+        status: 'ok',
+        book: { videos: 0, videoStatus: 'failed', videoError: 'interrupted by restart' },
+      });
+      expect(queue.claimPromptBookVideo(book.id, token, 0).status).toBe('ok');
+    } finally {
+      queue.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('migrates existing prompt-book tables idempotently', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prompt-books-'));
+    const path = join(dir, 'queue.db');
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`CREATE TABLE prompt_books(
+      id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL,
+      bot TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      style TEXT NOT NULL,
+      prompts TEXT NOT NULL,
+      renders INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    )`);
+    legacy.close();
+
+    let queue = new Queue(path);
+    try {
+      const { book, token } = queue.createPromptBook(promptBookInput);
+      expect(queue.getPromptBook(book.id, token)).toMatchObject({
+        status: 'ok',
+        book: {
+          videos: 0,
+          videoStatus: null,
+          videoIndex: null,
+          videoUrl: null,
+          videoModel: null,
+          videoError: null,
+        },
+      });
+      queue.close();
+      queue = new Queue(path);
+      expect(queue.getPromptBook(book.id, token)).toMatchObject({ status: 'ok', book: { videos: 0 } });
+    } finally {
+      queue.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

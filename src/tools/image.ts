@@ -94,7 +94,7 @@ const TRAILING_MIDJOURNEY_FLAGS = [
   /(?:^|\s+)--p(?:\s+\S+)?\s*$/i,
 ];
 
-function stripMidjourneyFlags(prompt: string): string {
+export function stripMidjourneyFlags(prompt: string): string {
   let result = prompt;
   while (true) {
     const match = TRAILING_MIDJOURNEY_FLAGS.map((flag) => flag.exec(result)).find(Boolean);

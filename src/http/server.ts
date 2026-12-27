@@ -6,10 +6,17 @@ import type { Envelope } from '../envelope.js';
 import type { FleetConfig, ImageModels } from '../fleet/config.js';
 import { formatGitHubEvent } from '../integrations/github-events.js';
 import { formatLinearEvent } from '../integrations/linear-events.js';
-import { MAX_PROMPT_BOOK_RENDERS, type PromptBookStyle, type Queue } from '../queue/queue.js';
+import {
+  MAX_PROMPT_BOOK_RENDERS,
+  MAX_PROMPT_BOOK_VIDEOS,
+  type PromptBookStyle,
+  type PromptBookVideoResult,
+  type Queue,
+} from '../queue/queue.js';
 import type { Route } from '../router/rules.js';
 import type { ImageRenderResult } from '../tools/image.js';
 import type { ParseResult } from '../tools/parse.js';
+import type { VideoResult } from '../tools/video.js';
 import { runHttpAsk } from './ask.js';
 import { handleHookRequest, type HookDeps } from './hook.js';
 import { authorized, HttpError, MAX_BODY, readBody, readJson, sendJson, type AnswerResult } from './shared.js';
@@ -29,7 +36,14 @@ export interface HttpDeps {
   githubWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   activity?: {
     token?: string;
-    books: Pick<Queue, 'getPromptBook' | 'claimPromptBookRender' | 'finishPromptBookRender'>;
+    books: Pick<
+      Queue,
+      | 'getPromptBook'
+      | 'claimPromptBookRender'
+      | 'finishPromptBookRender'
+      | 'claimPromptBookVideo'
+      | 'finishPromptBookVideo'
+    >;
     models: ImageModels;
     render: (prompt: string, models: string | string[], style: PromptBookStyle) => Promise<ImageRenderResult>;
     postImage: (
@@ -38,6 +52,11 @@ export interface HttpDeps {
       content: string,
       image: ImageRenderResult,
     ) => Promise<void>;
+    video: (prompt: string, style: PromptBookStyle) => Promise<VideoResult>;
+    publishVideo: (bytes: Buffer) => Promise<{ id: string; url: string }>;
+    postVideo: (bot: string, channelId: string, video: VideoResult, url: string) => Promise<void>;
+    reserveVideoSlot: () => boolean;
+    releaseVideoSlot: () => void;
   };
 }
 
@@ -173,22 +192,27 @@ async function handleActivityBook(
     sendJson(res, 401, { error: 'unauthorized' });
     return;
   }
-  const match = /^\/activity\/books\/([a-z0-9]{16,40})(\/render)?$/.exec(pathname);
+  const match = /^\/activity\/books\/([a-z0-9]{16,40})(?:\/(render|video))?$/.exec(pathname);
   if (!match) {
     sendJson(res, 400, { error: 'invalid book id' });
     return;
   }
   const id = match[1]!;
-  const render = Boolean(match[2]);
-  const method = render ? 'POST' : 'GET';
-  if (req.method !== method) {
+  const action = match[2] ?? null;
+  const render = action === 'render';
+  const video = action === 'video';
+  if (
+    (!action && req.method !== 'GET') ||
+    (render && req.method !== 'POST') ||
+    (video && !['GET', 'POST'].includes(req.method ?? ''))
+  ) {
     sendJson(res, 405, { error: 'method not allowed' });
     return;
   }
   const tokenHeader = req.headers['x-book-token'];
   const bookToken = typeof tokenHeader === 'string' ? tokenHeader : '';
 
-  if (!render) {
+  if (!action) {
     const access = activity.books.getPromptBook(id, bookToken);
     if (access.status !== 'ok') {
       const status = access.status === 'not-found' ? 404 : access.status === 'forbidden' ? 403 : 410;
@@ -200,7 +224,33 @@ async function handleActivityBook(
       style: access.book.style,
       renders: access.book.renders,
       remaining: Math.max(0, MAX_PROMPT_BOOK_RENDERS - access.book.renders),
+      video: {
+        status: access.book.videoStatus,
+        index: access.book.videoIndex,
+        ...(access.book.videoUrl ? { url: access.book.videoUrl } : {}),
+        ...(access.book.videoModel ? { model: access.book.videoModel } : {}),
+        ...(access.book.videoError ? { error: access.book.videoError } : {}),
+      },
+      videosRemaining: Math.max(0, MAX_PROMPT_BOOK_VIDEOS - access.book.videos),
       expiresAt: access.book.expiresAt,
+    });
+    return;
+  }
+
+  if (video && req.method === 'GET') {
+    const access = activity.books.getPromptBook(id, bookToken);
+    if (access.status !== 'ok') {
+      const status = access.status === 'not-found' ? 404 : access.status === 'forbidden' ? 403 : 410;
+      sendJson(res, status, { error: access.status });
+      return;
+    }
+    sendJson(res, 200, {
+      status: access.book.videoStatus,
+      index: access.book.videoIndex,
+      ...(access.book.videoUrl ? { url: access.book.videoUrl } : {}),
+      ...(access.book.videoModel ? { model: access.book.videoModel } : {}),
+      ...(access.book.videoError ? { error: access.book.videoError } : {}),
+      remaining: Math.max(0, MAX_PROMPT_BOOK_VIDEOS - access.book.videos),
     });
     return;
   }
@@ -214,6 +264,64 @@ async function handleActivityBook(
     sendJson(res, 400, { error: 'invalid index' });
     return;
   }
+
+  if (video) {
+    if (!activity.reserveVideoSlot()) {
+      sendJson(res, 503, { error: 'busy-fleet' });
+      return;
+    }
+    let claim: ReturnType<typeof activity.books.claimPromptBookVideo>;
+    try {
+      claim = activity.books.claimPromptBookVideo(id, bookToken, index);
+    } catch (error) {
+      activity.releaseVideoSlot();
+      throw error;
+    }
+    if (claim.status !== 'ok') {
+      activity.releaseVideoSlot();
+      const status = {
+        'not-found': 404,
+        forbidden: 403,
+        expired: 410,
+        'bad-index': 400,
+        cap: 429,
+        busy: 409,
+      }[claim.status];
+      sendJson(res, status, { error: claim.status });
+      return;
+    }
+
+    sendJson(res, 202, { status: 'running' });
+    void Promise.resolve().then(async () => {
+      try {
+        const result = await activity.video(claim.prompt, claim.book.style);
+        const app = await activity.publishVideo(result.bytes);
+        const publicUrl = new URL('video.mp4', app.url);
+        // Activities can only load their own origin, so the card plays the clip by path.
+        const url = publicUrl.pathname;
+        try {
+          await activity.postVideo(claim.book.bot, claim.book.channelId, result, publicUrl.toString());
+        } catch (error) {
+          console.error('http activity video post failed:', error instanceof Error ? error.message : String(error));
+        }
+        activity.books.finishPromptBookVideo(id, { url, model: result.model });
+      } catch (error) {
+        const failure: PromptBookVideoResult = {
+          error: error instanceof Error ? error.message : String(error),
+        };
+        try {
+          activity.books.finishPromptBookVideo(id, failure);
+        } catch (finishError) {
+          console.error('http activity video state failed:', finishError instanceof Error ? finishError.message : String(finishError));
+        }
+        console.error('http activity video failed:', failure.error);
+      } finally {
+        activity.releaseVideoSlot();
+      }
+    });
+    return;
+  }
+
   const claim = activity.books.claimPromptBookRender(id, bookToken, index);
   if (claim.status !== 'ok') {
     const status = {
