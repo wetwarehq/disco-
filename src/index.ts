@@ -314,6 +314,8 @@ const bots = new Map(
       parseUrl,
       rollStory,
       recurseRunner,
+      queue,
+      (e) => route(e, fleet, false) !== null,
     );
     return [b.name, bot] as const;
   }),

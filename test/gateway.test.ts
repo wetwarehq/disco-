@@ -33,9 +33,32 @@ import type { LinearOps } from '../src/tools/linear-ops.js';
 import type { ParsedTextResult } from '../src/tools/parse-run.js';
 import type { ParseResult } from '../src/tools/parse.js';
 import type { AnalyzeRunners } from '../src/tools/analyze.js';
+import type { ExploreThread, Queue } from '../src/queue/queue.js';
+import type { Envelope } from '../src/envelope.js';
 import { RollStoryService } from '../src/tools/roll-story.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
+type ExploreStore = Pick<
+  Queue,
+  'startExploreThread' | 'getExploreThread' | 'touchExploreThread' | 'stopExploreThread'
+>;
+
+function makeExploreStore(): ExploreStore {
+  const rows = new Map<string, ExploreThread>();
+  return {
+    startExploreThread: vi.fn((thread: ExploreThread) => {
+      rows.set(thread.threadId, thread);
+    }),
+    getExploreThread: vi.fn((threadId: string) => rows.get(threadId) ?? null),
+    touchExploreThread: vi.fn((threadId: string, now = Date.now()) => {
+      const thread = rows.get(threadId);
+      if (!thread) return false;
+      rows.set(threadId, { ...thread, lastActivity: now });
+      return true;
+    }),
+    stopExploreThread: vi.fn((threadId: string) => rows.delete(threadId)),
+  };
+}
 
 describe('launchRow', () => {
   it('includes the Discord launch button when Activities are enabled', () => {
@@ -232,6 +255,397 @@ describe('temp mode ingress', () => {
       text: 'hello',
       voice: true,
       ephemeral: true,
+    });
+  });
+});
+
+describe('/explore and active explore threads', () => {
+  const clients: BotClient[] = [];
+
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((client) => client.destroy()));
+    vi.restoreAllMocks();
+  });
+
+  const makeClient = (
+    onMessage = vi.fn(),
+    store = makeExploreStore(),
+    nameThread: ((subject: string) => Promise<string>) | null = null,
+    botName = 'disco',
+    routesWithoutMention: ((envelope: Envelope) => boolean) | null = null,
+  ) => {
+    const client = new BotClient(
+      { name: botName, tokenEnv: 'TOKEN', role: '', channels: [] },
+      onMessage,
+      null,
+      undefined,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      nameThread,
+      true,
+      null,
+      null,
+      null,
+      store,
+      routesWithoutMention ?? (() => false),
+    );
+    clients.push(client);
+    return client;
+  };
+
+  const makeInteraction = ({
+    commandName = 'explore',
+    topic = 'A new feature',
+    guildId = 'guild-1',
+    channel = null,
+  }: {
+    commandName?: string;
+    topic?: string | null;
+    guildId?: string | null;
+    channel?: unknown;
+  } = {}) => {
+    const starter = {
+      startThread: vi.fn(async () => ({ id: 'thread-1' })),
+      delete: vi.fn(async () => {}),
+    };
+    const textChannel = channel ?? {
+      id: 'channel-1',
+      isTextBased: () => true,
+      isThread: () => false,
+      isSendable: () => true,
+      send: vi.fn(async () => starter),
+    };
+    const mocks = {
+      commandName,
+      guildId,
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      options: { getString: (name: string) => (name === 'topic' ? topic : null) },
+      appPermissions: { has: vi.fn().mockReturnValue(true) },
+      reply: vi.fn(async (_options: unknown) => {}),
+      deferReply: vi.fn(async (_options?: unknown) => {}),
+      editReply: vi.fn(async (_options: unknown) => {}),
+      followUp: vi.fn(async (_options: unknown) => {}),
+      channel: textChannel,
+    };
+    return { interaction: mocks as unknown as ChatInputCommandInteraction, mocks, starter, textChannel };
+  };
+
+  const handle = (client: BotClient, interaction: ChatInputCommandInteraction) =>
+    (client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> })
+      .handleChatInput(interaction);
+
+  const message = ({
+    content = 'hello',
+    threadId = 'thread-1',
+    guildId = 'guild-1',
+    authorBot = false,
+    system = false,
+    mentioned = false,
+    reference = null,
+  }: {
+    content?: string;
+    threadId?: string | null;
+    guildId?: string | null;
+    authorBot?: boolean;
+    system?: boolean;
+    mentioned?: boolean;
+    reference?: { messageId: string } | null;
+  } = {}) => ({
+    id: `message-${content}`,
+    author: { bot: authorBot, id: 'user-1', username: 'alice' },
+    system,
+    content,
+    cleanContent: content,
+    channel: {
+      id: threadId ?? 'channel-1',
+      parentId: 'channel-1',
+      isThread: () => threadId !== null,
+      isSendable: () => true,
+      send: vi.fn(async () => ({})),
+    },
+    channelId: threadId ?? 'channel-1',
+    guildId,
+    mentions: { has: () => mentioned },
+    attachments: new Map(),
+    reference,
+    reply: vi.fn(async (_options: unknown) => {}),
+  });
+
+  it('creates an auto-named thread and persists the starting bot', async () => {
+    const store = makeExploreStore();
+    const nameThread = vi.fn(async () => 'feature-ideas-chat');
+    const client = makeClient(vi.fn(), store, nameThread);
+    const { interaction, mocks, starter, textChannel } = makeInteraction();
+
+    await handle(client, interaction);
+
+    expect(nameThread).toHaveBeenCalledWith('A new feature');
+    expect((textChannel as { send: ReturnType<typeof vi.fn> }).send).toHaveBeenCalledWith({
+      content: 'Explore: A new feature',
+      allowedMentions: { parse: [] },
+    });
+    expect(starter.startThread).toHaveBeenCalledWith({
+      name: 'feature-ideas-chat',
+      autoArchiveDuration: 1440,
+    });
+    expect(store.startExploreThread).toHaveBeenCalledWith({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: expect.any(Number),
+    });
+    expect(mocks.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(mocks.editReply).toHaveBeenCalledWith({
+      content: 'Cruise control on. <#thread-1>',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('refuses cruise control where the normal route already replies', async () => {
+    const store = makeExploreStore();
+    const routesWithoutMention = vi.fn((envelope: Envelope) => envelope.parentChannelId === 'channel-1');
+    const client = makeClient(vi.fn(), store, null, 'disco', routesWithoutMention);
+    const explore = makeInteraction();
+
+    await handle(client, explore.interaction);
+
+    expect(explore.mocks.reply).toHaveBeenCalledWith({
+      content: 'This channel already replies to every message.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect((explore.textChannel as { send: ReturnType<typeof vi.fn> }).send).not.toHaveBeenCalled();
+    expect(store.startExploreThread).not.toHaveBeenCalled();
+
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const stop = makeInteraction({
+      commandName: 'stop',
+      channel: { id: 'thread-1', parentId: 'channel-1', isThread: () => true },
+    });
+    await handle(client, stop.interaction);
+    expect(stop.mocks.reply).toHaveBeenCalledWith({
+      content: "This channel always replies; cruise control can't be turned off here.",
+      allowedMentions: { parse: [] },
+    });
+
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123' } });
+    const mentionStop = message({ content: '<@123> stop', mentioned: true });
+    client.client.emit(Events.MessageCreate, mentionStop as never);
+    expect(mentionStop.reply).toHaveBeenCalledWith({
+      content: "This channel always replies; cruise control can't be turned off here.",
+      allowedMentions: { parse: [] },
+    });
+    expect(store.stopExploreThread).not.toHaveBeenCalled();
+    expect(store.getExploreThread('thread-1')).not.toBeNull();
+  });
+
+  it('lets another fleet bot stop an explore thread in its always-on channel', async () => {
+    const store = makeExploreStore();
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const routesWithoutMention = vi.fn(() => true);
+    const client = makeClient(vi.fn(), store, null, 'other-bot', routesWithoutMention);
+    const stop = makeInteraction({
+      commandName: 'stop',
+      channel: { id: 'thread-1', parentId: 'channel-1', isThread: () => true },
+    });
+
+    await handle(client, stop.interaction);
+
+    expect(routesWithoutMention).not.toHaveBeenCalled();
+    expect(stop.mocks.reply).toHaveBeenCalledWith({
+      content: 'Cruise control off. Mention me to continue.',
+      allowedMentions: { parse: [] },
+    });
+    expect(store.stopExploreThread).toHaveBeenCalledWith('thread-1');
+    expect(store.getExploreThread('thread-1')).toBeNull();
+  });
+
+  it('refuses DMs and voice mode', async () => {
+    const dmClient = makeClient();
+    const dm = makeInteraction({ guildId: null });
+    await handle(dmClient, dm.interaction);
+    expect(dm.mocks.reply).toHaveBeenCalledWith({
+      content: 'DMs already reply to every message.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+
+    const voiceClient = makeClient();
+    (voiceClient as unknown as { voice: Map<string, { leave: () => void }> }).voice.set('guild-1', {
+      leave: vi.fn(),
+    });
+    const voice = makeInteraction();
+    await handle(voiceClient, voice.interaction);
+    expect(voice.mocks.reply).toHaveBeenCalledWith({
+      content: 'Cruise control is unavailable in voice mode.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('reports thread creation failures ephemerally with the reason', async () => {
+    const client = makeClient();
+    const { interaction, mocks, starter } = makeInteraction();
+    starter.startThread.mockRejectedValue(new Error('Missing permission'));
+
+    await handle(client, interaction);
+
+    expect(starter.delete).toHaveBeenCalledOnce();
+    expect(mocks.editReply).toHaveBeenCalledWith({
+      content: "Couldn't create explore thread: Missing permission",
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('autoresponds through the normal path only in the starting bot’s thread', () => {
+    const store = makeExploreStore();
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const onMessage = vi.fn();
+    const owner = makeClient(onMessage, store);
+    owner.client.emit(Events.MessageCreate, message() as never);
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 'thread-1', channelId: 'thread-1', text: 'hello' }),
+      true,
+    );
+    expect(store.touchExploreThread).toHaveBeenCalledWith('thread-1');
+
+    const outsideMessage = vi.fn();
+    const outside = makeClient(outsideMessage, store);
+    outside.client.emit(Events.MessageCreate, message({ threadId: null }) as never);
+    expect(outsideMessage).toHaveBeenCalledWith(expect.objectContaining({ threadId: null }), false);
+
+    const otherMessage = vi.fn();
+    const other = makeClient(otherMessage, store, null, 'other-bot');
+    other.client.emit(Events.MessageCreate, message() as never);
+    expect(otherMessage).not.toHaveBeenCalled();
+  });
+
+  it('routes unmentioned replies in explore threads through personaReply', () => {
+    const store = makeExploreStore();
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const onMessage = vi.fn();
+    const client = makeClient(onMessage, store);
+    const personaReply = vi.fn(async (_message: unknown, _messageId: string) => {});
+    (client as unknown as {
+      personaReply: (message: unknown, messageId: string) => Promise<void>;
+    }).personaReply = personaReply;
+    const reply = message({ reference: { messageId: 'persona-message' } });
+
+    client.client.emit(Events.MessageCreate, reply as never);
+
+    expect(personaReply).toHaveBeenCalledWith(reply, 'persona-message');
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('ignores bot and system messages and keeps dot turns temporary', () => {
+    const store = makeExploreStore();
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const ignored = vi.fn();
+    const client = makeClient(ignored, store);
+    client.client.emit(Events.MessageCreate, message({ authorBot: true }) as never);
+    client.client.emit(Events.MessageCreate, message({ system: true }) as never);
+    expect(ignored).not.toHaveBeenCalled();
+
+    const onMessage = vi.fn();
+    const tempClient = makeClient(onMessage, store);
+    tempClient.client.emit(Events.MessageCreate, message({ content: '. temporary' }) as never);
+    expect(onMessage).toHaveBeenCalledOnce();
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'temporary', ephemeral: true, threadId: 'thread-1' }),
+      true,
+    );
+  });
+
+  it('stops on /stop or @disco stop and refuses /stop elsewhere', async () => {
+    const store = makeExploreStore();
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const onMessage = vi.fn();
+    const client = makeClient(onMessage, store);
+    const threadStop = makeInteraction({
+      commandName: 'stop',
+      channel: { id: 'thread-1', isThread: () => true },
+    });
+    await handle(client, threadStop.interaction);
+    expect(threadStop.mocks.reply).toHaveBeenCalledWith({
+      content: 'Cruise control off. Mention me to continue.',
+      allowedMentions: { parse: [] },
+    });
+    expect(store.getExploreThread('thread-1')).toBeNull();
+    client.client.emit(Events.MessageCreate, message() as never);
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'thread-1' }), false);
+
+    const outsideStop = makeInteraction({
+      commandName: 'stop',
+      channel: { id: 'channel-1', isThread: () => false },
+    });
+    await handle(client, outsideStop.interaction);
+    expect(outsideStop.mocks.reply).toHaveBeenCalledWith({
+      content: 'No cruise control here.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123' } });
+    const mentionStop = message({ content: '<@123> stop', mentioned: true });
+    client.client.emit(Events.MessageCreate, mentionStop as never);
+    expect(store.getExploreThread('thread-1')).toBeNull();
+    expect(mentionStop.reply).toHaveBeenCalledWith({
+      content: 'Cruise control off. Mention me to continue.',
+      allowedMentions: { parse: [] },
     });
   });
 });
@@ -1283,7 +1697,7 @@ describe('roll guard', () => {
       mentions: { has: vi.fn(() => true) },
       attachments: new Map(),
       reference: null,
-      channel: { isSendable: () => true, send },
+      channel: { isThread: () => false, isSendable: () => true, send },
     };
 
     client.client.emit(Events.MessageCreate, message as never);
@@ -1710,7 +2124,7 @@ describe('/roll story gateway', () => {
       mentions: { has: () => true },
       attachments: new Map(),
       reference: null,
-      channel: { isSendable: () => true, send },
+      channel: { isThread: () => false, isSendable: () => true, send },
     };
 
     client.client.emit(Events.MessageCreate, message as never);
@@ -1964,7 +2378,7 @@ describe('/roll story gateway', () => {
       mentions: { has: () => false },
       attachments: new Map(),
       reference: null,
-      channel: { isSendable: () => true, send },
+      channel: { isThread: () => false, isSendable: () => true, send },
     };
 
     client.client.emit(Events.MessageCreate, message as never);

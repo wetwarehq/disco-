@@ -195,6 +195,11 @@ export const COMMANDS = [
         ),
     )
     .addStringOption((option) => option.setName('repo').setDescription('Allowed target repository, owner/repo')),
+  new SlashCommandBuilder()
+    .setName('explore')
+    .setDescription('Start an automatic conversation in a new thread')
+    .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
+  new SlashCommandBuilder().setName('stop').setDescription('Stop automatic replies in this explore thread'),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {

@@ -46,6 +46,59 @@ describe('Queue', () => {
     expect(q.claim(2)!.envelope.id).toBe('2');
   });
 
+  it('keeps automatic replies ordered within an explore thread', () => {
+    const q = new Queue(':memory:');
+    const threadMessage = (id: string): Envelope =>
+      env(id, { channelId: 'thread-1', parentChannelId: 'channel-1', threadId: 'thread-1' });
+    q.enqueue(threadMessage('first'));
+    q.enqueue(threadMessage('second'));
+
+    const first = q.claim(4)!;
+    expect(first.envelope.id).toBe('first');
+    expect(q.claim(4)).toBeNull();
+    q.done(first.rowid);
+    expect(q.claim(4)?.envelope.id).toBe('second');
+    q.close();
+  });
+
+  it('cancels queued automatic explore turns but preserves running and mentioned jobs', () => {
+    const q = new Queue(':memory:');
+    const thread = {
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    };
+    const threadMessage = (id: string, explore = true): Envelope =>
+      env(id, {
+        channelId: 'thread-1',
+        parentChannelId: 'channel-1',
+        threadId: 'thread-1',
+        ...(explore ? { explore: true } : {}),
+      });
+
+    q.startExploreThread(thread);
+    q.enqueue(threadMessage('running'));
+    const running = q.claim(1)!;
+    q.enqueue(threadMessage('queued-auto-1'));
+    q.enqueue(threadMessage('queued-auto-2'));
+
+    expect(q.stopExploreThread('thread-1')).toBe(true);
+    q.done(running.rowid);
+    expect(q.claim(1)).toBeNull();
+
+    q.startExploreThread(thread);
+    q.enqueue(threadMessage('running-2'));
+    const running2 = q.claim(1)!;
+    q.enqueue(threadMessage('queued-auto-3'));
+    q.enqueue(threadMessage('queued-mentioned', false));
+    expect(q.stopExploreThread('thread-1')).toBe(true);
+    q.done(running2.rowid);
+    expect(q.claim(1)?.envelope.id).toBe('queued-mentioned');
+    q.close();
+  });
+
   it('fails interrupted runs instead of re-executing, and resumes deliveries', () => {
     const q = new Queue(':memory:');
     q.enqueue(env('1'));
@@ -74,6 +127,57 @@ describe('Queue', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('persists explore threads across queue restarts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'queue-explore-reopen-'));
+    const path = join(dir, 'queue.db');
+    const thread = {
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    };
+    try {
+      const original = new Queue(path);
+      original.startExploreThread(thread);
+      expect(original.getExploreThread(thread.threadId)).toEqual(thread);
+      original.close();
+
+      const reopened = new Queue(path);
+      expect(reopened.getExploreThread(thread.threadId)).toEqual(thread);
+      expect(reopened.stopExploreThread(thread.threadId)).toBe(true);
+      expect(reopened.getExploreThread(thread.threadId)).toBeNull();
+      reopened.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('expires explore threads after 24 hours without activity', () => {
+    const q = new Queue(':memory:');
+    const now = 1_700_000_000_000;
+    q.startExploreThread({
+      threadId: 'old',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: now - 24 * 60 * 60 * 1000,
+    });
+    q.startExploreThread({
+      threadId: 'active',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: now - 24 * 60 * 60 * 1000 + 1,
+    });
+
+    expect(q.getExploreThread('old', now)).toBeNull();
+    expect(q.getExploreThread('active', now)?.threadId).toBe('active');
+    expect(q.touchExploreThread('active', now)).toBe(true);
+    expect(q.getExploreThread('active', now)?.lastActivity).toBe(now);
+    q.close();
   });
 
   it('rolls back a failed claim transaction', () => {

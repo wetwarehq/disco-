@@ -29,6 +29,8 @@ describe('COMMANDS', () => {
       'check',
       'build',
       'recurse',
+      'explore',
+      'stop',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
@@ -163,6 +165,10 @@ describe('COMMANDS', () => {
       },
       { name: 'repo', type: ApplicationCommandOptionType.String },
     ]);
+    expect(COMMANDS[15]!.options).toMatchObject([
+      { name: 'topic', type: ApplicationCommandOptionType.String, max_length: 500 },
+    ]);
+    expect(COMMANDS[16]!.options).toEqual([]);
     expect(ISSUE_ID.test('WET-198')).toBe(true);
     expect(ISSUE_ID.test('wet198')).toBe(false);
     expect(ISSUE_ID.test('WET-')).toBe(false);
@@ -176,7 +182,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(15);
+    expect(registrar.create).toHaveBeenCalledTimes(17);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -186,7 +192,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(15);
+    expect(create).toHaveBeenCalledTimes(17);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -204,7 +210,7 @@ describe('registerCommands', () => {
     });
     expect(remove).toHaveBeenCalledOnce();
     expect(remove).toHaveBeenCalledWith('legacy');
-    expect(create).toHaveBeenCalledTimes(15);
+    expect(create).toHaveBeenCalledTimes(17);
   });
 });
 

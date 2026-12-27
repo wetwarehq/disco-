@@ -9,6 +9,16 @@ export interface Job {
   sent: number;
 }
 
+export interface ExploreThread {
+  threadId: string;
+  bot: string;
+  guildId: string;
+  startedBy: string;
+  lastActivity: number;
+}
+
+const EXPLORE_TTL_MS = 24 * 60 * 60 * 1000;
+
 interface EphemeralJob {
   job: Job;
   lane: string;
@@ -42,7 +52,15 @@ export class Queue {
       error TEXT,
       created_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
-    CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, lane);`);
+    CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, lane);
+    CREATE TABLE IF NOT EXISTS explore_threads(
+      thread_id TEXT PRIMARY KEY,
+      bot TEXT,
+      guild_id TEXT,
+      started_by TEXT,
+      last_activity INTEGER
+    );`);
+    this.expireExploreThreads();
     const queued = this.db
       .prepare("SELECT rowid FROM jobs WHERE state = 'queued' ORDER BY rowid")
       .all() as { rowid: number }[];
@@ -166,6 +184,79 @@ export class Queue {
       return;
     }
     this.db.prepare("UPDATE jobs SET state = 'failed', error = ? WHERE rowid = ?").run(error, rowid);
+  }
+
+  startExploreThread(thread: ExploreThread): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO explore_threads
+          (thread_id, bot, guild_id, started_by, last_activity)
+          VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(thread.threadId, thread.bot, thread.guildId, thread.startedBy, thread.lastActivity);
+  }
+
+  getExploreThread(threadId: string, now = Date.now()): ExploreThread | null {
+    const row = this.db
+      .prepare(
+        `SELECT thread_id, bot, guild_id, started_by, last_activity
+         FROM explore_threads WHERE thread_id = ?`,
+      )
+      .get(threadId) as
+      | { thread_id: string; bot: string; guild_id: string; started_by: string; last_activity: number }
+      | undefined;
+    if (!row) return null;
+    if (row.last_activity <= now - EXPLORE_TTL_MS) {
+      this.stopExploreThread(threadId);
+      return null;
+    }
+    return {
+      threadId: row.thread_id,
+      bot: row.bot,
+      guildId: row.guild_id,
+      startedBy: row.started_by,
+      lastActivity: row.last_activity,
+    };
+  }
+
+  touchExploreThread(threadId: string, now = Date.now()): boolean {
+    if (!this.getExploreThread(threadId, now)) return false;
+    const result = this.db
+      .prepare('UPDATE explore_threads SET last_activity = ? WHERE thread_id = ?')
+      .run(now, threadId);
+    return result.changes === 1;
+  }
+
+  stopExploreThread(threadId: string): boolean {
+    return this.transaction(() => {
+      const result = this.db.prepare('DELETE FROM explore_threads WHERE thread_id = ?').run(threadId);
+      this.discardQueuedExplore(threadId);
+      return result.changes === 1;
+    });
+  }
+
+  private discardQueuedExplore(threadId: string): void {
+    const rows = this.db
+      .prepare("SELECT rowid, envelope FROM jobs WHERE state = 'queued' ORDER BY rowid")
+      .all() as { rowid: number; envelope: string }[];
+    for (const row of rows) {
+      let envelope: Envelope;
+      try {
+        envelope = JSON.parse(row.envelope) as Envelope;
+      } catch {
+        continue;
+      }
+      if (envelope.explore !== true || envelope.threadId !== threadId) continue;
+      const result = this.db.prepare("DELETE FROM jobs WHERE rowid = ? AND state = 'queued'").run(row.rowid);
+      if (Number(result.changes) === 1) this.dbSequence.delete(row.rowid);
+    }
+  }
+
+  expireExploreThreads(now = Date.now()): number {
+    const result = this.db
+      .prepare('DELETE FROM explore_threads WHERE last_activity <= ?')
+      .run(now - EXPLORE_TTL_MS);
+    return Number(result.changes);
   }
 
   /** Call once at startup. Returns interrupted runs (now failed) and deliveries to resume. */

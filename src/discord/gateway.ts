@@ -52,6 +52,7 @@ import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } fr
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
+import type { ExploreThread, Queue } from '../queue/queue.js';
 import type { RecurseService, RecurseThread } from '../tools/recurse.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
 import {
@@ -430,6 +431,11 @@ export class BotClient {
     private parse: ((url: string) => Promise<ParseResult>) | null = null,
     private rollStory: RollStoryService | null = null,
     private recurse: Pick<RecurseService, 'start' | 'preflight'> | null = null,
+    private exploreThreads: Pick<
+      Queue,
+      'startExploreThread' | 'getExploreThread' | 'touchExploreThread' | 'stopExploreThread'
+    > | null = null,
+    private routesWithoutMention: (e: Envelope) => boolean = () => false,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -452,9 +458,41 @@ export class BotClient {
     this.client.on(Events.MessageCreate, (m) => {
       // Bots never trigger each other through channel messages; handoffs go through the queue.
       if (m.author.bot || m.system) return;
+      const exploreThread = m.channel.isThread()
+        ? this.exploreThreads?.getExploreThread(m.channelId) ?? null
+        : null;
+      if (exploreThread) this.exploreThreads?.touchExploreThread(m.channelId);
       const handleNormally = () => {
         const me = this.client.user;
         const mentioned = me ? m.mentions.has(me, { ignoreEveryone: true, ignoreRoles: true }) : false;
+        if (mentioned && exploreThread && /^stop[.!?]?$/i.test(stripMentions(m.content).trim())) {
+          if (this.routesWithoutMention(toEnvelope(this.bot.name, m))) {
+            if (m.channel.isSendable()) {
+              void m.reply({
+                content: "This channel always replies; cruise control can't be turned off here.",
+                allowedMentions: { parse: [] },
+              }).catch(this.onError);
+            }
+            return;
+          }
+          this.exploreThreads?.stopExploreThread(m.channelId);
+          if (m.channel.isSendable()) {
+            void m.reply({
+              content: 'Cruise control off. Mention me to continue.',
+              allowedMentions: { parse: [] },
+            }).catch(this.onError);
+          }
+          return;
+        }
+        if (!mentioned && m.reference?.messageId) {
+          void this.personaReply(m, m.reference.messageId).catch(() => {});
+          return;
+        }
+        if (exploreThread && exploreThread.bot !== this.bot.name && !mentioned) return;
+        if (!mentioned && exploreThread?.bot === this.bot.name) {
+          this.onMessage({ ...toEnvelope(this.bot.name, m), explore: true }, true);
+          return;
+        }
         const cmd = mentioned ? voiceCommand(m.content) : null;
         if (cmd) {
           if (!m.channel.isSendable()) return;
@@ -525,10 +563,6 @@ export class BotClient {
               allowedMentions: { parse: [] },
             });
           return void this.runImageRequest(m.author.id, imageInput, m.channelId, acknowledge, reply).catch(this.onError);
-        }
-        if (!mentioned && m.reference?.messageId) {
-          void this.personaReply(m, m.reference.messageId).catch(() => {});
-          return;
         }
         const linearRequest = stripMentions(m.content);
         if (
@@ -1106,6 +1140,16 @@ export class BotClient {
   }
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (interaction.commandName === 'explore') {
+      await this.handleExploreCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'stop') {
+      await this.handleStopCommand(interaction);
+      return;
+    }
+
     if (
       interaction.commandName === 'explain' ||
       interaction.commandName === 'check' ||
@@ -1539,6 +1583,151 @@ export class BotClient {
     } finally {
       linearWriteUsers.delete(message.author.id);
     }
+  }
+
+  private async handleExploreCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!interaction.guildId) {
+      await interaction.reply({
+        content: 'DMs already reply to every message.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (this.voice.has(interaction.guildId)) {
+      await interaction.reply({
+        content: 'Cruise control is unavailable in voice mode.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const channel = interaction.channel;
+    const thread = channel?.isThread() ? channel : null;
+    const routeProbe = slashEnvelope(this.bot.name, {
+      id: interaction.id,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      parentId: thread?.parentId ?? interaction.channelId,
+      isThread: thread !== null,
+      userId: interaction.user.id,
+      userName: interaction.user.username,
+      prompt: '',
+    });
+    if (this.routesWithoutMention(routeProbe)) {
+      await interaction.reply({
+        content: 'This channel already replies to every message.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (!this.exploreThreads) {
+      await interaction.reply({
+        content: 'Cruise control is unavailable.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const permissions = interaction.appPermissions;
+    if (
+      !channel ||
+      !channel.isTextBased() ||
+      channel.isThread() ||
+      !channel.isSendable() ||
+      permissions?.has(PermissionFlagsBits.SendMessages) !== true ||
+      permissions?.has(PermissionFlagsBits.CreatePublicThreads) !== true ||
+      permissions?.has(PermissionFlagsBits.SendMessagesInThreads) !== true
+    ) {
+      await interaction.reply({
+        content: "I can't create an explore thread in this channel.",
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const topic = interaction.options.getString('topic')?.trim() ?? '';
+    const subject = topic || 'Explore';
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    let starter: Message | null = null;
+    let threadId: string;
+    try {
+      starter = await channel.send({
+        content: topic ? `Explore: ${topic}` : 'Cruise control is on.',
+        allowedMentions: { parse: [] },
+      });
+      let name = fallbackThreadName(subject);
+      if (this.nameThread) {
+        try {
+          name = await this.nameThread(subject);
+        } catch {
+          name = fallbackThreadName(subject);
+        }
+      }
+      const thread = await starter.startThread({ name: name.slice(0, 100), autoArchiveDuration: 1440 });
+      threadId = thread.id;
+      this.exploreThreads.startExploreThread({
+        threadId,
+        bot: this.bot.name,
+        guildId: interaction.guildId,
+        startedBy: interaction.user.id,
+        lastActivity: Date.now(),
+      });
+    } catch (error) {
+      if (starter) await starter.delete().catch(() => {});
+      await interaction.editReply({
+        content: `Couldn't create explore thread: ${errorMessage(error)}`,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    await interaction.editReply({
+      content: `Cruise control on. <#${threadId}>`,
+      allowedMentions: { parse: [] },
+    });
+  }
+
+  private async handleStopCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const channel = interaction.channel;
+    const thread = channel?.isThread() ? channel : null;
+    const threadId = thread?.id ?? null;
+    const exploreThreads = this.exploreThreads;
+    const exploreThread = threadId ? exploreThreads?.getExploreThread(threadId) : null;
+    if (!threadId || !exploreThread || !exploreThreads) {
+      await interaction.reply({
+        content: 'No cruise control here.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const routeProbe = slashEnvelope(this.bot.name, {
+      id: interaction.id,
+      guildId: interaction.guildId,
+      channelId: threadId,
+      parentId: thread?.parentId ?? threadId,
+      isThread: true,
+      userId: interaction.user.id,
+      userName: interaction.user.username,
+      prompt: 'stop',
+    });
+    if (exploreThread.bot === this.bot.name && this.routesWithoutMention(routeProbe)) {
+      await interaction.reply({
+        content: "This channel always replies; cruise control can't be turned off here.",
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    exploreThreads.stopExploreThread(threadId);
+    await interaction.reply({
+      content: 'Cruise control off. Mention me to continue.',
+      allowedMentions: { parse: [] },
+    });
   }
 
   private async handleResearchCommand(interaction: ChatInputCommandInteraction): Promise<void> {

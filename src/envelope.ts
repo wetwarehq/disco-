@@ -23,6 +23,8 @@ export interface Envelope {
   voice?: boolean;
   /** This turn exists only in memory and is discarded after the reply. */
   ephemeral?: boolean;
+  /** Automatic /explore turn; queued instances can be cancelled by /stop. */
+  explore?: boolean;
   /** Number of bot/persona handoffs that produced this envelope. */
   hops: number;
 }
