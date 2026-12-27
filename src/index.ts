@@ -662,6 +662,7 @@ async function run(job: Job): Promise<void> {
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
     if (e.voice && visible) void bot.say(e.channelId, visible, e.ephemeral);
+    let appliedDirectives = 0;
     if (emoted.directives.length && e.messageId) {
       for (const directive of emoted.directives) {
         try {
@@ -670,6 +671,7 @@ async function run(job: Job): Promise<void> {
           } else {
             await bot.unreactFromMessage(e.channelId, e.messageId, directive.emoji);
           }
+          appliedDirectives += 1;
         } catch (error) {
           log('emote directive failed', {
             bot: e.bot,
@@ -682,8 +684,12 @@ async function run(job: Job): Promise<void> {
     }
     if (text.trim() || emoted.directives.length === 0) {
       await deliver(job, text, 0);
-    } else {
+    } else if (appliedDirectives > 0) {
       queue.done(job.rowid);
+    } else {
+      const fallback = 'Could not apply the requested emoji reaction to this message.';
+      queue.setResponse(job.rowid, fallback);
+      await deliver(job, fallback, 0);
     }
     const activeRoom = e.ephemeral
       ? null
