@@ -313,10 +313,10 @@ describe('LinearClient', () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const client = new LinearClient('key', responder([
       { data: { issue: { id: 'issue-id', identifier: 'WET-198', url: 'https://linear.app/issue/WET-198', team: { key: 'WET' } } } },
-      { data: { states: { nodes: [{ id: 'state-id', name: 'In Review' }, { id: 'todo-id', name: 'Todo' }] } } },
+      { data: { workflowStates: { nodes: [{ id: 'state-id', name: 'In Review' }, { id: 'todo-id', name: 'Todo' }] } } },
       { data: { users: { nodes: [{ id: 'user-id', name: 'mc', displayName: 'Micah', email: 'mc@example.test', active: true }] } } },
-      { data: { labels: { nodes: [{ id: 'bug-id', name: 'Bug', team: { key: 'WET' } }] } } },
-      { data: { labels: { nodes: [{ id: 'infra-id', name: 'Infra', team: null }] } } },
+      { data: { issueLabels: { nodes: [{ id: 'bug-id', name: 'Bug', team: { key: 'WET' } }] } } },
+      { data: { issueLabels: { nodes: [{ id: 'infra-id', name: 'Infra', team: null }] } } },
       { data: { issueUpdate: { success: true, issue: { identifier: 'WET-198', url: 'https://linear.app/issue/WET-198' } } } },
     ], calls));
 
@@ -350,9 +350,11 @@ describe('LinearClient', () => {
         'parent → none',
       ],
     });
+    expect(callBody(calls, 1).query).toContain('workflowStates(');
     expect(callBody(calls, 1).variables).toEqual({ team: 'WET', first: 100 });
     expect(callBody(calls, 2).variables).toEqual({ first: 250 });
     expect(callBody(calls, 3).variables).toEqual({ filter: { team: { key: { eq: 'WET' } } }, first: 250 });
+    expect(callBody(calls, 3).query).toContain('issueLabels(');
     expect(callBody(calls, 4).variables).toEqual({ filter: { team: { null: true } }, first: 250 });
     expect(callBody(calls, 5).variables).toEqual({
       id: 'issue-id',
@@ -402,7 +404,7 @@ describe('LinearClient', () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const client = new LinearClient('key', responder([
       { data: { issue: { id: 'issue-id', identifier: 'WET-198', url: 'https://linear.app/issue/WET-198', team: { key: 'WET' } } } },
-      { data: { states: { nodes: [{ id: 'backlog', name: 'Backlog' }, { id: 'todo', name: 'Todo' }] } } },
+      { data: { workflowStates: { nodes: [{ id: 'backlog', name: 'Backlog' }, { id: 'todo', name: 'Todo' }] } } },
     ], calls));
 
     await expect(client.update('WET-198', { state: 'Reveiw' })).rejects.toMatchObject({

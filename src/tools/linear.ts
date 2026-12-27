@@ -62,7 +62,7 @@ const LIST_ISSUES = `query($filter: IssueFilter, $first: Int!) {
 }`;
 
 const GET_STATES = `query($team: String!, $first: Int!) {
-  states(filter: { team: { key: { eq: $team } } }, first: $first) { nodes { id name } }
+  workflowStates(filter: { team: { key: { eq: $team } } }, first: $first) { nodes { id name } }
 }`;
 
 const GET_ACTIVE_USERS = `query($first: Int!) {
@@ -70,7 +70,7 @@ const GET_ACTIVE_USERS = `query($first: Int!) {
 }`;
 
 const GET_LABELS = `query($filter: IssueLabelFilter, $first: Int!) {
-  labels(filter: $filter, first: $first) { nodes { id name team { key } } }
+  issueLabels(filter: $filter, first: $first) { nodes { id name team { key } } }
 }`;
 
 const GET_PROJECTS = `query($filter: ProjectFilter, $first: Int!) {
@@ -675,7 +675,7 @@ export class LinearClient {
 
   private async resolveState(teamKey: string, name: string): Promise<ResolvedNamedEntity> {
     const data = await request(this.fetchFn, this.apiKey, GET_STATES, { team: teamKey, first: 100 });
-    const states = nodes(data.states).flatMap((state) => {
+    const states = nodes(data.workflowStates).flatMap((state) => {
       const id = stringField(state.id);
       const stateName = stringField(state.name);
       return id && stateName ? [{ id, name: stateName }] : [];
@@ -725,7 +725,7 @@ export class LinearClient {
       request(this.fetchFn, this.apiKey, GET_LABELS, { filter: { team: { null: true } }, first: 250 }),
     ]);
     const mapLabels = (data: Record<string, unknown>) =>
-      nodes(data.labels).flatMap((label) => {
+      nodes(data.issueLabels).flatMap((label) => {
         const id = stringField(label.id);
         const name = stringField(label.name);
         return id && name ? [{ id, name }] : [];
