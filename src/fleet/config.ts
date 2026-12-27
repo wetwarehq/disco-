@@ -4,6 +4,19 @@ import { HARNESSES, type HarnessName } from '../agent/harness.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
+import type { VenueName } from '../tools/invest/types.js';
+import { ALL_VENUES } from '../tools/invest/types.js';
+
+export interface InvestIntegrationConfig {
+  allowedUsers?: string[];
+  venues?: VenueName[];
+  maxTradeUsd?: number;
+  maxDailyUsd?: number;
+  approvalTtlSec?: number;
+  coinbasePortfolioId?: string;
+  evmRpcUrl?: string;
+  solanaRpcUrl?: string;
+}
 
 export type TaskModels = Partial<Record<Task, string>>;
 export const DEFAULT_SPEC_OWNERS = ['wetwarehq', 'wetwareorg'] as const;
@@ -83,6 +96,7 @@ export interface FleetConfig {
     specOwners?: string[];
     linear?: { eventsChannelId?: string; users?: Record<string, string> };
     github?: { eventsChannelId?: string; repos?: string[] };
+    invest?: InvestIntegrationConfig;
     ensemble?: EnsembleConfig;
   };
   defaults: {
@@ -143,6 +157,20 @@ export interface Runtime {
   ttsUrl?: string;
   ttsKey?: string;
   ttsUrlVoice: string;
+  coinbaseApiKeyName?: string;
+  coinbaseApiPrivateKey?: string;
+  coinbasePortfolioId?: string;
+  hyperliquidPrivateKey?: string;
+  hyperliquidAccountAddress?: string;
+  krakenApiKey?: string;
+  krakenApiSecret?: string;
+  discoWalletEvmKey?: string;
+  discoWalletSolanaKey?: string;
+  evmRpcUrl?: string;
+  solanaRpcUrl?: string;
+  rainbowSwapApiUrl?: string;
+  rainbowSwapApiKey?: string;
+  walletConnectOrigin?: string;
 }
 
 export function parseFleet(raw: unknown): FleetConfig {
@@ -198,6 +226,39 @@ export function parseFleet(raw: unknown): FleetConfig {
   if (githubRepos !== undefined && (!Array.isArray(githubRepos) || githubRepos.some((repo) => !isGitHubRepo(repo)))) {
     throw new Error('fleet: "integrations.github.repos" must contain owner/repo values');
   }
+  const investIntegration = r.integrations?.invest;
+  if (
+    investIntegration !== undefined &&
+    (!investIntegration || typeof investIntegration !== 'object' || Array.isArray(investIntegration))
+  ) {
+    throw new Error('fleet: "integrations.invest" must be an object');
+  }
+  if (
+    investIntegration?.allowedUsers !== undefined &&
+    (!Array.isArray(investIntegration.allowedUsers) ||
+      investIntegration.allowedUsers.some((id) => typeof id !== 'string' || !/^\d+$/.test(id)))
+  ) {
+    throw new Error('fleet: "integrations.invest.allowedUsers" must contain Discord user IDs (digits)');
+  }
+  if (
+    investIntegration?.venues !== undefined &&
+    (!Array.isArray(investIntegration.venues) ||
+      investIntegration.venues.some((v) => !(ALL_VENUES as readonly string[]).includes(v)))
+  ) {
+    throw new Error(`fleet: "integrations.invest.venues" must contain valid venues (${ALL_VENUES.join(', ')})`);
+  }
+  if (
+    investIntegration?.maxTradeUsd !== undefined &&
+    (typeof investIntegration.maxTradeUsd !== 'number' || !Number.isFinite(investIntegration.maxTradeUsd) || investIntegration.maxTradeUsd <= 0)
+  ) {
+    throw new Error('fleet: "integrations.invest.maxTradeUsd" must be a positive number');
+  }
+  if (
+    investIntegration?.maxDailyUsd !== undefined &&
+    (typeof investIntegration.maxDailyUsd !== 'number' || !Number.isFinite(investIntegration.maxDailyUsd) || investIntegration.maxDailyUsd <= 0)
+  ) {
+    throw new Error('fleet: "integrations.invest.maxDailyUsd" must be a positive number');
+  }
   const ensembleIntegration = r.integrations?.ensemble;
   if (
     ensembleIntegration !== undefined &&
@@ -242,6 +303,7 @@ export function parseFleet(raw: unknown): FleetConfig {
           },
         }
       : {}),
+    ...(investIntegration !== undefined ? { invest: investIntegration } : {}),
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
@@ -262,7 +324,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     if (provider !== 'producer') validateProviderModels(model, /^(?:openrouter|kling|openart)\//, 'video');
   }
   for (const model of Object.values(r.defaults?.image ?? {})) {
-    validateProviderModels(model, /^openart\//, 'image');
+    validateProviderModels(model, /^(?:openart|openrouter)\//, 'image');
   }
   const bots: BotConfig[] = inputBots.map((bot) => ({
     ...bot,
@@ -327,9 +389,10 @@ export function parseFleet(raw: unknown): FleetConfig {
         anime: r.defaults?.video?.anime ?? ['openart/kling-4-5-preview', 'kling/kling-4.5-preview'],
       },
       image: {
-        photoreal: r.defaults?.image?.photoreal ?? 'openart/muse-image-2',
-        pseudoreal: r.defaults?.image?.pseudoreal ?? 'openart/wan2-7-image',
-        anime: r.defaults?.image?.anime ?? 'openart/kling-image-4',
+        photoreal: r.defaults?.image?.photoreal ?? ['openart/muse-image-2', 'openrouter/google/gemini-3-pro-image'],
+        pseudoreal:
+          r.defaults?.image?.pseudoreal ?? ['openart/wan2-7-image', 'openrouter/google/gemini-3.1-flash-image'],
+        anime: r.defaults?.image?.anime ?? ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
       },
       specbases: r.defaults?.specbases ?? [],
       linearTeam: r.defaults?.linearTeam ?? null,
@@ -416,5 +479,19 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     ttsUrl: env.TTS_URL?.replace(/\/+$/, ''),
     ttsKey: env.TTS_KEY,
     ttsUrlVoice: env.TTS_URL_VOICE ?? 'conversational_a',
+    coinbaseApiKeyName: env.COINBASE_API_KEY_NAME,
+    coinbaseApiPrivateKey: env.COINBASE_API_PRIVATE_KEY,
+    coinbasePortfolioId: env.COINBASE_PORTFOLIO_ID,
+    hyperliquidPrivateKey: env.HYPERLIQUID_API_WALLET_PRIVATE_KEY,
+    hyperliquidAccountAddress: env.HYPERLIQUID_ACCOUNT_ADDRESS,
+    krakenApiKey: env.KRAKEN_API_KEY,
+    krakenApiSecret: env.KRAKEN_API_SECRET,
+    discoWalletEvmKey: env.DISCO_WALLET_EVM_KEY,
+    discoWalletSolanaKey: env.DISCO_WALLET_SOLANA_KEY,
+    evmRpcUrl: env.EVM_RPC_URL,
+    solanaRpcUrl: env.SOLANA_RPC_URL,
+    rainbowSwapApiUrl: env.RAINBOW_SWAP_API_URL,
+    rainbowSwapApiKey: env.RAINBOW_SWAP_API_KEY,
+    walletConnectOrigin: env.WALLET_CONNECT_ORIGIN?.replace(/\/+$/, ''),
   };
 }

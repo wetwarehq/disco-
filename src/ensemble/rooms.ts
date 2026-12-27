@@ -157,7 +157,8 @@ export class EnsembleManager {
     }
     const t = this.now();
     const participants = [input.createdBy];
-    const rustpadUrl = `${this.publicBaseUrl}/ensemble/pad/${encodeURIComponent(id)}`;
+    const rustpadDocId = `${id}-${randomBytes(4).toString('hex')}`;
+    const rustpadUrl = `${this.publicBaseUrl}/ensemble/pad/${encodeURIComponent(rustpadDocId)}`;
     const topic = input.topic?.trim() ? input.topic.trim().slice(0, 300) : null;
     this.db
       .prepare(`
@@ -177,7 +178,7 @@ export class EnsembleManager {
         t,
         t + this.roomTtlMs,
         JSON.stringify(participants),
-        id,
+        rustpadDocId,
         rustpadUrl,
       );
     return this.get(id)!;
@@ -195,9 +196,12 @@ export class EnsembleManager {
       threadId !== null
         ? this.db
             .prepare(
-              `SELECT * FROM ensemble_rooms WHERE channel_id = ? AND thread_id = ? AND status = 'active' ORDER BY updated_at DESC LIMIT 1`,
+              `SELECT * FROM ensemble_rooms
+               WHERE ((channel_id = ? AND thread_id = ?) OR (channel_id = ? AND thread_id IS NULL))
+                 AND status = 'active'
+               ORDER BY updated_at DESC LIMIT 1`,
             )
-            .get(channelId, threadId)
+            .get(channelId, threadId, threadId)
         : this.db
             .prepare(
               `SELECT * FROM ensemble_rooms WHERE channel_id = ? AND thread_id IS NULL AND status = 'active' ORDER BY updated_at DESC LIMIT 1`,
@@ -369,14 +373,24 @@ export function formatEnsembleRoom(room: EnsembleRoom): string {
   return lines.join('\n');
 }
 
-export function formatEnsembleRoomList(rooms: EnsembleRoom[]): string {
+export function formatEnsembleRoomList(rooms: EnsembleRoom[], maxLength = 1900): string {
   if (rooms.length === 0) return 'No active ensemble rooms.';
-  return rooms
-    .map(
-      (r) =>
-        `- \`${r.id}\` (${r.status}, ${r.participants.length} participant${r.participants.length === 1 ? '' : 's'})${r.topic ? ` — ${r.topic}` : ''}`,
-    )
-    .join('\n');
+  const lines: string[] = [];
+  let total = 0;
+  for (let i = 0; i < rooms.length; i++) {
+    const r = rooms[i]!;
+    const topic = r.topic && r.topic.length > 100 ? `${r.topic.slice(0, 97)}...` : r.topic;
+    const line = `- \`${r.id}\` (${r.status}, ${r.participants.length} participant${r.participants.length === 1 ? '' : 's'})${topic ? ` — ${topic}` : ''}`;
+    const remaining = rooms.length - i;
+    const suffix = `\n…and ${remaining} more`;
+    if (lines.length > 0 && total + 1 + line.length + suffix.length > maxLength) {
+      lines.push(`…and ${remaining} more`);
+      break;
+    }
+    lines.push(line);
+    total += (lines.length > 1 ? 1 : 0) + line.length;
+  }
+  return lines.join('\n').slice(0, maxLength);
 }
 
 export function ensembleTurnContext(room: EnsembleRoom): string {

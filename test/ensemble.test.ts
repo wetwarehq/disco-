@@ -18,13 +18,37 @@ import {
 import { parseFleet } from '../src/fleet/config.js';
 import { createHttpServer } from '../src/http/server.js';
 
-function createFakeSocket(initialOps: unknown[] = [], sent: string[] = []): (url: string) => WebSocketLike {
+function createFakeSocket(
+  initialOps: unknown[] = [],
+  sent: string[] = [],
+  options: { sendInitialHistory?: boolean; ackEdits?: boolean } = {},
+): (url: string) => WebSocketLike {
+  const sendInitialHistory = options.sendInitialHistory ?? true;
+  const ackEdits = options.ackEdits ?? true;
   return () => {
     const listeners: Record<string, Array<(event: { data: unknown }) => void>> = {};
+    let rev = initialOps.length;
+    const emit = (type: string, payload: { data: unknown }) => {
+      for (const fn of listeners[type] ?? []) fn(payload);
+    };
     const ws: WebSocketLike = {
       readyState: 1,
       send(data: string) {
         sent.push(data);
+        const parsed = JSON.parse(data) as { Edit?: { revision: number; operation: unknown[] } };
+        if (parsed.Edit) {
+          if (ackEdits) {
+            const start = rev;
+            rev += 1;
+            queueMicrotask(() => {
+              emit('message', { data: JSON.stringify({ History: { start, operations: [parsed.Edit!.operation] } }) });
+            });
+          } else {
+            queueMicrotask(() => {
+              emit('close', { data: undefined });
+            });
+          }
+        }
       },
       close() {
         // noop
@@ -33,10 +57,10 @@ function createFakeSocket(initialOps: unknown[] = [], sent: string[] = []): (url
         listeners[type] = [...(listeners[type] ?? []), listener];
         if (type === 'message') {
           queueMicrotask(() => {
-            for (const fn of listeners.message ?? []) {
-              fn({ data: JSON.stringify({ Identity: 42 }) });
-              fn({ data: JSON.stringify({ Language: 'markdown' }) });
-              fn({ data: JSON.stringify({ History: { start: 0, operations: initialOps } }) });
+            emit('message', { data: JSON.stringify({ Identity: 42 }) });
+            emit('message', { data: JSON.stringify({ Language: 'markdown' }) });
+            if (sendInitialHistory) {
+              emit('message', { data: JSON.stringify({ History: { start: 0, operations: initialOps } }) });
             }
           });
         }
@@ -47,10 +71,15 @@ function createFakeSocket(initialOps: unknown[] = [], sent: string[] = []): (url
 }
 
 describe('rustpad OT protocol', () => {
-  it('applies retain, insert, and delete components', () => {
+  it('applies retain, insert, and delete components using Unicode code points (emoji-safe)', () => {
     expect(applyOtOperation('', ['hello world'])).toBe('hello world');
     expect(applyOtOperation('hello world', [6, 'disco', -5])).toBe('hello disco');
     expect(applyOtOperation('abcdef', [2, -2, 'XY', 2])).toBe('abXYef');
+    // '🪩' is 1 Unicode scalar value (2 UTF-16 code units)
+    expect(applyOtOperation('🪩 hi', [1, '!', 3])).toBe('🪩! hi');
+    const emojiAppend = buildAppendOperation('🪩 hi', ' ok');
+    expect(emojiAppend).toEqual([4, ' ok']);
+    expect(applyOtOperation('🪩 hi', emojiAppend)).toBe('🪩 hi ok');
   });
 
   it('rejects out-of-bounds OT operations', () => {
@@ -72,7 +101,7 @@ describe('rustpad OT protocol', () => {
     );
   });
 
-  it('reads and appends through RustpadClient', async () => {
+  it('reads and appends through RustpadClient, including untouched pads and rejected edits', async () => {
     const sent: string[] = [];
     const client = new RustpadClient('http://127.0.0.1:3030', {
       createSocket: createFakeSocket([['# Spec\n']], sent),
@@ -87,6 +116,24 @@ describe('rustpad OT protocol', () => {
     expect(sent).toHaveLength(1);
     const edit = JSON.parse(sent[0]!);
     expect(edit.Edit.revision).toBe(1);
+
+    // Untouched pad where Rustpad sends Identity without History
+    const emptySent: string[] = [];
+    const emptyClient = new RustpadClient('http://127.0.0.1:3030', {
+      createSocket: createFakeSocket([], emptySent, { sendInitialHistory: false }),
+      emptyHistoryGraceMs: 5,
+    });
+    const emptySnap = await emptyClient.read('ens-new');
+    expect(emptySnap.text).toBe('');
+    const firstWrite = await emptyClient.append('ens-new', 'First line');
+    expect(firstWrite.revision).toBe(1);
+    expect(firstWrite.text).toBe('First line');
+
+    // Rejected edit (server closes without echoing History)
+    const rejectedClient = new RustpadClient('http://127.0.0.1:3030', {
+      createSocket: createFakeSocket([['seed']], [], { ackEdits: false }),
+    });
+    await expect(rejectedClient.append('ens-rej', 'dropped')).rejects.toThrow(/closed before confirmation/);
   });
 });
 
@@ -101,8 +148,19 @@ describe('EnsembleManager', () => {
     });
     const room = manager.create({ channelId: '100', topic: 'Architecture', createdBy: 'mc', roomId: 'ens-alpha' });
     expect(room.id).toBe('ens-alpha');
-    expect(room.rustpadUrl).toBe('https://apps.getwetware.xyz/ensemble/pad/ens-alpha');
+    expect(room.rustpadDocId).toMatch(/^ens-alpha-[0-9a-f]{8}$/);
+    expect(room.rustpadUrl).toBe(`https://apps.getwetware.xyz/ensemble/pad/${room.rustpadDocId}`);
     expect(manager.findByChannel('100')?.id).toBe('ens-alpha');
+
+    // Recreated room slug gets a fresh Rustpad document ID
+    manager.close('ens-alpha');
+    const recreated = manager.create({ channelId: '100', topic: 'Architecture', createdBy: 'mc', roomId: 'ens-alpha' });
+    expect(recreated.rustpadDocId).not.toBe(room.rustpadDocId);
+
+    // Rooms created via /hook with --channel <threadId> are found in that thread
+    const hookThreadRoom = manager.create({ channelId: 'thread-999', createdBy: 'hook', roomId: 'ens-thread' });
+    expect(manager.findByChannel('parent-111', 'thread-999')?.id).toBe(hookThreadRoom.id);
+    manager.close('ens-thread');
 
     const attached = manager.attach('ens-alpha', 'engineer')!;
     expect(attached.participants).toEqual(['mc', 'engineer']);
@@ -112,6 +170,14 @@ describe('EnsembleManager', () => {
     manager.create({ channelId: '200', createdBy: 'mc', roomId: 'ens-beta' });
     expect(() => manager.create({ channelId: '300', createdBy: 'mc', roomId: 'ens-gamma' })).toThrow(/max active rooms/);
     expect(formatEnsembleRoomList(manager.list())).toContain('ens-beta');
+
+    // Long room lists stay within Discord's 2,000-character limit
+    const manyRooms = Array.from({ length: 20 }, (_, i) => ({
+      ...recreated,
+      id: `ens-long-${i}`,
+      topic: 'x'.repeat(300),
+    }));
+    expect(formatEnsembleRoomList(manyRooms).length).toBeLessThanOrEqual(1900);
 
     clock += 130_000;
     expect(manager.list()).toHaveLength(0);

@@ -72,6 +72,8 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `comment` | Linear `issue` and `text` |
 | `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
 | `recurse` | `feature`, `source` (`antigravity` or `prime-intellect`), optional allowed `repo` |
+| `invest` | `op` (`wallet`, `limits`, `balances`, `positions`, `orders`, `quote`, `status`), optional `venue` (`coinbase`, `rainbow`, `hyperliquid`), `asset`, `amount` (fixed or `%`), `side`, `quote`, `id` |
+| `flip` | `op` (`wallet`, `limits`, `balances`, `orders`, `quote`, `status`), optional `venue` (`kraken`, `phantom`), `asset`, `amount` (fixed or `%`), `side`, `quote`, `id` |
 | `image` | `prompt`, optional `style` |
 | `video` | `prompt`, optional `style` |
 
@@ -157,6 +159,14 @@ sudo -u disco -H env HOME=/opt/disco node dist/ledger-key.js --store /var/lib/di
 
 The command prints the public-key fingerprint and PEM, then seals the private key as `LEDGER_SIGNING_KEY`. It refuses to replace an existing key unless `--rotate` is provided. New ledger records use separate `.git1.sig` files and publish the matching public key under `ledger/recurse/keys/`.
 
+Provision Disco's host-sealed Local Agent Wallet keys (EVM + Solana) for `/invest` and `/flip`:
+
+```sh
+sudo -u disco -H env HOME=/opt/disco node dist/invest-key.js --store /var/lib/disco/keystore.sealed
+```
+
+This prints only the public EVM (`0x...`) and Solana (base58) addresses and seals `DISCO_WALLET_EVM_KEY` and `DISCO_WALLET_SOLANA_KEY` into `keystore.sealed`. Configure `integrations.invest` in `fleet.json` (`allowedUsers`, optional `maxTradeUsd` / `maxDailyUsd`, defaulting to `$50`). All `/invest` (Coinbase REST, Rainbow, Hyperliquid) and `/flip` (Kraken, Phantom) writes support fixed or `%` sizing, require explicit Discord button approval, refuse DM/temp mode, and keep venue/wallet secrets strictly host-side.
+
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
 ### Master key
@@ -220,7 +230,7 @@ The same operations are available from the authenticated hook as `{"cmd":"linear
 
 With `ALPHAXIV_API_KEY` set, `/research` sources also include alphaXiv `discover_papers` (arXiv, bioRxiv, medRxiv); it fails soft to arXiv only.
 
-Video generation uses `defaults.video` when configured; its defaults are Claude Opus for the producer, `["openart/muse-video-2", "openrouter/meta/muse-video-2"]` for photoreal, `["openart/happywan", "openrouter/alibaba/happywan"]` for pseudoreal, and `["openart/kling-4-5-preview", "kling/kling-4.5-preview"]` for anime. Providers are tried in array order, so direct providers are fallbacks. Image generation uses `defaults.image` and OpenArt models only: Muse Image 2, Wan 2.7 Image and Kling Image 4 are the photoreal, pseudoreal and anime defaults. The producer needs `OPENROUTER_API_KEY`; image generation also requires OpenArt CLI credentials, while video can use its configured direct-provider fallback. Set `OPENART_TOKEN` and optionally `OPENART_BIN` (default `openart`) to use OpenArt; otherwise the CLI may use OAuth credentials at `$OPENART_HOME/.openart/cli-credentials.json`. `OPENART_HOME` defaults to `${DATA_DIR}/openart`, isolating CLI credentials from a systemd service's protected home directory. The server needs the OpenArt CLI installed: `curl -fsSL https://raw.githubusercontent.com/OpenArt-AI/cli/main/install.sh | sh`. Video allows two fleet-wide generations, one in flight per user and a 60-second cooldown after completion. Image generation has a separate per-user guard and 30-second cooldown. Videos up to 10 MiB are attached directly; larger results are published as a mobile-friendly app when app publishing is enabled.
+Video generation uses `defaults.video` when configured; its defaults are Claude Opus for the producer, `["openart/muse-video-2", "openrouter/meta/muse-video-2"]` for photoreal, `["openart/happywan", "openrouter/alibaba/happywan"]` for pseudoreal, and `["openart/kling-4-5-preview", "kling/kling-4.5-preview"]` for anime. Providers are tried in array order, so direct providers are fallbacks. Image generation uses `defaults.image` with OpenArt first and OpenRouter as a fallback: Muse Image 2 / Gemini 3 Pro Image for photoreal, Wan 2.7 Image / Gemini 3.1 Flash Image for pseudoreal, and Kling Image 4 / Gemini 3.1 Flash Image for anime. Providers are tried in array order; OpenArt is skipped when its credentials are unavailable. The image producer needs `OPENROUTER_API_KEY`; OpenRouter image rendering uses the same key. Set `OPENART_TOKEN` and optionally `OPENART_BIN` (default `openart`) to use OpenArt; otherwise the CLI may use OAuth credentials at `$OPENART_HOME/.openart/cli-credentials.json`. `OPENART_HOME` defaults to `${DATA_DIR}/openart`, isolating CLI credentials from a systemd service's protected home directory. To use OpenArt, install the CLI on the server: `curl -fsSL https://raw.githubusercontent.com/OpenArt-AI/cli/main/install.sh | sh`. Video allows two fleet-wide generations, one in flight per user and a 60-second cooldown after completion. Image generation has a separate per-user guard and 30-second cooldown. Videos up to 10 MiB are attached directly; larger results are published as a mobile-friendly app when app publishing is enabled.
 
 Slash commands are registered one at a time with `commands.create`, never with a bulk `commands.set`, so Discord's Activities Entry Point `launch` command survives. Published apps retain their Launch in Discord and Open in browser buttons. Reply to a persona webhook message to send your next request directly to that persona.
 
