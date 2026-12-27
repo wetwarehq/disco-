@@ -231,7 +231,9 @@ describe('/ask permissions', () => {
       guildId: 'guild-1',
       channelId: 'channel-1',
       user: { id: 'user-1', username: 'alice' },
-      appPermissions: { has: vi.fn().mockReturnValue(false) },
+      appPermissions: {
+        has: vi.fn((permission) => permission !== PermissionFlagsBits.AttachFiles),
+      },
       channel: { isThread: () => false },
       options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
       reply: vi.fn().mockResolvedValue(undefined),
@@ -268,7 +270,9 @@ describe('/ask permissions', () => {
       guildId: 'guild-1',
       channelId: 'channel-1',
       user: { id: 'user-1', username: 'alice' },
-      appPermissions: { has: vi.fn().mockReturnValue(false) },
+      appPermissions: {
+        has: vi.fn((permission) => permission !== PermissionFlagsBits.AttachFiles),
+      },
       channel: { isThread: () => false },
       options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
       reply: vi.fn().mockResolvedValue(undefined),
