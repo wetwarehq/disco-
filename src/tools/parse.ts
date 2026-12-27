@@ -130,7 +130,14 @@ export async function crawl(
   for (const child of childDocuments) {
     if (!child) continue;
     try {
-      const key = canonicalPageUrl(child.url);
+      const finalUrl = new URL(child.url);
+      if (
+        (finalUrl.protocol !== 'http:' && finalUrl.protocol !== 'https:') ||
+        equivalentHost(finalUrl.hostname) !== host
+      ) {
+        continue;
+      }
+      const key = canonicalPageUrl(finalUrl.href);
       if (seenPages.has(key)) continue;
       seenPages.add(key);
       pages.push(parseDocument(child));

@@ -146,6 +146,23 @@ describe('crawl', () => {
     expect(new Set(result.pages.map((page) => page.url)).size).toBe(result.pages.length);
   });
 
+  it('drops child pages redirected to another host or a non-HTTP scheme', async () => {
+    const fetchDocument: typeof import('../src/tools/fetch-url.js').fetchPublicDocument = async (input) => {
+      const requested = new URL(String(input));
+      if (requested.pathname === '/start') {
+        return document(requested.href, '<a href="/offsite">Offsite</a><a href="/ftp">FTP</a>');
+      }
+      if (requested.pathname === '/offsite') {
+        return document('https://elsewhere.example/page', '<h1>Offsite</h1>');
+      }
+      return document('ftp://example.com/page', '<h1>FTP</h1>');
+    };
+
+    const result = await crawl('https://example.com/start', { fetchDocument, maxPages: 3 });
+
+    expect(result.pages.map((page) => page.title)).toEqual(['example.com']);
+  });
+
   it('skips failed child pages but rejects when the start page fails', async () => {
     const fetchDocument: typeof import('../src/tools/fetch-url.js').fetchPublicDocument = async (input) => {
       const url = new URL(String(input));
