@@ -1306,11 +1306,11 @@ export class BotClient {
     try {
       if (sub === 'add') {
         const content = interaction.options.getString('content', true).trim();
-        const instant = interaction.options.getBoolean('instant') ?? false;
+        const instant = interaction.options.getBoolean('instant');
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const result = await this.memory.add(ns, {
           content,
-          dreaming: instant ? 'instant' : 'dynamic',
+          ...(instant !== null ? { dreaming: instant ? 'instant' : 'dynamic' } : {}),
         });
         await interaction.editReply(
           `Added to \`${result.namespace}\` (\`${result.docId}\`, root \`${result.root.slice(0, 12)}\`, extracted ${result.extractedCount}).`,

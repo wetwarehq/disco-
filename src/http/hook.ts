@@ -958,12 +958,13 @@ async function runCommand(
         if (!namespace) throw new HttpError(400, 'memory add requires namespace');
         const content = typeof args.content === 'string' ? args.content.trim() : '';
         if (!content) throw new HttpError(400, 'memory add requires content');
-        const dreaming = args.dreaming === 'instant' ? 'instant' : 'dynamic';
+        const dreaming =
+          args.dreaming === 'instant' || args.dreaming === 'dynamic' ? args.dreaming : undefined;
         const result = await deps.memory.add(namespace, {
           content,
           ...(typeof args.id === 'string' && args.id.trim() ? { id: args.id.trim() } : {}),
           ...(typeof args.title === 'string' && args.title.trim() ? { title: args.title.trim() } : {}),
-          dreaming,
+          ...(dreaming ? { dreaming } : {}),
         });
         const primary = `Added document \`${result.docId}\` to \`${result.namespace}\` (root \`${result.root.slice(0, 12)}\`, extracted ${result.extractedCount}).`;
         return { status: 200, fields: { ...result, output: primary }, primary };
