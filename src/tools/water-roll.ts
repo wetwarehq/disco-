@@ -8,6 +8,18 @@ export interface WaterRollInput {
   hinge?: { control: string };
 }
 
+export interface WaterVocabulary {
+  BODY_NOUNS: string[];
+  MATERIALS: string[];
+  MEDIA: string[];
+  BODY_OF_WATER: string[];
+  PLACES: string[];
+  ANCHOR_NOUNS: string[];
+  ROD_NOUNS: string[];
+  GROUND_NOUNS: string[];
+  INCLINE_NOUNS: string[];
+}
+
 export interface WaterBody {
   id: string;
   name?: string;
@@ -40,6 +52,7 @@ export interface WaterRollResult {
   universe_id: string;
   xml: string;
   body: WaterBody;
+  bodies?: WaterBody[];
   observe: Record<string, unknown>;
   unread: string[];
   environment?: WaterEnvironment;
@@ -65,8 +78,20 @@ export interface WaterRollOptions {
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENT_WATER_RUNS = 2;
 const WATER_SLOT_WAIT_MS = 60_000;
+const VOCABULARY_FIELDS = [
+  'BODY_NOUNS',
+  'MATERIALS',
+  'MEDIA',
+  'BODY_OF_WATER',
+  'PLACES',
+  'ANCHOR_NOUNS',
+  'ROD_NOUNS',
+  'GROUND_NOUNS',
+  'INCLINE_NOUNS',
+] as const satisfies (keyof WaterVocabulary)[];
 
 type ReleaseWaterSlot = () => void;
+type WaterRequest = WaterRollInput | { vocabulary: true };
 type WaterWaiter = {
   resolve: (release: ReleaseWaterSlot) => void;
   reject: (error: Error) => void;
@@ -75,6 +100,7 @@ type WaterWaiter = {
 
 let activeWaterRuns = 0;
 const waterWaiters: WaterWaiter[] = [];
+const vocabularyCache = new Map<string, Promise<WaterVocabulary>>();
 
 function releaseWaterSlot(): void {
   const waiter = waterWaiters.shift();
@@ -150,10 +176,36 @@ function parseResult(value: unknown): WaterRollResult {
       throw new Error('water returned an invalid response');
     }
   }
+  if (
+    value.bodies !== undefined &&
+    (!Array.isArray(value.bodies) ||
+      !value.bodies.every(
+        (body) =>
+          isRecord(body) &&
+          typeof body.id === 'string' &&
+          (body.name === undefined || typeof body.name === 'string'),
+      ))
+  ) {
+    throw new Error('water returned an invalid response');
+  }
   return value as unknown as WaterRollResult;
 }
 
-export async function runWaterRoll(input: WaterRollInput, options: WaterRollOptions): Promise<WaterRollResult> {
+function parseVocabulary(value: unknown): WaterVocabulary {
+  if (
+    !isRecord(value) ||
+    !VOCABULARY_FIELDS.every(
+      (field) =>
+        Array.isArray(value[field]) &&
+        value[field].every((item) => typeof item === 'string'),
+    )
+  ) {
+    throw new Error('water returned an invalid vocabulary');
+  }
+  return value as unknown as WaterVocabulary;
+}
+
+async function runWaterRequest(input: WaterRequest, options: WaterRollOptions): Promise<unknown> {
   const builtEntry = fileURLToPath(new URL('../scripts/water_roll.py', import.meta.url));
   const sourceEntry = fileURLToPath(new URL('../../scripts/water_roll.py', import.meta.url));
   const entry = options.entry ?? (existsSync(builtEntry) ? builtEntry : sourceEntry);
@@ -168,7 +220,7 @@ export async function runWaterRoll(input: WaterRollInput, options: WaterRollOpti
     release();
     throw new Error('water subprocess failed to start', { cause: error });
   }
-  return await new Promise<WaterRollResult>((resolve, reject) => {
+  return await new Promise<unknown>((resolve, reject) => {
     let settled = false;
     let released = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -211,7 +263,7 @@ export async function runWaterRoll(input: WaterRollInput, options: WaterRollOpti
         return;
       }
       try {
-        const result = parseResult(JSON.parse(output.toString('utf8')) as unknown);
+        const result = JSON.parse(output.toString('utf8')) as unknown;
         finish(() => resolve(result));
       } catch (error) {
         finish(() => reject(error));
@@ -227,4 +279,23 @@ export async function runWaterRoll(input: WaterRollInput, options: WaterRollOpti
       finish(() => reject(new Error('water subprocess input failed', { cause: error })));
     }
   });
+}
+
+export async function runWaterRoll(input: WaterRollInput, options: WaterRollOptions): Promise<WaterRollResult> {
+  return parseResult(await runWaterRequest(input, options));
+}
+
+export function runWaterVocabulary(options: WaterRollOptions): Promise<WaterVocabulary> {
+  const key = `${options.waterPath}\0${options.entry ?? ''}\0${options.python ?? 'python3'}`;
+  let cached = vocabularyCache.get(key);
+  if (!cached) {
+    cached = runWaterRequest({ vocabulary: true }, options).then(parseVocabulary);
+    vocabularyCache.set(key, cached);
+    void cached.catch(() => {
+      if (vocabularyCache.get(key) === cached) vocabularyCache.delete(key);
+    });
+  }
+  return cached.then((vocabulary) =>
+    Object.fromEntries(VOCABULARY_FIELDS.map((field) => [field, [...vocabulary[field]]])) as unknown as WaterVocabulary,
+  );
 }
