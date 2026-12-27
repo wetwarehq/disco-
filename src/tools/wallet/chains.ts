@@ -78,18 +78,12 @@ export const CHAIN_KINDS = { evm: EVM, solana: SOLANA } satisfies Record<string,
 export type ChainKind = keyof typeof CHAIN_KINDS;
 
 export const DEFAULT_CHAINS: Record<string, ChainConfig> = {
-  base: {
-    kind: 'evm',
-    rpcUrl: EVM_CHAINS.base.rpcUrl,
-    coin: 'ETH',
-    tokens: { USDC: { address: EVM_CHAINS.base.usdc, decimals: 6 } },
-  },
-  polygon: {
-    kind: 'evm',
-    rpcUrl: EVM_CHAINS.polygon.rpcUrl,
-    coin: 'POL',
-    tokens: { USDC: { address: EVM_CHAINS.polygon.usdc, decimals: 6 } },
-  },
+  ...Object.fromEntries(
+    Object.values(EVM_CHAINS).map(({ slug, chain, rpcUrl, usdc, usdcDecimals }): [string, ChainConfig] => [
+      slug,
+      { kind: 'evm', rpcUrl, coin: chain.nativeCurrency.symbol, tokens: { USDC: { address: usdc, decimals: usdcDecimals } } },
+    ]),
+  ),
   solana: {
     kind: 'solana',
     rpcUrl: 'https://api.mainnet-beta.solana.com',

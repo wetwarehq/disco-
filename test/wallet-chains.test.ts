@@ -38,7 +38,13 @@ describe('ChainService', () => {
   it('reads coins and tokens on every built-in chain', async () => {
     const chains = new ChainService({ ...keys, fetchFn: node(healthy) });
     expect(await chains.balances()).toBe(
-      ['**base**: 0.1 ETH, 2.5 USDC', '**polygon**: 0.1 POL, 2.5 USDC', '**solana**: 1.5 SOL, 1.25 USDC'].join('\n'),
+      [
+        '**base**: 0.1 ETH, 2.5 USDC',
+        '**polygon**: 0.1 POL, 2.5 USDC',
+        '**ethereum**: 0.1 ETH, 2.5 USDC',
+        '**bsc**: 0.1 BNB, <0.00000001 USDC',
+        '**solana**: 1.5 SOL, 1.25 USDC',
+      ].join('\n'),
     );
   });
 
@@ -81,9 +87,9 @@ describe('ChainService', () => {
 
   it('lists only chains it has a key for, and names the chains it knows', () => {
     const evmOnly = new ChainService({ evmKey: keys.evmKey });
-    expect(evmOnly.receive().map((entry) => entry.chain)).toEqual(['base', 'polygon']);
+    expect(evmOnly.receive().map((entry) => entry.chain)).toEqual(['base', 'polygon', 'ethereum', 'bsc']);
     expect(() => evmOnly.receive('solana')).toThrow('no wallet key for solana');
-    expect(() => evmOnly.receive('dogecoin')).toThrow('base, polygon, solana');
+    expect(() => evmOnly.receive('dogecoin')).toThrow('base, polygon, ethereum, bsc, solana');
     expect(() => new ChainService({}).receive()).toThrow('no wallet key');
   });
 });

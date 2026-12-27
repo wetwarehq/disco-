@@ -60,7 +60,7 @@ import type { GitHubBuilds } from '../tools/build.js';
 import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/wallet/index.js';
 import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
 import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
-import type { InvestRequest } from '../tools/wallet/autoinvest/index.js';
+import type { AutoInvestService, InvestRequest } from '../tools/wallet/autoinvest/index.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -243,6 +243,15 @@ function investButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
       new ButtonBuilder().setCustomId(`invest:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
     ),
   ];
+}
+
+/** A Pause or Resume button under the invest status, when anything is bought on a schedule. */
+function scheduleButtons(autoinvest: AutoInvestService): ActionRowBuilder<ButtonBuilder>[] {
+  if (!autoinvest.scheduled) return [];
+  const button = autoinvest.held
+    ? new ButtonBuilder().setCustomId('invest:resume').setLabel('Resume scheduled buying').setStyle(ButtonStyle.Success)
+    : new ButtonBuilder().setCustomId('invest:pause').setLabel('Pause scheduled buying').setStyle(ButtonStyle.Secondary);
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(button)];
 }
 
 function rollButtons(sessionId: string, beat: RollBeat): ActionRowBuilder<ButtonBuilder>[] {
@@ -902,6 +911,21 @@ export class BotClient {
       }
       if (interaction.isChatInputCommand()) {
         void this.handleChatInput(interaction).catch((error) => this.interactionError(interaction, error));
+        return;
+      }
+      if (interaction.isAutocomplete()) {
+        if (interaction.commandName !== 'wallet') return;
+        const typed = interaction.options.getFocused().trim().toUpperCase();
+        let tickers: string[] = [];
+        try {
+          this.wallet?.assertAllowed(interaction.user.id);
+          tickers = this.wallet?.autoinvest.tickers() ?? [];
+        } catch {
+          // Strangers get no suggestions.
+        }
+        const choices = tickers.filter((ticker) => ticker.includes(typed)).slice(0, 25);
+        void interaction.respond(choices.map((ticker) => ({ name: ticker, value: ticker }))).catch(() => {});
+        return;
       }
     });
   }
@@ -2266,26 +2290,19 @@ export class BotClient {
         await show(formatPaymentRequest(payment), [], paymentButtons(payment.id));
         return;
       }
-      if (sub === 'autoinvest') {
+      if (sub === 'invest') {
         const { autoinvest } = this.wallet;
         const ticker = interaction.options.getString('ticker');
-        const action = interaction.options.getString('action') ?? (ticker ? 'run' : 'status');
-        if (action === 'pause' || action === 'resume') {
-          autoinvest.setPaused(action === 'pause', interaction.user.id);
-          await show(action === 'pause' ? 'Scheduled buying is paused.' : 'Scheduled buying is on again.');
+        const budgetUsd = interaction.options.getNumber('usd');
+        if (!ticker) {
+          await show(autoinvest.status(), [], scheduleButtons(autoinvest));
           return;
         }
-        if (action === 'status') {
-          await show(autoinvest.status());
+        if (budgetUsd === null) {
+          await show('Add `usd`, the amount of USDC to spend.');
           return;
         }
-        const budgetUsd = interaction.options.getNumber('budget_usd');
-        if (!ticker || budgetUsd === null) {
-          await show('Give both `ticker` and `budget_usd` to buy.');
-          return;
-        }
-        const maxHops = interaction.options.getInteger('max_hops') ?? undefined;
-        const run = await autoinvest.request({ ticker, budgetUsd, maxHops }, interaction.user.id);
+        const run = await autoinvest.request({ ticker, budgetUsd }, interaction.user.id);
         await show(autoinvest.formatRequest(run), [], investButtons(run.id));
         return;
       }
@@ -2356,9 +2373,9 @@ export class BotClient {
   }
 
   private async handleInvestButton(interaction: ButtonInteraction): Promise<void> {
-    const match = /^invest:(approve|cancel):([0-9a-f-]{36})$/.exec(interaction.customId);
+    const match = /^invest:(?:(approve|cancel):([0-9a-f-]{36})|(pause|resume))$/.exec(interaction.customId);
     if (!this.wallet || !match) return;
-    const [, action, id] = match as unknown as [string, 'approve' | 'cancel', string];
+    const [, action, id, toggle] = match as unknown as [string, 'approve' | 'cancel', string, 'pause' | 'resume' | undefined];
     const { autoinvest } = this.wallet;
     const refuse = (content: string) =>
       interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
@@ -2370,6 +2387,15 @@ export class BotClient {
     }
     if (interaction.guildId === null) {
       await refuse('Purchases can only be approved in a server channel.');
+      return;
+    }
+    if (toggle) {
+      autoinvest.setPaused(toggle === 'pause', interaction.user.id);
+      await interaction.update({
+        content: autoinvest.status(),
+        components: scheduleButtons(autoinvest),
+        allowedMentions: { parse: [] },
+      });
       return;
     }
     if (action === 'cancel') {

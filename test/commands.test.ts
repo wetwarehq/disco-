@@ -132,7 +132,7 @@ describe('COMMANDS', () => {
       { name: 'data', type: ApplicationCommandOptionType.Attachment },
     ]);
     expect(COMMANDS[7]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
-    expect(COMMANDS[8]!.options?.map((option) => option.name)).toEqual(['pay', 'autoinvest', 'balance', 'receive', 'connect', 'status', 'disconnect']);
+    expect(COMMANDS[8]!.options?.map((option) => option.name)).toEqual(['pay', 'invest', 'balance', 'receive', 'connect', 'status', 'disconnect']);
     expect(COMMANDS[9]!.options?.map((option) => option.name)).toEqual([
       'list', 'view', 'create', 'update', 'guests', 'invite',
     ]);

@@ -177,7 +177,7 @@ This prints only the public EVM (`0x...`) and Solana (base58) addresses and seal
 "integrations": { "wallet": { "allowedUsers": ["<disco bot ID>", "<your ID>"], "maxPaymentUsd": 50, "maxDailyUsd": 50 } }
 ```
 
-`/wallet autoinvest ticker: budget_usd:` buys a ticker with USDC from Disco's wallet. It finds a route of market hops (USDC → … → ticker) that runs as one transaction: KyberSwap on Base and Polygon, Jupiter on Solana. It shows the route, the expected amount and the minimum, and buys only after an allowed person presses **Approve and buy**. Only tickers listed in `integrations.wallet.autoinvest.targets` can be bought; with no targets, nothing can. Each run counts towards the same `maxPaymentUsd` and `maxDailyUsd` caps as payments. Nothing is signed if the price moved past the shown minimum, if the route has more than `maxHops` swaps, or if it would lose more than `maxPriceImpactBps`. A swap that was signed but not confirmed is reported as unconfirmed, counts towards the cap, and is never retried.
+`/wallet invest ticker: usd:` buys a ticker with USDC from Disco's wallet. It finds a route of market hops (USDC → … → ticker) that runs as one transaction: KyberSwap on Base, Polygon, Ethereum and BNB Chain (`chain`: `base`, `polygon`, `ethereum`, `bsc`), Jupiter on Solana (`solana`). It shows the route, the expected amount and the minimum, and buys only after an allowed person presses **Approve and buy**. Only tickers listed in `integrations.wallet.autoinvest.targets` can be bought; with no targets, nothing can. Each run counts towards the same `maxPaymentUsd` and `maxDailyUsd` caps as payments. Nothing is signed if the price moved past the shown minimum, if the route has more than `maxHops` swaps, or if it would lose more than `maxPriceImpactBps`. A swap that was signed but not confirmed is reported as unconfirmed, counts towards the cap, and is never retried.
 
 ```json
 "integrations": { "wallet": { "allowedUsers": ["<your ID>"], "autoinvest": {
@@ -193,9 +193,9 @@ This prints only the public EVM (`0x...`) and Solana (base58) addresses and seal
 } } }
 ```
 
-A target with `auto` is bought on that schedule without asking, within the same caps, and each run is reported in `channel`. `/wallet autoinvest action:pause` stops all scheduled buying and `action:resume` restarts it; an unconfirmed swap pauses its ticker until someone resumes. `/wallet autoinvest` with no ticker shows the targets, the schedule and recent runs. `disco wallet autoinvest TICKER --budget USD [--max-hops N] --channel ID` lets Disco itself propose a purchase with the same buttons. Fund Disco's wallet with USDC and a little of the chain's own coin (ETH, POL or SOL) for network fees on each chain it buys on. `rpcUrls` is optional; set it if the public endpoints rate-limit.
+A target with `auto` is bought on that schedule without asking, within the same caps, and each run is reported in `channel`. `/wallet invest` with no ticker shows the targets, the schedule and recent runs, with a button that pauses or resumes all scheduled buying; an unconfirmed swap pauses its ticker until someone resumes. The ticker field suggests the allowed tickers. `disco wallet invest TICKER --usd USD --channel ID` lets Disco itself propose a purchase with the same buttons. Fund Disco's wallet with USDC and a little of the chain's own coin (ETH, POL, BNB or SOL) for network fees on each chain it buys on. `rpcUrls` is optional; set it if the public endpoints rate-limit.
 
-`/wallet balance [chain:]` shows what Disco's wallet holds, and `/wallet receive [chain:]` shows the address to fund. Without `chain` they cover every chain Disco has a key for. Base, Polygon and Solana are built in; add any other EVM or Solana-type chain in `fleet.json`:
+`/wallet balance [chain:]` shows what Disco's wallet holds, and `/wallet receive [chain:]` shows the address to fund. Without `chain` they cover every chain Disco has a key for. Base, Polygon, Ethereum, BNB Chain (`bsc`) and Solana are built in; add any other EVM or Solana-type chain in `fleet.json`:
 
 ```json
 "integrations": { "wallet": { "allowedUsers": ["<your ID>"], "chains": {
@@ -204,7 +204,7 @@ A target with `auto` is bought on that schedule without asking, within the same 
 } } }
 ```
 
-A chain of another family needs an adapter in `src/tools/wallet/chains.ts`. Payments and `autoinvest` still use only their own chains.
+A chain of another family needs an adapter in `src/tools/wallet/chains.ts`. Payments and `/wallet invest` still use only their own chains.
 
 `/wallet connect`, `/wallet status` and `/wallet disconnect` link your own wallet over WalletConnect v2. List the Discord user IDs that may use it in `integrations.wallet.allowedUsers`; nobody can link a wallet while it is empty. Replies are visible only to the person who ran the command. Session keys stay on the host in `${DATA_DIR}/wallet.db` (mode `0600`). Disco asks for one account on Base and message signing only, not permission to send transactions. Portions © 2025 Reown, Inc. All Rights Reserved.
 

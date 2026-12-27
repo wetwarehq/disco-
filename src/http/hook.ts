@@ -792,14 +792,14 @@ async function runCommand(
 
   if (cmd === 'wallet') {
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
-    if (op === 'autoinvest') {
+    if (op === 'invest' || op === 'autoinvest') {
       if (!deps.requestInvest) throw new HttpError(503, 'wallet is not configured');
       const ticker = requiredString(args, 'ticker', 12).trim();
       const budgetUsd = Number(args.budget_usd);
       const maxHops = args.max_hops === undefined ? undefined : Number(args.max_hops);
-      if (!(budgetUsd > 0)) throw new HttpError(400, 'wallet autoinvest requires budget_usd above zero');
+      if (!(budgetUsd > 0)) throw new HttpError(400, 'wallet invest requires budget_usd above zero');
       if (maxHops !== undefined && !Number.isInteger(maxHops)) throw new HttpError(400, 'max_hops must be an integer');
-      if (!channel) throw new HttpError(400, 'wallet autoinvest requires a channel, where someone must approve it');
+      if (!channel) throw new HttpError(400, 'wallet invest requires a channel, where someone must approve it');
       let run: InvestRecord;
       try {
         run = await deps.requestInvest(channel, { ticker, budgetUsd, maxHops });
@@ -810,7 +810,7 @@ async function runCommand(
       const primary = `Waiting for approval in Discord: ${formatUsdc(run.terms.amount)} into ${run.terms.ticker}.`;
       return { status: 202, fields: { run: { id: run.id, status: run.status, terms: run.terms }, output: primary }, primary };
     }
-    if (op !== 'pay') throw new HttpError(400, `unsupported wallet op "${op}" (allowed: pay, autoinvest)`);
+    if (op !== 'pay') throw new HttpError(400, `unsupported wallet op "${op}" (allowed: pay, invest)`);
     if (!deps.requestPayment) throw new HttpError(503, 'wallet is not configured');
     const url = requiredString(args, 'url', 1000).trim();
     if (!channel) throw new HttpError(400, 'wallet pay requires a channel, where someone must approve it');
