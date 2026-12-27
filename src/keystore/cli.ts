@@ -273,6 +273,41 @@ function parseKemOption(value: string | undefined, fallback: Kem): Kem {
   throw new Error(`unsupported --kem "${value}" (expected ${KEM} or ${MASTER_KEM})`);
 }
 
+function samePublicKey(a: PublicKeyJson, b: PublicKeyJson): boolean {
+  return a.v === b.v && a.kem === b.kem && a.x25519 === b.x25519 && a.mlkem === b.mlkem;
+}
+
+async function initOpenBaoWithNewKey(baoConfig: OpenBaoConfig, keyPath: string, kem: Kem): Promise<void> {
+  mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
+  const keys = generateKeys(kem);
+  let keyCreated = false;
+  try {
+    writeFileSync(keyPath, `${keys.privateKey}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o400 });
+    chmodSync(keyPath, 0o400);
+    keyCreated = true;
+    await initOpenBaoStore(baoConfig, keys.publicKey);
+  } catch (error) {
+    if (keyCreated) {
+      let safeToDelete = false;
+      try {
+        const remoteKey = await readOpenBaoPublicKey(baoConfig);
+        if (samePublicKey(remoteKey, keys.publicKey)) return;
+        safeToDelete = true;
+      } catch (checkError) {
+        if (checkError instanceof Error && checkError.message.includes('not initialized')) {
+          safeToDelete = true;
+        }
+      }
+      if (safeToDelete) {
+        try {
+          unlinkSync(keyPath);
+        } catch {}
+      }
+    }
+    throw error;
+  }
+}
+
 export async function runCliAsync(args: string[], io: CliIo = {}): Promise<void> {
   const [command, ...rest] = args;
   if (!command) throw new Error(USAGE);
@@ -297,22 +332,7 @@ export async function runCliAsync(args: string[], io: CliIo = {}): Promise<void>
     const keyPath = requireOption(options, '--key');
     if (existsSync(keyPath)) throw new Error('refusing to overwrite an existing key');
     const kem = parseKemOption(options['--kem'], MASTER_KEM);
-    mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
-    const keys = generateKeys(kem);
-    let keyCreated = false;
-    try {
-      writeFileSync(keyPath, `${keys.privateKey}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o400 });
-      chmodSync(keyPath, 0o400);
-      keyCreated = true;
-      await initOpenBaoStore(baoConfig, keys.publicKey);
-    } catch (error) {
-      if (keyCreated) {
-        try {
-          unlinkSync(keyPath);
-        } catch {}
-      }
-      throw error;
-    }
+    await initOpenBaoWithNewKey(baoConfig, keyPath, kem);
     output(`Initialized OpenBao ${baoConfig.mount}/${baoConfig.path} (${kem})`, io);
     return;
   }
@@ -337,22 +357,7 @@ export async function runCliAsync(args: string[], io: CliIo = {}): Promise<void>
         const newKeyPath = options['--new-key'];
         if (existsSync(newKeyPath)) throw new Error('refusing to overwrite an existing --new-key file');
         const kem = parseKemOption(options['--kem'], MASTER_KEM);
-        mkdirSync(dirname(newKeyPath), { recursive: true, mode: 0o700 });
-        const keys = generateKeys(kem);
-        let keyCreated = false;
-        try {
-          writeFileSync(newKeyPath, `${keys.privateKey}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o400 });
-          chmodSync(newKeyPath, 0o400);
-          keyCreated = true;
-          await initOpenBaoStore(baoConfig, keys.publicKey);
-        } catch (error) {
-          if (keyCreated) {
-            try {
-              unlinkSync(newKeyPath);
-            } catch {}
-          }
-          throw error;
-        }
+        await initOpenBaoWithNewKey(baoConfig, newKeyPath, kem);
       } else {
         await initOpenBaoStore(baoConfig, publicFromPrivate(sourceKey));
       }
