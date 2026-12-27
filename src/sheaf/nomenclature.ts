@@ -64,18 +64,65 @@ export function splitNomenclature(text: string, options: NomenclatureOptions = {
     return ' ';
   });
 
-  // 3. Extract inline code spans as exact symbols (and nested issue/proto/path tokens).
+  const knownNameSet = new Set(
+    options.knownNames
+      ? [...options.knownNames].map((n) => n.trim().toLowerCase()).filter((n) => n.length >= 2)
+      : [],
+  );
+
+  // 3. Extract inline code spans using the same typed nomenclature keys as plain text
+  //    so backticked paths/protocols/repos match unformatted mentions identically.
   masked = masked.replace(INLINE_CODE_RE, (_, inner: string) => {
     const trimmed = inner.trim();
     if (trimmed) {
-      if (LINEAR_ISSUE_RE.test(trimmed)) {
-        LINEAR_ISSUE_RE.lastIndex = 0;
-        for (const m of trimmed.matchAll(LINEAR_ISSUE_RE)) addToken(tokens, 'issue', m[1]!);
+      let matchedTyped = false;
+      for (const m of trimmed.matchAll(LINEAR_ISSUE_RE)) {
+        addToken(tokens, 'issue', m[1]!);
+        matchedTyped = true;
       }
-      if (/^[a-zA-Z0-9_.:/@%-]+$/.test(trimmed)) {
-        addToken(tokens, 'sym', trimmed);
-      } else {
-        for (const m of trimmed.matchAll(IDENTIFIER_RE)) addToken(tokens, 'sym', m[1]!);
+      for (const m of trimmed.matchAll(PERCENT_PROTO_RE)) {
+        addToken(tokens, 'proto', m[1]!.toLowerCase());
+        matchedTyped = true;
+      }
+      for (const m of trimmed.matchAll(VERSIONED_PROTO_RE)) {
+        addToken(tokens, 'proto', m[1]!.toLowerCase());
+        matchedTyped = true;
+      }
+      for (const m of trimmed.matchAll(FILE_PATH_RE)) {
+        addToken(tokens, 'path', m[1]!);
+        matchedTyped = true;
+      }
+      if (!matchedTyped) {
+        for (const m of trimmed.matchAll(REPO_SLUG_RE)) {
+          const slug = m[1]!;
+          const [left, right] = slug.split('/');
+          if (
+            left &&
+            right &&
+            !(
+              /^(and|or|yes|no|true|false|read|write|on|off|in|out)$/i.test(left) &&
+              /^(and|or|yes|no|true|false|read|write|on|off|in|out)$/i.test(right)
+            )
+          ) {
+            addToken(tokens, 'repo', slug.toLowerCase());
+            matchedTyped = true;
+          }
+        }
+      }
+      if (!matchedTyped && /^\/[a-z][a-z0-9_-]{1,24}$/i.test(trimmed)) {
+        addToken(tokens, 'cmd', trimmed.toLowerCase());
+        matchedTyped = true;
+      }
+      if (!matchedTyped && knownNameSet.has(trimmed.toLowerCase())) {
+        addToken(tokens, 'name', trimmed.toLowerCase());
+        matchedTyped = true;
+      }
+      if (!matchedTyped) {
+        if (/^[a-zA-Z0-9_.:/@%-]+$/.test(trimmed)) {
+          addToken(tokens, 'sym', trimmed);
+        } else {
+          for (const m of trimmed.matchAll(IDENTIFIER_RE)) addToken(tokens, 'sym', m[1]!);
+        }
       }
     }
     return ' ';
