@@ -5,6 +5,7 @@ import {
   imageCommand,
   registerCommands,
   rollCommand,
+  rollStoryCommand,
   slashEnvelope,
   videoCommand,
 } from '../src/discord/commands.js';
@@ -16,7 +17,7 @@ describe('COMMANDS', () => {
       'ask',
       'join',
       'leave',
-      'roll-images',
+      'roll',
       'video',
       'image',
       'issue',
@@ -36,12 +37,15 @@ describe('COMMANDS', () => {
     ]);
     expect(COMMANDS[1]!.options).toEqual([]);
     expect(COMMANDS[2]!.options).toEqual([]);
-    expect(COMMANDS[3]!.description).toBe('Permute Midjourney prompts from text or an image');
+    expect(COMMANDS[3]!.description).toBe('Read a scene into a branching physics story');
     expect(COMMANDS[3]!.options).toMatchObject([
-      { name: 'text', type: ApplicationCommandOptionType.String },
+      { name: 'scene', type: ApplicationCommandOptionType.String },
       { name: 'image', type: ApplicationCommandOptionType.Attachment },
       { name: 'count', type: ApplicationCommandOptionType.Integer, min_value: 1, max_value: 8 },
     ]);
+    expect(COMMANDS[3]!.options?.find((option) => option.name === 'count')?.description).toBe(
+      'Shot prompt count (default 3)',
+    );
     expect(COMMANDS[4]!.options).toMatchObject([
       { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
       {
@@ -185,6 +189,23 @@ describe('registerCommands', () => {
     expect(create).toHaveBeenCalledTimes(15);
     expect(log).toHaveBeenCalledTimes(1);
   });
+
+  it('removes the obsolete image-only slash command without replacing the command set', async () => {
+    const create = vi.fn(async () => {});
+    const remove = vi.fn(async () => {});
+    await registerCommands({
+      create,
+      fetch: async () =>
+        new Map([
+          ['legacy', { id: 'legacy', name: 'roll-images' }],
+          ['launch', { id: 'launch', name: 'launch' }],
+        ]),
+      delete: remove,
+    });
+    expect(remove).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith('legacy');
+    expect(create).toHaveBeenCalledTimes(15);
+  });
 });
 
 describe('rollCommand', () => {
@@ -203,6 +224,18 @@ describe('rollCommand', () => {
   it('returns null for other commands', () => {
     expect(rollCommand('<@123> join')).toBeNull();
     expect(rollCommand('<@123>, roll-images cat')).toBe('cat');
+  });
+});
+
+describe('rollStoryCommand', () => {
+  it('parses a scene after the Discord mention', () => {
+    expect(rollStoryCommand('<@123> roll a ball across the room')).toBe('a ball across the room');
+  });
+
+  it('accepts an empty scene and does not capture roll-images', () => {
+    expect(rollStoryCommand('<@123> roll')).toBe('');
+    expect(rollStoryCommand('<@123> roll-images cat')).toBeNull();
+    expect(rollStoryCommand('<@123> join')).toBeNull();
   });
 });
 

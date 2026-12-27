@@ -32,6 +32,8 @@ import { research, type ResearchOptions } from './tools/research.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 import { parseUrl } from './tools/parse-run.js';
+import { RollStoryService, narrateRollFrame } from './tools/roll-story.js';
+import { runWaterRoll, type WaterRollInput } from './tools/water-roll.js';
 import { RecurseService } from './tools/recurse.js';
 
 applyKeystore(process.env);
@@ -95,6 +97,16 @@ const nameThreadRunner = rt.openrouterApiKey
         model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
       })
   : null;
+const waterRollRunner = (input: WaterRollInput) => runWaterRoll(input, { waterPath: rt.waterPath });
+const rollNarrator = rt.openrouterApiKey
+  ? (events: Parameters<typeof narrateRollFrame>[0]) =>
+      narrateRollFrame(events, {
+        apiKey: rt.openrouterApiKey!,
+        model: (fleet.defaults.models?.conversation ?? fleet.defaults.model).replace(/^openrouter\//, ''),
+      })
+  : async () => {
+      throw new Error('OPENROUTER_API_KEY is unavailable.');
+    };
 const rubricRegistry = linearClient
   ? new RubricRegistry({ linear: linearClient, issue: rt.rubricsIssue })
   : null;
@@ -267,6 +279,10 @@ const bots = new Map(
           return prompts;
         }
       : null;
+    const rollStory = new RollStoryService({
+      water: waterRollRunner,
+      narrate: rollNarrator,
+    });
     const bot = new BotClient(
       b,
       (e, mentioned) => {
@@ -296,6 +312,7 @@ const bots = new Map(
       nameThreadRunner,
       b.name === firstBotName,
       parseUrl,
+      rollStory,
       recurseRunner,
     );
     return [b.name, bot] as const;
