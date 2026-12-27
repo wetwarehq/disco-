@@ -7,7 +7,8 @@ Wants=network-online.target disco-openbao.service
 User=disco
 WorkingDirectory=/opt/disco
 ImportCredential=disco.keystore.key
-ImportCredential=openbao.*
+ImportCredential=openbao.token
+ImportCredential=openbao.secret_id
 EnvironmentFile=/etc/disco/env
 EnvironmentFile=-/var/lib/disco/secrets.env
 Environment=DATA_DIR=/var/lib/disco FLEET_CONFIG=/etc/disco/fleet.json PI_SANDBOX_IMAGE=disco-pi
