@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Prompt } from '../agent/prompt.js';
 import type { HarnessName } from '../agent/harness.js';
 import type { Effort } from '../router/effort.js';
@@ -30,6 +30,14 @@ export interface BuildRequest {
   username: string;
   channelId: string;
   envelope: Envelope;
+  beforeCommit?: (
+    tree: string,
+    changedFiles: string[],
+    readStaged: (path: string) => Promise<Buffer | null>,
+  ) => Promise<string[] | void>;
+  onAgentSummary?: (summary: string) => void;
+  prBody?: () => string;
+  onOpened?: (prUrl: string) => Promise<void>;
 }
 
 export type BuildStartResult =
@@ -38,11 +46,18 @@ export type BuildStartResult =
   | { status: 'unconfigured' }
   | { status: 'disallowed'; allowed: string[] };
 
+export type BuildReservation = symbol;
+
+export type BuildReservationResult =
+  | { status: 'reserved'; reservation: BuildReservation }
+  | Exclude<BuildStartResult, { status: 'started' }>;
+
 export interface BuildDeps {
   runtime: Runtime;
   fleet: FleetConfig;
   gate: Pick<ContextGate, 'prompt'>;
   git: (args: string[], opts: GitOptions) => Promise<string>;
+  gitBuffer?: (args: string[], opts: GitOptions) => Promise<Buffer>;
   fetchFn: typeof fetch;
   runAgent: (workPath: string, prompt: Prompt, options: BuildAgentOptions) => Promise<string>;
   notify: (channelId: string, content: string) => Promise<void>;
@@ -69,6 +84,25 @@ function hostGitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+function buildHookPaths(tree: string, paths: string[]): string[] {
+  const root = resolve(tree);
+  return paths.map((path) => {
+    if (typeof path !== 'string' || !path || path.includes('\0') || isAbsolute(path)) {
+      throw new Error('beforeCommit returned a path outside the build tree');
+    }
+    const relativePath = relative(root, resolve(root, path));
+    if (
+      !relativePath ||
+      relativePath === '..' ||
+      relativePath.startsWith(`..${sep}`) ||
+      isAbsolute(relativePath)
+    ) {
+      throw new Error('beforeCommit returned a path outside the build tree');
+    }
+    return relativePath.split(sep).join('/');
+  });
+}
+
 function authenticatedGitEnv(token: string): NodeJS.ProcessEnv {
   return {
     ...hostGitEnv(),
@@ -78,27 +112,53 @@ function authenticatedGitEnv(token: string): NodeJS.ProcessEnv {
   };
 }
 
-export function runGit(args: string[], options: GitOptions = {}): Promise<string> {
+function runGitBufferOutput(args: string[], options: GitOptions = {}): Promise<Buffer> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn('git', args, {
       cwd: options.cwd,
       env: { ...hostGitEnv(), ...options.env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
+    const stdout: Buffer[] = [];
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
+      stdout.push(chunk);
     });
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-4000);
     });
     child.on('error', reject);
     child.on('close', (code, signal) => {
-      if (code === 0) resolvePromise(stdout);
+      if (code === 0) resolvePromise(Buffer.concat(stdout));
       else reject(new Error(`git exited ${code ?? signal}: ${stderr.trim() || 'no output'}`));
     });
   });
+}
+
+export function runGit(args: string[], options: GitOptions = {}): Promise<string> {
+  return runGitBufferOutput(args, options).then((output) => output.toString('utf8'));
+}
+
+export function runGitBuffer(args: string[], options: GitOptions = {}): Promise<Buffer> {
+  return runGitBufferOutput(args, options);
+}
+
+function stagedPaths(output: string): { paths: string[]; deleted: Set<string> } {
+  const fields = output.split('\0');
+  const paths: string[] = [];
+  const deleted = new Set<string>();
+  for (let index = 0; index < fields.length; ) {
+    const status = fields[index++]!;
+    if (!status) continue;
+    const count = /^[RC]/.test(status) ? 2 : 1;
+    const changed = fields.slice(index, index + count).filter(Boolean);
+    index += count;
+    paths.push(...changed);
+    if (status[0] === 'D' || status[0] === 'R') {
+      if (changed[0]) deleted.add(changed[0]);
+    }
+  }
+  return { paths, deleted };
 }
 
 function taskTitle(task: string): string {
@@ -167,17 +227,47 @@ async function githubJson(
 
 export class GitHubBuilds {
   private running = false;
+  private reservation: BuildReservation | null = null;
 
   constructor(private deps: BuildDeps) {}
 
-  async start(request: BuildRequest, acknowledge: () => Promise<unknown>): Promise<BuildStartResult> {
-    const allowed = this.deps.fleet.integrations?.github?.repos ?? this.deps.fleet.defaults.specbases;
-    if (!isGitHubRepo(request.repo) || !allowed.includes(request.repo)) return { status: 'disallowed', allowed };
-    if (!this.deps.runtime.githubToken || !this.deps.runtime.frontendSandboxImage) {
-      return { status: 'unconfigured' };
-    }
-    if (this.running) return { status: 'busy' };
+  allowedRepos(): string[] {
+    return this.deps.fleet.integrations?.github?.repos ?? this.deps.fleet.defaults.specbases;
+  }
 
+  preflight(
+    repo: string,
+    reservation?: BuildReservation,
+  ): Exclude<BuildStartResult, { status: 'started' }> | null {
+    const allowed = this.allowedRepos();
+    if (!isGitHubRepo(repo) || !allowed.includes(repo)) return { status: 'disallowed', allowed };
+    if (!this.deps.runtime.githubToken || !this.deps.runtime.frontendSandboxImage) return { status: 'unconfigured' };
+    if (this.running || (this.reservation && this.reservation !== reservation)) return { status: 'busy' };
+    return null;
+  }
+
+  reserve(repo: string): BuildReservationResult {
+    const preflight = this.preflight(repo);
+    if (preflight) return preflight;
+    const reservation = Symbol('github-build');
+    this.reservation = reservation;
+    return { status: 'reserved', reservation };
+  }
+
+  releaseReservation(reservation: BuildReservation): void {
+    if (this.reservation === reservation) this.reservation = null;
+  }
+
+  async start(
+    request: BuildRequest,
+    acknowledge: () => Promise<unknown>,
+    reservation?: BuildReservation,
+  ): Promise<BuildStartResult> {
+    const preflight = this.preflight(request.repo, reservation);
+    if (preflight) return preflight;
+    if (reservation && this.reservation !== reservation) return { status: 'busy' };
+
+    if (reservation) this.reservation = null;
     this.running = true;
     try {
       await acknowledge();
@@ -207,6 +297,22 @@ export class GitHubBuilds {
       ],
       { cwd: tree, env },
     );
+  }
+
+  private repoGitBuffer(gitDir: string, tree: string, args: string[], env: NodeJS.ProcessEnv): Promise<Buffer> {
+    const gitArgs = [
+      `--git-dir=${gitDir}`,
+      `--work-tree=${tree}`,
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'core.fsmonitor=false',
+      ...args,
+    ];
+    const options = { cwd: tree, env };
+    return this.deps.gitBuffer
+      ? this.deps.gitBuffer(gitArgs, options)
+      : this.deps.git(gitArgs, options).then((output) => Buffer.from(output, 'utf8'));
   }
 
   private log(message: string, extra: Record<string, unknown>): void {
@@ -271,9 +377,27 @@ export class GitHubBuilds {
         },
       );
       const summary = await this.deps.runAgent(tree, prompt, options);
+      job.onAgentSummary?.(summary);
 
       const env = hostGitEnv();
       await this.repoGit(gitDir, tree, ['add', '-A'], env);
+      if (job.beforeCommit) {
+        const staged = stagedPaths(
+          await this.repoGit(gitDir, tree, ['diff', '--cached', '--name-status', '-z'], env),
+        );
+        const readStaged = async (path: string): Promise<Buffer | null> => {
+          if (staged.deleted.has(path)) return null;
+          return this.repoGitBuffer(gitDir, tree, ['show', `:${path}`], env);
+        };
+        if (staged.paths.length > 0) {
+          const generated = await job.beforeCommit(tree, staged.paths, readStaged);
+          const generatedPaths = buildHookPaths(tree, generated ?? []);
+          if (generatedPaths.length > 0) {
+            await this.repoGit(gitDir, tree, ['add', '-f', '--', ...generatedPaths], env);
+          }
+          await this.repoGit(gitDir, tree, ['add', '-A'], env);
+        }
+      }
       const staged = await this.repoGit(gitDir, tree, ['diff', '--cached', '--name-only'], env);
       const changedFiles = staged.split(/\r?\n/).filter((path) => path.length > 0);
       if (changedFiles.length === 0) {
@@ -306,10 +430,20 @@ export class GitHubBuilds {
         title,
         head: branch,
         base,
-        body: `${job.task}\n\n## Agent summary\n${summary.slice(0, 4000)}\n\nOpened by disco from Discord for ${username}.`,
+        body: [
+          `${job.task}\n\n## Agent summary\n${summary.slice(0, 4000)}\n\nOpened by disco from Discord for ${username}.`,
+          job.prBody?.(),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
       });
       const url = typeof pr.html_url === 'string' ? pr.html_url : '';
       if (!url) throw new Error('GitHub API returned no pull request URL');
+      try {
+        await job.onOpened?.(url);
+      } catch (error) {
+        this.log('github build post-open hook failed', { error: this.redacted(error) });
+      }
       await this.post(job, `Opened ${url} for ${username}: ${title}`);
     } catch (error) {
       this.log('github build failed', { error: this.redacted(error) });

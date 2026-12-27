@@ -13,6 +13,7 @@ import type { VideoInput, VideoResult } from '../src/tools/video.js';
 import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 import type { AnalyzeRunners } from '../src/tools/analyze.js';
 import type { LinearOps } from '../src/tools/linear-ops.js';
+import type { RecurseRequest, RecurseThreadOpener } from '../src/tools/recurse.js';
 
 const hookToken = 'test-hook-token';
 const httpToken = 'test-http-token';
@@ -38,6 +39,8 @@ function makeHookDeps(overrides: Partial<HookDeps> = {}): HookDeps {
     analyze: null,
     linear: null,
     builds: null,
+    recurse: null,
+    openRecurseThread: null,
     image: null,
     video: null,
     canNotify: vi.fn(async () => true),
@@ -566,6 +569,53 @@ describe('POST /hook', () => {
       expect(response.status).toBe(status);
       expect(await response.json()).toEqual(body);
     }
+  });
+
+  it('starts recurse with validated arguments and opens a thread for the spec', async () => {
+    const start = vi.fn(async (_request: RecurseRequest, openThread: RecurseThreadOpener) => {
+      await openThread('recurse-skills', '**/recurse:** skills', '# Spec', {
+        costUsd: 0,
+        steps: 1,
+        fellBack: false,
+      });
+      return { status: 'started' } as const;
+    });
+    const preflight = vi.fn(() => null);
+    const send = vi.fn(async () => {});
+    const openRecurseThread = vi.fn(async () => ({ channelId: 'thread-1', send }));
+    const { url } = await listen({
+      hook: { recurse: { start, preflight }, openRecurseThread },
+    });
+    const response = await postHook(url, {
+      cmd: 'recurse',
+      args: { feature: 'skills', source: 'antigravity', repo: 'org/repo' },
+    });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ ok: true, cmd: 'recurse', status: 'started' });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        feature: 'skills',
+        source: 'antigravity',
+        repo: 'org/repo',
+        username: 'hook',
+      }),
+      expect.any(Function),
+    );
+    expect(openRecurseThread).toHaveBeenCalledWith(defaultChannel, 'recurse-skills', '**/recurse:** skills', '# Spec');
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it('rejects unsupported recurse sources', async () => {
+    const start = vi.fn();
+    const { url } = await listen({
+      hook: { recurse: { start, preflight: vi.fn(() => null) }, openRecurseThread: vi.fn() },
+    });
+    await jsonError(
+      await postHook(url, { cmd: 'recurse', args: { feature: 'skills', source: 'other' } }),
+      400,
+      'source must be antigravity or prime-intellect',
+    );
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('returns image JSON and octet-stream bytes with attachment metadata', async () => {

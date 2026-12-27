@@ -23,7 +23,7 @@ import {
   type AnalyzeRunners,
 } from './tools/analyze.js';
 import { makeImage, type ImageInput } from './tools/image.js';
-import { GitHubBuilds, runGit } from './tools/build.js';
+import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
 import { planLinearWrites } from './tools/linear-intent.js';
@@ -32,6 +32,7 @@ import { research, type ResearchOptions } from './tools/research.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 import { parseUrl } from './tools/parse-run.js';
+import { RecurseService } from './tools/recurse.js';
 
 applyKeystore(process.env);
 const rt = loadRuntime();
@@ -41,11 +42,12 @@ cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
+const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
 const researchRunner = rt.openrouterApiKey
   ? (subject: string, options?: ResearchOptions) =>
       research(subject, {
         apiKey: rt.openrouterApiKey!,
-        model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+        model: researchModel,
         alphaxivApiKey: rt.alphaxivApiKey,
         parse: parseUrl,
       }, options)
@@ -78,7 +80,7 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
           claim,
           {
             apiKey: rt.openrouterApiKey!,
-            model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+            model: researchModel,
             ...(rt.alphaxivApiKey ? { alphaxivApiKey: rt.alphaxivApiKey } : {}),
             parse: parseUrl,
           },
@@ -143,12 +145,19 @@ const githubBuilds = new GitHubBuilds({
   fleet,
   gate,
   git: runGit,
+  gitBuffer: runGitBuffer,
   fetchFn: fetch,
   runAgent: (workPath, prompt, options) =>
     withFallback(
       (model) =>
         runHarness(
-          { ...rt, githubToken: undefined, githubWebhookSecret: undefined, sandboxImage: rt.frontendSandboxImage! },
+          {
+            ...rt,
+            githubToken: undefined,
+            githubWebhookSecret: undefined,
+            ledgerSigningKey: undefined,
+            sandboxImage: rt.frontendSandboxImage!,
+          },
           options.harness,
           {
             workdir: options.workdir,
@@ -174,6 +183,23 @@ const githubBuilds = new GitHubBuilds({
   notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
   log: (msg, extra) => log(msg, extra),
 });
+const recurseRunner =
+  rt.openrouterApiKey && analyzeRunners
+    ? new RecurseService({
+        githubToken: rt.githubToken,
+        apiKey: rt.openrouterApiKey,
+        ledgerSigningKey: rt.ledgerSigningKey,
+        researchModel,
+        conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
+        alphaxivApiKey: rt.alphaxivApiKey,
+        fetchFn: fetch,
+        parse: parseUrl,
+        builds: githubBuilds,
+        check: analyzeRunners.check,
+        log: (message, extra) => log(message, extra),
+        ...(nameThreadRunner ? { nameThread: nameThreadRunner } : {}),
+      })
+    : null;
 
 const speech = rt.openrouterApiKey
   ? {
@@ -270,6 +296,7 @@ const bots = new Map(
       nameThreadRunner,
       b.name === firstBotName,
       parseUrl,
+      recurseRunner,
     );
     return [b.name, bot] as const;
   }),
@@ -546,6 +573,9 @@ if (rt.httpToken || rt.hookToken) {
       linear: linearClient,
       linearOps,
       builds: githubBuilds,
+      recurse: recurseRunner,
+      openRecurseThread: (channelId, name, header, spec) =>
+        bots.get(firstBotName)!.startRecurseThread(channelId, name, header, spec),
       image: imageRunner,
       video: videoRunner,
       canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),
