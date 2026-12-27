@@ -70,6 +70,7 @@ export class MemoryService {
   private digest: Digest;
   private profileCache = new Map<string, MemoryProfile>();
   private draining = false;
+  private drainPending = false;
 
   constructor(opts: MemoryServiceOptions) {
     this.digest = opts.digest ?? blake3;
@@ -169,20 +170,38 @@ export class MemoryService {
   }
 
   private scheduleDrain(): void {
+    this.drainPending = true;
     if (this.draining) return;
     this.draining = true;
     queueMicrotask(() => {
-      void this.drainDreams()
-        .catch(() => {})
-        .finally(() => {
+      void (async () => {
+        try {
+          while (this.drainPending) {
+            this.drainPending = false;
+            await this.drainDreams();
+          }
+        } catch {
+          // background drain failures are recorded per-item in memory_dream_queue
+        } finally {
           this.draining = false;
-        });
+        }
+      })();
     });
   }
 
   async drainDreams(namespace?: string): Promise<number> {
-    const claimed = this.store.claimPendingDreams(namespace, 8);
-    if (claimed.length === 0) return 0;
+    let totalExtracted = 0;
+    while (true) {
+      const claimed = this.store.claimPendingDreams(namespace, 8);
+      if (claimed.length === 0) break;
+      totalExtracted += await this.processClaimedDreams(claimed);
+    }
+    return totalExtracted;
+  }
+
+  private async processClaimedDreams(
+    claimed: { id: number; namespace: string; docVid: string }[],
+  ): Promise<number> {
 
     const byNs = new Map<string, typeof claimed>();
     for (const item of claimed) {
