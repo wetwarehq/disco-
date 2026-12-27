@@ -1,23 +1,29 @@
 import { parseAmountSpec } from './decimal.js';
-import type { AmountSpec, InvestMode, TradeSide, VenueName } from './types.js';
+import type { AmountSpec, InvestMode, TradeRequest, TradeSide, VenueName } from './types.js';
 
 const USD_PEGGED = new Set(['USD', 'USDC', 'USDT']);
 const ASSET_TOKEN = /^[A-Za-z][A-Za-z0-9._-]{0,15}$/;
 const AMOUNT_TOKEN = /^\$?(?:0|[1-9]\d*(?:,\d{3})*|\d+)(?:\.\d{1,18})?\$?%?$/;
 
+export interface FromTo {
+  from: string;
+  to: string;
+  amount?: string;
+  side?: TradeSide;
+  venue?: VenueName;
+}
+
 export interface ParsedFromTo {
-  fromAsset: string;
-  toAsset: string;
+  from: string;
+  to: string;
   amount: string;
   amountSpec: AmountSpec;
   side: TradeSide;
   asset: string;
-  quoteAsset: string;
-  rawFrom: string;
-  rawTo: string;
+  quote: string;
 }
 
-function cleanAssetSymbol(raw: string, label: string): string {
+function cleanAsset(raw: string, label: string): string {
   const stripped = raw.trim().replace(/^\$+/, '').replace(/\$+$/, '').toUpperCase();
   if (!stripped || !ASSET_TOKEN.test(stripped)) {
     throw new Error(`Invalid ${label} currency: "${raw.trim()}". Use a ticker like USDC, USD, BTC, ETH, or SOL.`);
@@ -25,7 +31,7 @@ function cleanAssetSymbol(raw: string, label: string): string {
   return stripped;
 }
 
-function cleanAmountToken(raw: string): string {
+function cleanAmount(raw: string): string {
   const trimmed = raw.trim();
   const isPercent = trimmed.endsWith('%');
   const withoutPct = isPercent ? trimmed.slice(0, -1).trim() : trimmed;
@@ -34,168 +40,151 @@ function cleanAmountToken(raw: string): string {
 }
 
 /**
- * Parse a `FROM$` token such as `$25`, `$25 USDC`, `25 USDC`, `50% SOL`, `USDC 25`, or `SOL 100%`.
- * Returns `{ amount?, asset }` where `amount` may be omitted if supplied separately.
+ * Parse a `from` token such as `$25`, `$25 USDC`, `25 USDC`, `50% SOL`, `USDC 25`, or `SOL 100%`.
  */
-export function parseFromSide(rawFrom: string, explicitAmount?: string): { amount: string; asset: string } {
-  const trimmed = rawFrom.trim();
+export function parseFrom(raw: string, explicitAmount?: string): { amount: string; from: string } {
+  const trimmed = raw.trim();
   if (!trimmed) {
-    throw new Error('FROM$ cannot be empty. Examples: "$25 USDC", "50% SOL", "$20".');
+    throw new Error('`from` cannot be empty. Examples: "$25 USDC", "50% SOL", "$20".');
   }
   const parts = trimmed.split(/\s+/).filter(Boolean);
 
   if (parts.length === 1) {
     const only = parts[0]!;
     if (AMOUNT_TOKEN.test(only)) {
-      const cleaned = cleanAmountToken(only);
+      const cleaned = cleanAmount(only);
       parseAmountSpec(cleaned);
-      // Bare `$25` or `25` defaults to USDC; bare `50%` requires an explicit asset or defaults to USDC
-      return { amount: cleaned, asset: 'USDC' };
+      return { amount: cleaned, from: 'USDC' };
     }
-    const asset = cleanAssetSymbol(only, 'FROM$');
+    const from = cleanAsset(only, 'from');
     if (!explicitAmount?.trim()) {
-      throw new Error(`FROM$ "${trimmed}" needs an amount (e.g. "25 ${asset}" or "50% ${asset}").`);
+      throw new Error(`\`from\` "${trimmed}" needs an amount (e.g. "25 ${from}" or "50% ${from}").`);
     }
-    const cleaned = cleanAmountToken(explicitAmount);
+    const cleaned = cleanAmount(explicitAmount);
     parseAmountSpec(cleaned);
-    return { amount: cleaned, asset };
+    return { amount: cleaned, from };
   }
 
   if (parts.length === 2) {
     const [first, second] = parts as [string, string];
     if (AMOUNT_TOKEN.test(first)) {
-      const cleaned = cleanAmountToken(first);
+      const cleaned = cleanAmount(first);
       parseAmountSpec(cleaned);
-      return { amount: cleaned, asset: cleanAssetSymbol(second, 'FROM$') };
+      return { amount: cleaned, from: cleanAsset(second, 'from') };
     }
     if (AMOUNT_TOKEN.test(second)) {
-      const cleaned = cleanAmountToken(second);
+      const cleaned = cleanAmount(second);
       parseAmountSpec(cleaned);
-      return { amount: cleaned, asset: cleanAssetSymbol(first, 'FROM$') };
+      return { amount: cleaned, from: cleanAsset(first, 'from') };
     }
   }
 
   throw new Error(
-    `Could not parse FROM$ "${trimmed}". Use "<amount> <ASSET>" (e.g. "$25 USDC", "50% SOL", or "$25").`,
+    `Could not parse \`from\` "${trimmed}". Use "<amount> <ASSET>" (e.g. "$25 USDC", "50% SOL", or "$25").`,
   );
 }
 
 /**
- * Parse a `FROM$` / `TO$` pair into a normalized trade intent (`side`, `asset`, `quoteAsset`, `amount`).
+ * Parse `$[ from:, to: ]` into a normalized `{ from, to, amount, side, asset, quote }`.
  */
-export function parseFromTo(params: {
-  from: string;
-  to: string;
-  amount?: string;
-  side?: TradeSide;
-  mode?: InvestMode;
-  venue?: VenueName;
-}): ParsedFromTo {
-  if (params.venue === 'hyperliquid' && params.side === 'swap') {
+export function parseFromTo(input: FromTo): ParsedFromTo {
+  if (input.venue === 'hyperliquid' && input.side === 'swap') {
     throw new Error('Hyperliquid supports perpetual orders (buy, sell, long, short, close), not spot swaps.');
   }
-  const { amount, asset: fromAsset } = parseFromSide(params.from, params.amount);
-  const toAsset = cleanAssetSymbol(params.to, 'TO$');
-  if (fromAsset === toAsset) {
-    throw new Error(`FROM$ and TO$ cannot be the same currency (${fromAsset}).`);
+  const { amount, from } = parseFrom(input.from, input.amount);
+  const to = cleanAsset(input.to, 'to');
+  if (from === to) {
+    throw new Error(`\`from\` and \`to\` cannot be the same currency (${from}).`);
   }
   const amountSpec = parseAmountSpec(amount);
-  const fromIsUsd = USD_PEGGED.has(fromAsset);
-  const toIsUsd = USD_PEGGED.has(toAsset);
+  const fromIsUsd = USD_PEGGED.has(from);
+  const toIsUsd = USD_PEGGED.has(to);
 
   let side: TradeSide;
   let asset: string;
-  let quoteAsset: string;
+  let quote: string;
 
   if (fromIsUsd && !toIsUsd) {
-    // e.g. FROM $25 USDC -> TO ETH  ==>  BUY ETH with USDC (accept explicit swap as buy)
-    if (params.side && params.side !== 'buy' && params.side !== 'long' && params.side !== 'swap') {
+    if (input.side && input.side !== 'buy' && input.side !== 'long' && input.side !== 'swap') {
       throw new Error(
-        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (spending ${fromAsset} for ${toAsset} is a buy/long/swap).`,
+        `Conflicting side "${input.side}" for ${from} -> ${to} (spending ${from} for ${to} is a buy/long/swap).`,
       );
     }
-    side = params.side === 'long' ? 'long' : 'buy';
-    asset = toAsset;
-    quoteAsset = fromAsset;
+    side = input.side === 'long' ? 'long' : 'buy';
+    asset = to;
+    quote = from;
   } else if (!fromIsUsd && toIsUsd) {
-    // e.g. FROM 50% SOL -> TO USDC  ==>  SELL SOL for USDC (accept explicit swap as sell)
     if (
-      params.side &&
-      params.side !== 'sell' &&
-      params.side !== 'short' &&
-      params.side !== 'close' &&
-      params.side !== 'swap'
+      input.side &&
+      input.side !== 'sell' &&
+      input.side !== 'short' &&
+      input.side !== 'close' &&
+      input.side !== 'swap'
     ) {
       throw new Error(
-        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (spending ${fromAsset} for ${toAsset} is a sell/short/close/swap).`,
+        `Conflicting side "${input.side}" for ${from} -> ${to} (spending ${from} for ${to} is a sell/short/close/swap).`,
       );
     }
-    side = params.side && params.side !== 'swap' ? params.side : 'sell';
-    asset = fromAsset;
-    quoteAsset = toAsset;
+    side = input.side && input.side !== 'swap' ? input.side : 'sell';
+    asset = from;
+    quote = to;
   } else if (fromIsUsd && toIsUsd) {
-    // Stablecoin/USD-to-USD conversion (e.g. $25 USDT -> USD) sells fromAsset for toAsset
-    if (params.side && params.side !== 'sell' && params.side !== 'swap') {
-      throw new Error(
-        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (use sell or omit side).`,
-      );
+    if (input.side && input.side !== 'sell' && input.side !== 'swap') {
+      throw new Error(`Conflicting side "${input.side}" for ${from} -> ${to} (use sell or omit side).`);
     }
     side = 'sell';
-    asset = fromAsset;
-    quoteAsset = toAsset;
+    asset = from;
+    quote = to;
   } else {
-    // Crypto-to-crypto swap (e.g. 50% ETH -> SOL)
-    if (params.side && params.side !== 'swap' && params.side !== 'sell') {
-      throw new Error(
-        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (use swap or omit side).`,
-      );
+    if (input.side && input.side !== 'swap' && input.side !== 'sell') {
+      throw new Error(`Conflicting side "${input.side}" for ${from} -> ${to} (use swap or omit side).`);
     }
-    side = params.side ?? 'swap';
-    asset = fromAsset;
-    quoteAsset = toAsset;
+    side = input.side ?? 'swap';
+    asset = from;
+    quote = to;
   }
 
+  return { from, to, amount, amountSpec, side, asset, quote };
+}
+
+/** Transform simplified `$[ from:, to: ]` input directly into Discord/service `TradeRequest` args. */
+export function toDiscordArgs(
+  input: FromTo & { mode: InvestMode; venue: VenueName; limitPrice?: string },
+): TradeRequest {
+  const parsed = parseFromTo(input);
   return {
-    fromAsset,
-    toAsset,
-    amount,
-    amountSpec,
-    side,
-    asset,
-    quoteAsset,
-    rawFrom: params.from.trim(),
-    rawTo: params.to.trim(),
+    mode: input.mode,
+    venue: input.venue,
+    side: parsed.side,
+    asset: parsed.asset,
+    quoteAsset: parsed.quote,
+    amount: parsed.amount,
+    ...(input.limitPrice ? { limitPrice: input.limitPrice } : {}),
   };
 }
 
-/**
- * Parse a single-line `FROM$ -> TO$` trade expression such as:
- * - `$25 USDC -> ETH`
- * - `50% SOL -> USDC`
- * - `$20 -> BTC`
- * - `FROM $25 USDC TO ETH`
- */
-export function parseTradeExpression(expr: string, mode?: InvestMode): ParsedFromTo {
+/** Parse a single-line `from -> to` expression (e.g. `$25 USDC -> ETH`, `50% SOL -> USDC`). */
+export function parseTradeExpression(expr: string, venue?: VenueName): ParsedFromTo {
   const normalized = expr.trim().replace(/^from\s+/i, '');
   const arrowMatch = normalized.match(/^(.+?)\s*(?:->|=>|→|\bto\b)\s*(.+)$/i);
   if (!arrowMatch) {
     throw new Error(
-      `Could not parse "${expr.trim()}". Use "FROM$ -> TO$" syntax (e.g. "$25 USDC -> ETH" or "50% SOL -> USDC").`,
+      `Could not parse "${expr.trim()}". Use "from -> to" syntax (e.g. "$25 USDC -> ETH" or "50% SOL -> USDC").`,
     );
   }
-  return parseFromTo({ from: arrowMatch[1]!, to: arrowMatch[2]!, mode });
+  return parseFromTo({ from: arrowMatch[1]!, to: arrowMatch[2]!, venue });
 }
 
-/** Format a parsed `FROM$ -> TO$` pair for Discord cards and buttons. */
-export function formatFromTo(fromAsset: string, toAsset: string, amount: string): string {
-  const prefix = USD_PEGGED.has(fromAsset.toUpperCase()) && !amount.endsWith('%') ? '$' : '';
-  return `${prefix}${amount} ${fromAsset.toUpperCase()} -> ${toAsset.toUpperCase()}`;
+/** Format a `from -> to` route for Discord cards. */
+export function formatFromTo(from: string, to: string, amount: string): string {
+  const prefix = USD_PEGGED.has(from.toUpperCase()) && !amount.endsWith('%') ? '$' : '';
+  return `${prefix}${amount} ${from.toUpperCase()} -> ${to.toUpperCase()}`;
 }
 
-/** Derive `FROM$` and `TO$` assets from an existing trade's `(side, asset, quoteAsset)`. */
-export function tradeToFromTo(side: TradeSide, asset: string, quoteAsset: string): { fromAsset: string; toAsset: string } {
+/** Derive `{ from, to }` assets from a trade's `(side, asset, quote)`. */
+export function tradeToFromTo(side: TradeSide, asset: string, quote: string): { from: string; to: string } {
   if (side === 'buy' || side === 'long') {
-    return { fromAsset: quoteAsset.toUpperCase(), toAsset: asset.toUpperCase() };
+    return { from: quote.toUpperCase(), to: asset.toUpperCase() };
   }
-  return { fromAsset: asset.toUpperCase(), toAsset: quoteAsset.toUpperCase() };
+  return { from: asset.toUpperCase(), to: quote.toUpperCase() };
 }

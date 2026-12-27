@@ -46,7 +46,7 @@ import {
   formatOrdersMarkdown,
   formatPositionsMarkdown,
   formatWalletMarkdown,
-  parseFromTo,
+  toDiscordArgs,
   tradeToFromTo,
 } from '../tools/invest/index.js';
 import { assertAuthorizedUser } from '../tools/invest/policy.js';
@@ -2877,52 +2877,26 @@ export class BotClient {
       }
       if (sub === 'quote' || sub === 'start' || sub === 'end') {
         const venue = interaction.options.getString('venue', true) as VenueName;
-        const fromOpt = interaction.options.getString('from')?.trim();
-        const toOpt = interaction.options.getString('to')?.trim();
-        const assetOpt = interaction.options.getString('asset')?.trim();
-        const amountOpt = interaction.options.getString('amount')?.trim();
-        const sideOpt = interaction.options.getString('side') as TradeSide | null;
-        const quoteOpt = interaction.options.getString('quote')?.trim();
+        const from = interaction.options.getString('from', true).trim();
+        const to = interaction.options.getString('to', true).trim();
+        const side = interaction.options.getString('side') as TradeSide | null;
         const limitPrice = interaction.options.getString('limit-price')?.trim();
-
-        let asset: string;
-        let amount: string;
-        let side: TradeSide;
-        let quoteAsset: string;
-
-        if (fromOpt || toOpt) {
-          if (!fromOpt || !toOpt) {
-            throw new Error('Provide both `from` (FROM$) and `to` (TO$), e.g. from="$25 USDC" to="ETH".');
-          }
-          const parsed = parseFromTo({
-            from: fromOpt,
-            to: toOpt,
-            ...(amountOpt ? { amount: amountOpt } : {}),
-            ...(sideOpt ? { side: sideOpt } : {}),
-            mode,
-            venue,
-          });
-          asset = parsed.asset;
-          amount = parsed.amount;
-          side = parsed.side;
-          quoteAsset = parsed.quoteAsset;
-        } else {
-          if (!assetOpt || !amountOpt) {
-            throw new Error('Provide either `from` + `to` (FROM$ / TO$) or `asset` + `amount`.');
-          }
-          asset = assetOpt;
-          amount = amountOpt;
-          side = sideOpt ?? (mode === 'flip' ? 'sell' : 'buy');
-          quoteAsset = quoteOpt ?? 'USDC';
-        }
-
+        const req = toDiscordArgs({
+          from,
+          to,
+          mode,
+          venue,
+          ...(side ? { side } : {}),
+          ...(limitPrice ? { limitPrice } : {}),
+        });
         const readOnlyPreview = sub === 'quote';
-        const record = await this.invest.prepareTrade(
-          { mode, venue, side, asset, quoteAsset, amount, ...(limitPrice ? { limitPrice } : {}) },
-          { userId: interaction.user.id, channelId: interaction.channelId, readOnlyPreview },
-        );
+        const record = await this.invest.prepareTrade(req, {
+          userId: interaction.user.id,
+          channelId: interaction.channelId,
+          readOnlyPreview,
+        });
         if (readOnlyPreview) {
-          const flipAmount = amount.endsWith('%') ? amount : record.preview.estimatedOutput;
+          const flipAmount = req.amount.endsWith('%') ? req.amount : record.preview.estimatedOutput;
           const components = this.buildQuoteButtons(
             interaction.user.id,
             mode,
@@ -2930,7 +2904,7 @@ export class BotClient {
             record.preview.side,
             record.preview.asset,
             record.preview.quoteAsset,
-            amount,
+            req.amount,
             flipAmount,
           );
           await interaction.editReply({
@@ -3048,19 +3022,13 @@ export class BotClient {
       await interaction.deferUpdate();
       try {
         if (action === 'flipq') {
-          const { fromAsset, toAsset } = tradeToFromTo(side, asset, quoteAsset);
-          const flipped = parseFromTo({ from: `${amount} ${toAsset}`, to: fromAsset, mode });
-          const record = await this.invest.prepareTrade(
-            {
-              mode,
-              venue,
-              side: flipped.side,
-              asset: flipped.asset,
-              quoteAsset: flipped.quoteAsset,
-              amount: flipped.amount,
-            },
-            { userId: interaction.user.id, channelId: interaction.channelId, readOnlyPreview: true },
-          );
+          const { from, to } = tradeToFromTo(side, asset, quoteAsset);
+          const req = toDiscordArgs({ from: `${amount} ${to}`, to: from, mode, venue });
+          const record = await this.invest.prepareTrade(req, {
+            userId: interaction.user.id,
+            channelId: interaction.channelId,
+            readOnlyPreview: true,
+          });
           await interaction.editReply({
             content: formatApprovalMarkdown(record),
             components: this.buildQuoteButtons(
@@ -3070,8 +3038,8 @@ export class BotClient {
               record.preview.side,
               record.preview.asset,
               record.preview.quoteAsset,
-              flipped.amount,
-              flipped.amount.endsWith('%') ? flipped.amount : record.preview.estimatedOutput,
+              req.amount,
+              req.amount.endsWith('%') ? req.amount : record.preview.estimatedOutput,
             ),
             allowedMentions: { parse: [] },
           });
@@ -3145,30 +3113,24 @@ export class BotClient {
       }
       await interaction.deferUpdate();
       try {
-        const { fromAsset, toAsset } = tradeToFromTo(existing.side, existing.asset, existing.quoteAsset);
+        const { from, to } = tradeToFromTo(existing.side, existing.asset, existing.quoteAsset);
         const reverseAmount = existing.amountInput.endsWith('%')
           ? existing.amountInput
           : existing.preview.estimatedOutput;
         if (!reverseAmount) {
           throw new Error('Cannot flip a fixed-size approval without a quoted output amount.');
         }
-        const flipped = parseFromTo({
-          from: `${reverseAmount} ${toAsset}`,
-          to: fromAsset,
+        const req = toDiscordArgs({
+          from: `${reverseAmount} ${to}`,
+          to: from,
           mode: existing.mode,
+          venue: existing.venue,
+          ...(existing.preview.limitPrice ? { limitPrice: existing.preview.limitPrice } : {}),
         });
-        const next = await this.invest.prepareTrade(
-          {
-            mode: existing.mode,
-            venue: existing.venue,
-            side: flipped.side,
-            asset: flipped.asset,
-            quoteAsset: flipped.quoteAsset,
-            amount: flipped.amount,
-            ...(existing.preview.limitPrice ? { limitPrice: existing.preview.limitPrice } : {}),
-          },
-          { userId: interaction.user.id, channelId: interaction.channelId },
-        );
+        const next = await this.invest.prepareTrade(req, {
+          userId: interaction.user.id,
+          channelId: interaction.channelId,
+        });
         await interaction.editReply({
           content: formatApprovalMarkdown(next),
           components: [this.buildApprovalButtons(next.id)],

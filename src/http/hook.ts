@@ -27,7 +27,7 @@ import {
   formatOrdersMarkdown,
   formatPositionsMarkdown,
   formatWalletMarkdown,
-  parseFromTo,
+  toDiscordArgs,
 } from '../tools/invest/index.js';
 import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
@@ -784,37 +784,35 @@ async function runCommand(
       const fromOpt = optionalString(args, 'from', 64)?.trim();
       const toOpt = optionalString(args, 'to', 64)?.trim();
       const limitPrice = optionalString(args, 'limitPrice', 64)?.trim();
-      let asset: string;
-      let amount: string;
-      let side: TradeSide;
-      let quoteAsset: string;
       if (fromOpt || toOpt) {
         if (!fromOpt || !toOpt) {
-          throw new HttpError(400, 'quote requires both "from" and "to" when using FROM$/TO$ syntax');
+          throw new HttpError(400, 'quote requires both "from" and "to"');
         }
-        let parsed;
+        let req;
         try {
-          parsed = parseFromTo({
+          req = toDiscordArgs({
             from: fromOpt,
             to: toOpt,
             amount: optionalString(args, 'amount', 64)?.trim(),
             side: optionalString(args, 'side', 16)?.trim().toLowerCase() as TradeSide | undefined,
             mode,
             venue: v,
+            ...(limitPrice ? { limitPrice } : {}),
           });
         } catch (err) {
           throw new HttpError(400, err instanceof Error ? err.message : String(err));
         }
-        asset = parsed.asset;
-        amount = parsed.amount;
-        side = parsed.side;
-        quoteAsset = parsed.quoteAsset;
-      } else {
-        asset = requiredString(args, 'asset', 64).trim();
-        amount = requiredString(args, 'amount', 64).trim();
-        side = (optionalString(args, 'side', 16)?.trim().toLowerCase() ?? (mode === 'flip' ? 'sell' : 'buy')) as TradeSide;
-        quoteAsset = optionalString(args, 'quote', 64)?.trim() ?? 'USDC';
+        const record = await deps.invest.prepareTrade(req, {
+          userId: 'hook',
+          channelId: channel ?? 'hook',
+          readOnlyPreview: true,
+        });
+        return { status: 200, fields: { approval: record }, primary: formatApprovalMarkdown(record) };
       }
+      const asset = requiredString(args, 'asset', 64).trim();
+      const amount = requiredString(args, 'amount', 64).trim();
+      const side = (optionalString(args, 'side', 16)?.trim().toLowerCase() ?? (mode === 'flip' ? 'sell' : 'buy')) as TradeSide;
+      const quoteAsset = optionalString(args, 'quote', 64)?.trim() ?? 'USDC';
       const record = await deps.invest.prepareTrade(
         { mode, venue: v, side, asset, quoteAsset, amount, ...(limitPrice ? { limitPrice } : {}) },
         { userId: 'hook', channelId: channel ?? 'hook', readOnlyPreview: true },
