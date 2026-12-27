@@ -15,12 +15,16 @@ function showMessage(message: string): void {
   iframe.hidden = true;
 }
 
-function showApp(id: string): void {
+function showApp(id: string, context?: { channelId?: string | null; instanceId?: string | null }): void {
   if (!/^[a-z0-9-]{1,80}$/.test(id)) {
     showMessage('Invalid app id.');
     return;
   }
-  iframe.src = `/a/${encodeURIComponent(id)}/`;
+  const query = new URLSearchParams();
+  if (context?.channelId) query.set('channelId', context.channelId);
+  if (context?.instanceId) query.set('instanceId', context.instanceId);
+  const qs = query.toString();
+  iframe.src = `/a/${encodeURIComponent(id)}/${qs ? `?${qs}` : ''}`;
   iframe.hidden = false;
   status.hidden = true;
 }
@@ -45,7 +49,7 @@ async function start(): Promise<void> {
         showMessage('No app published in this channel yet.');
         return;
       }
-      showApp(result.app);
+      showApp(result.app, { channelId: sdk.channelId, instanceId: sdk.instanceId });
       return;
     } catch {
       showMessage('Unable to load this Activity. Try opening it in your browser.');
