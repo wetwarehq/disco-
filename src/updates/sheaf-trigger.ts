@@ -42,6 +42,5 @@ export function scoreItem(item: FeedItem, topics: readonly string[], minScore: n
     hasProse ? topicStalk : new Float32Array(0),
     DEFAULT_SHEAF_CONFIG,
   );
-  const score = Math.max(kernel.weight, kernel.nomenclatureScore);
-  return { matched: score >= minScore, score, shared: kernel.sharedSymbols };
+  return { matched: kernel.weight >= minScore, score: kernel.weight, shared: kernel.sharedSymbols };
 }
