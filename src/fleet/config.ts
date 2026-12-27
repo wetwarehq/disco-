@@ -127,6 +127,10 @@ export interface Runtime {
   boreServer?: string;
   boreSecret?: string;
   sshxServer?: string;
+  sshHypervisorHost?: string;
+  sshHypervisorPort?: number;
+  sshHypervisorKey?: string;
+  sshHypervisorKnownHosts?: string;
   keystoreFile: string;
   setupCodeFile: string;
   secretsFile: string;
@@ -401,6 +405,10 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     boreServer: env.BORE_SERVER?.trim() || undefined,
     boreSecret: env.BORE_SECRET || undefined,
     sshxServer: env.SSHX_SERVER?.replace(/\/+$/, ''),
+    sshHypervisorHost: env.SSH_HYPERVISOR_HOST?.trim() || undefined,
+    sshHypervisorPort: env.SSH_HYPERVISOR_PORT ? Number(env.SSH_HYPERVISOR_PORT) : 2222,
+    sshHypervisorKey: env.SSH_HYPERVISOR_KEY?.trim() || undefined,
+    sshHypervisorKnownHosts: env.SSH_HYPERVISOR_KNOWN_HOSTS?.trim() || undefined,
     keystoreFile: env.KEYSTORE_FILE || join(dataDir, 'keystore.sealed'),
     setupCodeFile: env.SETUP_CODE_FILE ?? join(dataDir, 'setup-code'),
     secretsFile: env.SECRETS_FILE ?? join(dataDir, 'secrets.env'),

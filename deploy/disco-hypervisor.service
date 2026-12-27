@@ -1,0 +1,19 @@
+[Unit]
+Description=disco ssh-hypervisor Firecracker microVM server ([/A])
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/dev/kvm
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=-/etc/disco/hypervisor.env
+ExecStart=/usr/local/bin/ssh-hypervisor --port 2222 --kernel /var/lib/disco/firecracker/vmlinux --rootfs /var/lib/disco/firecracker/rootfs.ext4
+Restart=on-failure
+RestartSec=5
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
