@@ -208,6 +208,35 @@ describe('renderImagePrompt', () => {
     });
   });
 
+  it('strips only recognized trailing Midjourney parameters', async () => {
+    const image = () =>
+      jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: imageData() } }] } }],
+      });
+    const { calls, fetchFn } = stubFetch([image(), image(), image()]);
+    const prompts = [
+      'a terminal showing git log --oneline',
+      'cinematic frame of a marble --ar 2:3 --niji 6',
+      'a terminal showing git log --oneline --ar 16:9',
+    ];
+
+    for (const prompt of prompts) {
+      await renderImagePrompt(prompt, 'openrouter/google/gemini-3.1-flash-image', {
+        apiKey: 'openrouter-test-key',
+        fetchFn,
+      });
+    }
+
+    const renderedPrompts = calls.map(
+      (call) => JSON.parse(String(call.init?.body)).messages[0].content as string,
+    );
+    expect(renderedPrompts).toEqual([
+      'a terminal showing git log --oneline',
+      'cinematic frame of a marble',
+      'a terminal showing git log --oneline',
+    ]);
+  });
+
   it('skips OpenArt preferences when credentials are unavailable', async () => {
     const { calls: openArtCalls, run } = stubRun([]);
     const { calls, fetchFn } = stubFetch([

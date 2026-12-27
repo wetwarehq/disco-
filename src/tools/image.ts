@@ -76,9 +76,31 @@ function boundedPrompt(value: unknown): string {
   return (space > 0 ? bounded.slice(0, space) : bounded).trim();
 }
 
+const TRAILING_MIDJOURNEY_FLAGS = [
+  /(?:^|\s+)--(?:ar|aspect)\s+\d+(?:\.\d+)?:\d+(?:\.\d+)?\s*$/i,
+  /(?:^|\s+)--niji(?:\s+\d+)?\s*$/i,
+  /(?:^|\s+)--(?:version|v)\s+\d+(?:\.\d+)?\s*$/i,
+  /(?:^|\s+)--style\s+\S+\s*$/i,
+  /(?:^|\s+)--(?:stylize|s)\s+\d+(?:\.\d+)?\s*$/i,
+  /(?:^|\s+)--(?:chaos|c)\s+\d+(?:\.\d+)?\s*$/i,
+  /(?:^|\s+)--(?:quality|q)\s+\d+(?:\.\d+)?\s*$/i,
+  /(?:^|\s+)--seed\s+\d+\s*$/i,
+  /(?:^|\s+)--no\s+\S+\s*$/i,
+  /(?:^|\s+)--(?:weird|w)\s+\d+(?:\.\d+)?\s*$/i,
+  /(?:^|\s+)--tile\s*$/i,
+  /(?:^|\s+)--raw\s*$/i,
+  /(?:^|\s+)--iw\s+\d+(?:\.\d+)?\s*$/i,
+  /(?:^|\s+)--(?:sref|cref)\s+\S+\s*$/i,
+  /(?:^|\s+)--p(?:\s+\S+)?\s*$/i,
+];
+
 function stripMidjourneyFlags(prompt: string): string {
-  const flag = prompt.search(/\s+--[a-z][a-z0-9-]*(?=\s|$)/i);
-  return (flag < 0 ? prompt : prompt.slice(0, flag)).trim();
+  let result = prompt;
+  while (true) {
+    const match = TRAILING_MIDJOURNEY_FLAGS.map((flag) => flag.exec(result)).find(Boolean);
+    if (!match) return result;
+    result = result.slice(0, match.index).trimEnd();
+  }
 }
 
 function extensionForMimeType(mimeType: string): string {
