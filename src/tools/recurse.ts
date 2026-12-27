@@ -283,7 +283,7 @@ function hex(value: Uint8Array): string {
 }
 
 function replaceAll(input: string, values: Record<string, string>): string {
-  return Object.entries(values).reduce((text, [key, value]) => text.replaceAll(`{${key}}`, value), input);
+  return Object.entries(values).reduce((text, [key, value]) => text.replaceAll(`{${key}}`, () => value), input);
 }
 
 interface DirectResponse {
@@ -640,7 +640,7 @@ export class RecurseService {
     const thread = await openThread(threadName, header, spec, research);
     let buildSummary = '';
     let ledgerNote = '';
-    const task = RECURSE_BUILD_TASK.replace('{SPEC}', spec);
+    const task = RECURSE_BUILD_TASK.replace('{SPEC}', () => spec);
     const envelope: Envelope = {
       ...request.envelope,
       id: `disco:recurse:${Date.now()}`,

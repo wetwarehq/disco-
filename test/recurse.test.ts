@@ -218,7 +218,8 @@ describe('RecurseService', () => {
     const chatStarted = new Promise<void>((resolve) => {
       notifyChatStarted = resolve;
     });
-    const spec = '# Skills\n\n## Sources\nhttps://antigravity.google/docs\n';
+    const spec = '# Skills $& $$\n\n## Sources\nhttps://antigravity.google/docs\n';
+    const requestBodies: string[] = [];
     const reservation = Symbol('recurse-build');
     const buildStart = vi.fn(
       async (_request: BuildRequest, _ack: () => Promise<unknown>, _token?: BuildReservation) =>
@@ -226,8 +227,9 @@ describe('RecurseService', () => {
     );
     const reserve = vi.fn(() => ({ status: 'reserved' as const, reservation }));
     const releaseReservation = vi.fn();
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === 'https://openrouter.ai/api/v1/chat/completions') {
+        if (init?.body) requestBodies.push(String(init.body));
         notifyChatStarted();
         return chatResponse;
       }
@@ -248,7 +250,7 @@ describe('RecurseService', () => {
       fetchFn,
     });
     const request = {
-      feature: 'skills',
+      feature: 'skills $& $$',
       source: 'antigravity' as const,
       username: 'tester',
       channelId: 'channel',
@@ -273,6 +275,13 @@ describe('RecurseService', () => {
     );
     await expect(first).resolves.toEqual({ status: 'started' });
     expect(buildStart.mock.calls[0]?.[2]).toBe(reservation);
+    const requestBody = JSON.parse(requestBodies[0]!) as {
+      messages: { role: string; content: string }[];
+    };
+    expect(requestBody.messages.find((message) => message.role === 'system')?.content).toContain(
+      'Feature: skills $& $$',
+    );
+    expect(buildStart.mock.calls[0]?.[0].task).toContain(spec);
     expect(releaseReservation).toHaveBeenCalledWith(reservation);
     expect(openThread).toHaveBeenCalledOnce();
   });
