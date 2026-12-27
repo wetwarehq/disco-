@@ -111,6 +111,25 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).toContain('3. Third\n4. Fourth');
   });
 
+  it('preserves list code blocks, paragraphs, and marker-width continuations', () => {
+    const result = htmlToMarkdown(
+      '<ol start="10"><li>Step<p>Paragraph</p>' +
+        '<pre><code class="language-js">const x = 1;\n  run();\n</code></pre>' +
+        '<ul><li>Nested<p>Nested paragraph</p></li></ul><p>After nested</p></li></ol>' +
+        '<ol><li>First<ul><li>Child</li></ul></li></ol>',
+      baseUrl,
+    );
+
+    expect(result.markdown).toContain('10. Step\n\n    Paragraph');
+    expect(result.markdown).toContain(
+      '    ```js\n    const x = 1;\n      run();\n    ```',
+    );
+    expect(result.markdown).toContain('10. Step\n\n    Paragraph\n\n    ```js');
+    expect(result.markdown).toContain('    - Nested\n      Nested paragraph');
+    expect(result.markdown).toContain('    After nested');
+    expect(result.markdown).toContain('1. First\n   - Child');
+  });
+
   it('uses long code fences when code contains backticks and keeps preformatted whitespace', () => {
     const result = htmlToMarkdown(
       '<p><code>one`two</code></p><pre><code class="language-js">  const x = ```;\n  return x;\n</code></pre>' +

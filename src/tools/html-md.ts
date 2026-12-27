@@ -435,7 +435,7 @@ function renderNode(node: HtmlNode, context: RenderContext): string {
   if (node.tag === 'br' || node.tag === 'wbr') return '\n';
   if (node.tag === 'hr') return '\n\n---\n\n';
   if (node.tag === 'blockquote') return renderBlockquote(node, context);
-  if (node.tag === 'ul' || node.tag === 'ol') return renderList(node, context, 0);
+  if (node.tag === 'ul' || node.tag === 'ol') return renderList(node, context, '');
   if (node.tag === 'table') return renderTable(node, context);
 
   const content = renderChildren(node.children, context);
@@ -507,9 +507,8 @@ function renderBlockquote(node: HtmlElement, context: RenderContext): string {
   return `\n\n${quoted}\n\n`;
 }
 
-function renderList(node: HtmlElement, context: RenderContext, depth: number): string {
+function renderList(node: HtmlElement, context: RenderContext, indent: string): string {
   const ordered = node.tag === 'ol';
-  const indent = '  '.repeat(depth);
   const start = ordered ? listStart(node.attributes.get('start')) : 1;
   let number = start;
   const lines: string[] = [];
@@ -518,21 +517,68 @@ function renderList(node: HtmlElement, context: RenderContext, depth: number): s
     if (item.kind !== 'element' || item.tag !== 'li') continue;
     const marker = ordered ? `${number}.` : '-';
     number += 1;
-    const body: string[] = [];
-    const nestedLists: string[] = [];
+    const continuationIndent = `${indent}${' '.repeat(marker.length + 1)}`;
+    const parts: { kind: 'flow' | 'pre' | 'nested'; text: string }[] = [];
+    let flow = '';
+    const flushFlow = () => {
+      const text = normalizeListFlow(flow);
+      if (text) parts.push({ kind: 'flow', text });
+      flow = '';
+    };
+
     for (const child of item.children) {
       if (child.kind === 'element' && (child.tag === 'ul' || child.tag === 'ol')) {
-        nestedLists.push(trimNewlines(renderList(child, context, depth + 1)));
+        flushFlow();
+        const nested = trimNewlines(renderList(child, context, continuationIndent));
+        if (nested) parts.push({ kind: 'nested', text: nested });
+      } else if (child.kind === 'element' && child.tag === 'pre') {
+        flushFlow();
+        const pre = trimNewlines(renderPre(child));
+        if (pre) parts.push({ kind: 'pre', text: pre });
       } else {
-        body.push(renderNode(child, context));
+        flow += renderNode(child, context);
       }
     }
-    const text = collapseWhitespace(body.join('')).trim();
-    lines.push(`${indent}${marker}${text ? ` ${text}` : ''}`);
-    for (const nested of nestedLists) if (nested) lines.push(nested);
+    flushFlow();
+
+    let line = `${indent}${marker}`;
+    let hasContent = false;
+    for (const part of parts) {
+      if (part.kind === 'flow' && !hasContent) {
+        const [firstLine = '', ...continuationLines] = part.text.split('\n');
+        line += ` ${firstLine}`;
+        for (const continuation of continuationLines) {
+          line += `\n${continuation ? `${continuationIndent}${continuation}` : ''}`;
+        }
+      } else if (part.kind === 'pre') {
+        line += `\n${indentContinuation(part.text, continuationIndent)}`;
+      } else if (part.kind === 'nested') {
+        line += `\n${part.text}`;
+      } else {
+        line += `\n\n${indentContinuation(part.text, continuationIndent)}`;
+      }
+      hasContent = true;
+    }
+    lines.push(line);
   }
 
   return lines.length ? `\n\n${lines.join('\n')}\n\n` : '';
+}
+
+function normalizeListFlow(value: string): string {
+  return value
+    .replace(/\r\n?/g, '\n')
+    .split(/\n[ \t]*\n(?:[ \t]*\n)*/)
+    .map(collapseWhitespace)
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function indentContinuation(value: string, indent: string): string {
+  return value
+    .split('\n')
+    .map((line) => (line ? `${indent}${line}` : ''))
+    .join('\n');
 }
 
 function listStart(value: string | undefined): number {
