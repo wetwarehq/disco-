@@ -241,6 +241,9 @@ export class PhantomAdapter implements VenueAdapter {
   }
 
   async status(orderId: string, idempotencyKey: string): Promise<OrderReceipt> {
+    if (!orderId) {
+      return { venue: this.name, orderId: idempotencyKey, idempotencyKey, status: 'uncertain' };
+    }
     const res = await this.rpc<{
       value?: Array<{ confirmationStatus?: string; err?: unknown } | null>;
     }>('getSignatureStatuses', [[orderId]]);

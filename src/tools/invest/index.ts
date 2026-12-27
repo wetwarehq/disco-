@@ -1,4 +1,4 @@
-import { formatUsd } from './decimal.js';
+import { compareDecimal, formatUsd } from './decimal.js';
 import {
   DEFAULT_APPROVAL_TTL_MS,
   DEFAULT_MAX_DAILY_USD,
@@ -282,10 +282,11 @@ export class InvestService {
     const rec = this.store.getApproval(approvalId);
     if (!rec) throw new Error(`Approval "${approvalId}" not found.`);
     const adapter = this.adapters.get(rec.venue);
-    if (!adapter || !rec.externalId) return { record: rec };
-    const live = await adapter.status(rec.externalId, rec.idempotencyKey);
+    if (!adapter || (!rec.externalId && rec.status !== 'uncertain')) return { record: rec };
+    const live = await adapter.status(rec.externalId ?? '', rec.idempotencyKey);
+    const hasFill = Boolean(live.filledSize && compareDecimal(live.filledSize, '0') > 0);
     const nextStatus =
-      live.status === 'filled' || live.status === 'open' || live.status === 'submitted'
+      live.status === 'filled' || live.status === 'open' || live.status === 'submitted' || hasFill
         ? 'completed'
         : live.status === 'rejected' || live.status === 'canceled'
           ? 'failed'

@@ -228,10 +228,28 @@ export class KrakenAdapter implements VenueAdapter {
   }
 
   async status(orderId: string, idempotencyKey: string): Promise<OrderReceipt> {
-    const res = await this.privatePost<
-      Record<string, { status?: string; vol_exec?: string; price?: string }>
-    >('/0/private/QueryOrders', { txid: orderId });
-    const o = res?.[orderId];
+    let entry: [string, { status?: string; vol_exec?: string; price?: string }] | undefined;
+    if (orderId) {
+      const res = await this.privatePost<
+        Record<string, { status?: string; vol_exec?: string; price?: string }>
+      >('/0/private/QueryOrders', { txid: orderId });
+      if (res?.[orderId]) entry = [orderId, res[orderId]!];
+    } else {
+      const open = await this.privatePost<{
+        open?: Record<string, { status?: string; vol_exec?: string; price?: string; cl_ord_id?: string }>;
+      }>('/0/private/OpenOrders');
+      const matchOpen = Object.entries(open?.open ?? {}).find(([, o]) => o.cl_ord_id === idempotencyKey);
+      if (matchOpen) {
+        entry = matchOpen;
+      } else {
+        const closed = await this.privatePost<{
+          closed?: Record<string, { status?: string; vol_exec?: string; price?: string; cl_ord_id?: string }>;
+        }>('/0/private/ClosedOrders');
+        entry = Object.entries(closed?.closed ?? {}).find(([, o]) => o.cl_ord_id === idempotencyKey);
+      }
+    }
+    const resolvedId = entry?.[0] ?? (orderId || idempotencyKey);
+    const o = entry?.[1];
     const st = (o?.status ?? 'unknown').toLowerCase();
     const mapped: OrderReceipt['status'] =
       st === 'closed'
@@ -243,7 +261,7 @@ export class KrakenAdapter implements VenueAdapter {
             : 'uncertain';
     return {
       venue: this.name,
-      orderId,
+      orderId: resolvedId,
       idempotencyKey,
       status: mapped,
       filledSize: o?.vol_exec,

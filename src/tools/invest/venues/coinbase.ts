@@ -256,15 +256,27 @@ export class CoinbaseAdapter implements VenueAdapter {
   }
 
   async status(orderId: string, idempotencyKey: string): Promise<OrderReceipt> {
-    const res = await this.request<{
-      order?: {
-        order_id?: string;
-        status?: string;
-        filled_size?: string;
-        average_filled_price?: string;
-      };
-    }>('GET', `/api/v3/brokerage/orders/historical/${encodeURIComponent(orderId)}`);
-    const raw = (res.order?.status ?? 'UNKNOWN').toUpperCase();
+    let order:
+      | { order_id?: string; status?: string; filled_size?: string; average_filled_price?: string }
+      | undefined;
+    if (orderId) {
+      const res = await this.request<{
+        order?: { order_id?: string; status?: string; filled_size?: string; average_filled_price?: string };
+      }>('GET', `/api/v3/brokerage/orders/historical/${encodeURIComponent(orderId)}`);
+      order = res.order;
+    } else {
+      const res = await this.request<{
+        orders?: Array<{
+          order_id?: string;
+          client_order_id?: string;
+          status?: string;
+          filled_size?: string;
+          average_filled_price?: string;
+        }>;
+      }>('GET', `/api/v3/brokerage/orders/historical/batch?limit=50`);
+      order = (res.orders ?? []).find((o) => o.client_order_id === idempotencyKey);
+    }
+    const raw = (order?.status ?? 'UNKNOWN').toUpperCase();
     const mapped: OrderReceipt['status'] =
       raw === 'FILLED'
         ? 'filled'
@@ -277,11 +289,11 @@ export class CoinbaseAdapter implements VenueAdapter {
               : 'uncertain';
     return {
       venue: this.name,
-      orderId: res.order?.order_id ?? orderId,
+      orderId: order?.order_id ?? (orderId || idempotencyKey),
       idempotencyKey,
       status: mapped,
-      filledSize: res.order?.filled_size,
-      avgPrice: res.order?.average_filled_price,
+      filledSize: order?.filled_size,
+      avgPrice: order?.average_filled_price,
     };
   }
 

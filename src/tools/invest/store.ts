@@ -133,7 +133,7 @@ export class InvestStore {
     const rows = this.db
       .prepare(
         `SELECT estimated_usd FROM invest_approvals
-         WHERE status IN ('executing', 'completed', 'uncertain') AND updated_at >= ?`,
+         WHERE status IN ('executing', 'completed', 'uncertain') AND created_at >= ?`,
       )
       .all(cutoff) as { estimated_usd: string }[];
     let total = '0';

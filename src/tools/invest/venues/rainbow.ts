@@ -222,6 +222,9 @@ export class RainbowAdapter implements VenueAdapter {
   }
 
   async status(orderId: string, idempotencyKey: string): Promise<OrderReceipt> {
+    if (!orderId) {
+      return { venue: this.name, orderId: idempotencyKey, idempotencyKey, status: 'uncertain' };
+    }
     const receipt = await this.rpc<{ status?: string } | null>('eth_getTransactionReceipt', [orderId]);
     if (!receipt) {
       return { venue: this.name, orderId, idempotencyKey, status: 'open', txHash: orderId };
