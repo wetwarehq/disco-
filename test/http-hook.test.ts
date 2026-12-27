@@ -908,4 +908,92 @@ describe('analysis hook commands', () => {
     expect((await first).status).toBe(200);
     expect(analyze.confirm).toHaveBeenCalledOnce();
   });
+
+  it('supports read-write emote operations via /hook', async () => {
+    const emote = {
+      listGuildEmojis: vi.fn(async () => [
+        {
+          id: '123456789012345678',
+          name: 'wetware',
+          animated: false,
+          format: '<:wetware:123456789012345678>',
+          url: 'https://cdn.discordapp.com/emojis/123456789012345678.webp',
+          available: true,
+          managed: false,
+        },
+      ]),
+      createGuildEmoji: vi.fn(async () => ({
+        id: '999999999999999999',
+        name: 'disco_ball',
+        animated: false,
+        format: '<:disco_ball:999999999999999999>',
+        url: 'https://cdn.discordapp.com/emojis/999999999999999999.webp',
+        available: true,
+        managed: false,
+      })),
+      renameGuildEmoji: vi.fn(async () => ({
+        id: '999999999999999999',
+        name: 'disco_v2',
+        animated: false,
+        format: '<:disco_v2:999999999999999999>',
+        url: 'https://cdn.discordapp.com/emojis/999999999999999999.webp',
+        available: true,
+        managed: false,
+      })),
+      deleteGuildEmoji: vi.fn(async () => ({
+        id: '999999999999999999',
+        name: 'disco_v2',
+        animated: false,
+        format: '<:disco_v2:999999999999999999>',
+        url: 'https://cdn.discordapp.com/emojis/999999999999999999.webp',
+        available: true,
+        managed: false,
+      })),
+      getMessageReactions: vi.fn(async () => [
+        { emoji: '🪩', id: null, name: '🪩', animated: false, count: 1, me: true, users: ['disco'] },
+      ]),
+      reactToMessage: vi.fn(async () => ({ emoji: '🪩', messageId: '333333333333333333' })),
+      unreactFromMessage: vi.fn(async () => ({ emoji: '🪩', messageId: '333333333333333333' })),
+    };
+    const { url } = await listen({ hook: { emote } });
+
+    const listRes = await postHook(url, { cmd: 'emote', args: { op: 'list', guild: '222222222222222222' } });
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toMatchObject({ ok: true, cmd: 'emote', emojis: [{ name: 'wetware' }] });
+
+    const createRes = await postHook(url, {
+      cmd: 'emote',
+      args: { op: 'create', guild: '222222222222222222', name: 'disco_ball', url: 'https://example.com/disco.png' },
+    });
+    expect(createRes.status).toBe(200);
+    expect(emote.createGuildEmoji).toHaveBeenCalledWith('222222222222222222', {
+      name: 'disco_ball',
+      image: 'https://example.com/disco.png',
+      reason: 'Created via /hook emote',
+    });
+
+    const reactRes = await postHook(url, {
+      cmd: 'emote',
+      channel: defaultChannel,
+      args: { op: 'react', emoji: '🪩', message: '333333333333333333' },
+    });
+    expect(reactRes.status).toBe(200);
+    expect(emote.reactToMessage).toHaveBeenCalledWith(defaultChannel, '333333333333333333', '🪩');
+
+    const unreactRes = await postHook(url, {
+      cmd: 'emote',
+      channel: defaultChannel,
+      args: { op: 'unreact', emoji: '🪩', message: '333333333333333333' },
+    });
+    expect(unreactRes.status).toBe(200);
+    expect(emote.unreactFromMessage).toHaveBeenCalledWith(defaultChannel, '333333333333333333', '🪩', undefined);
+
+    const reactionsRes = await postHook(url, {
+      cmd: 'emote',
+      channel: defaultChannel,
+      args: { op: 'reactions', message: '333333333333333333' },
+    });
+    expect(reactionsRes.status).toBe(200);
+    expect(await reactionsRes.json()).toMatchObject({ ok: true, cmd: 'emote', reactions: [{ emoji: '🪩', count: 1 }] });
+  });
 });

@@ -7,6 +7,7 @@ import { ephemeralFrontendResponse, isFrontend, saveSnapshot, withFrontendSandbo
 import { publishPromptBook as publishPromptBookApp } from './apps/prompt-book.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
+import { formatGuildEmojisContext, parseEmoteDirectives } from './discord/emote.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
@@ -470,10 +471,21 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
 
 async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model, effort: r.effort });
+  const emojiBot = bots.get(e.bot);
+  const emoteContext =
+    e.guildId && emojiBot
+      ? await emojiBot
+          .listGuildEmojis(e.guildId)
+          .then((emojis) => [formatGuildEmojisContext(emojis)])
+          .catch(() => [])
+      : [];
   if (e.ephemeral) {
     const frontendResponse = ephemeralFrontendResponse(r.task);
     if (frontendResponse) return { text: frontendResponse };
-    const prompt = await gate.prompt(e, r, { delegate: false });
+    const prompt = await gate.prompt(e, r, {
+      delegate: false,
+      ...(emoteContext.length ? { turnContext: emoteContext } : {}),
+    });
     const text = await withFallback(
       (model) =>
         runHarness(rt, r.harness, {
@@ -509,7 +521,10 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       }
       const prompt = await gate.prompt(e, r, {
         delegate: opts.delegate,
-        turnContext: ['This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.'],
+        turnContext: [
+          'This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.',
+          ...emoteContext,
+        ],
       });
       const text = await withFallback(
         (model) =>
@@ -587,9 +602,10 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
   if (activeRoom && activeRoom.status === 'active' && e.persona) {
     ensemble.attach(activeRoom.id, e.persona);
   }
+  const turnContext = [...roomContext, ...emoteContext];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
-    ...(roomContext.length ? { turnContext: roomContext } : {}),
+    ...(turnContext.length ? { turnContext } : {}),
   });
   const text = await withFallback(
     (model) =>
@@ -640,12 +656,35 @@ async function run(job: Job): Promise<void> {
     const parsed = !e.ephemeral && e.persona === undefined && r.bot.personas?.length
       ? parseDelegations(result.text, r.bot.personas)
       : { visible: result.text, delegations: [] };
-    const visible = parsed.visible;
+    const emoted = parseEmoteDirectives(parsed.visible);
+    const visible = emoted.visible;
     const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
-    if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
-    await deliver(job, text, 0);
+    if (e.voice && visible) void bot.say(e.channelId, visible, e.ephemeral);
+    if (emoted.directives.length && e.messageId) {
+      for (const directive of emoted.directives) {
+        try {
+          if (directive.kind === 'react') {
+            await bot.reactToMessage(e.channelId, e.messageId, directive.emoji);
+          } else {
+            await bot.unreactFromMessage(e.channelId, e.messageId, directive.emoji);
+          }
+        } catch (error) {
+          log('emote directive failed', {
+            bot: e.bot,
+            kind: directive.kind,
+            emoji: directive.emoji,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+    if (text.trim() || emoted.directives.length === 0) {
+      await deliver(job, text, 0);
+    } else {
+      queue.done(job.rowid);
+    }
     const activeRoom = e.ephemeral
       ? null
       : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
@@ -793,6 +832,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       listRubrics,
       ensemble,
       publishEnsembleSurface,
+      emote: bots.get(firstBotName)!,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),

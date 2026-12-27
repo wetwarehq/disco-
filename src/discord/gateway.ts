@@ -85,6 +85,16 @@ import {
   videoCommand,
 } from './commands.js';
 import { researchFileName } from './research-file.js';
+import {
+  fetchEmojiImage,
+  findGuildEmoji,
+  formatGuildEmojiTable,
+  formatReactionsTable,
+  resolveEmoji,
+  validateEmojiName,
+  type GuildEmojiInfo,
+  type ReactionInfo,
+} from './emote.js';
 import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 
@@ -365,6 +375,7 @@ export function toEnvelope(bot: string, m: Message): Envelope {
     channelId: m.channelId,
     parentChannelId: thread?.parentId ?? m.channelId,
     threadId: thread?.id ?? null,
+    messageId: m.id,
     userId: m.author.id,
     userName: m.author.username,
     text: isDm ? stripDotPrefix(m.cleanContent) : m.cleanContent,
@@ -532,12 +543,15 @@ export class BotClient {
     this.client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildExpressions,
         GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.DirectMessages,
+        GatewayIntentBits.DirectMessageReactions,
         GatewayIntentBits.GuildVoiceStates,
       ],
-      partials: [Partials.Channel],
+      partials: [Partials.Channel, Partials.Message, Partials.Reaction],
     });
     this.client.once(Events.ClientReady, (ready) => {
       void registerCommands(ready.application.commands).catch((error) =>
@@ -1463,7 +1477,303 @@ export class BotClient {
     }
   }
 
+  private toGuildEmojiInfo(emoji: {
+    id: string;
+    name: string | null;
+    animated: boolean | null;
+    available?: boolean | null;
+    managed?: boolean | null;
+    imageURL?: () => string;
+    toString(): string;
+  }): GuildEmojiInfo {
+    const name = emoji.name ?? emoji.id;
+    const animated = emoji.animated === true;
+    const format = `<${animated ? 'a' : ''}:${name}:${emoji.id}>`;
+    const url =
+      typeof emoji.imageURL === 'function'
+        ? emoji.imageURL()
+        : `https://cdn.discordapp.com/emojis/${emoji.id}.${animated ? 'gif' : 'webp'}`;
+    return {
+      id: emoji.id,
+      name,
+      animated,
+      format,
+      url,
+      available: emoji.available !== false,
+      managed: emoji.managed === true,
+    };
+  }
+
+  async listGuildEmojis(guildId: string): Promise<GuildEmojiInfo[]> {
+    const guild = await this.client.guilds.fetch(guildId);
+    const fetched = await guild.emojis.fetch();
+    return [...fetched.values()].map((emoji) => this.toGuildEmojiInfo(emoji));
+  }
+
+  async createGuildEmoji(
+    guildId: string,
+    opts: { name: string; image: Buffer | string; reason?: string },
+  ): Promise<GuildEmojiInfo> {
+    const name = validateEmojiName(opts.name);
+    const guild = await this.client.guilds.fetch(guildId);
+    const attachment = typeof opts.image === 'string' ? (await fetchEmojiImage(opts.image)).bytes : opts.image;
+    const created = await guild.emojis.create({
+      attachment,
+      name,
+      ...(opts.reason ? { reason: opts.reason } : {}),
+    });
+    return this.toGuildEmojiInfo(created);
+  }
+
+  async renameGuildEmoji(
+    guildId: string,
+    emojiRef: string,
+    newName: string,
+    reason?: string,
+  ): Promise<GuildEmojiInfo> {
+    const name = validateEmojiName(newName);
+    const guild = await this.client.guilds.fetch(guildId);
+    const fetched = await guild.emojis.fetch();
+    const infos = [...fetched.values()].map((emoji) => this.toGuildEmojiInfo(emoji));
+    const match = findGuildEmoji(emojiRef, infos);
+    if (!match) throw new Error(`Custom emoji "${emojiRef}" not found in this server.`);
+    const target = fetched.get(match.id);
+    if (!target) throw new Error(`Custom emoji "${emojiRef}" not found in this server.`);
+    const updated = await target.edit({ name, ...(reason ? { reason } : {}) });
+    return this.toGuildEmojiInfo(updated);
+  }
+
+  async deleteGuildEmoji(guildId: string, emojiRef: string, reason?: string): Promise<GuildEmojiInfo> {
+    const guild = await this.client.guilds.fetch(guildId);
+    const fetched = await guild.emojis.fetch();
+    const infos = [...fetched.values()].map((emoji) => this.toGuildEmojiInfo(emoji));
+    const match = findGuildEmoji(emojiRef, infos);
+    if (!match) throw new Error(`Custom emoji "${emojiRef}" not found in this server.`);
+    const target = fetched.get(match.id);
+    if (!target) throw new Error(`Custom emoji "${emojiRef}" not found in this server.`);
+    const snapshot = this.toGuildEmojiInfo(target);
+    await target.delete(reason);
+    return snapshot;
+  }
+
+  private async fetchChannelMessage(channelId: string, messageId?: string): Promise<Message> {
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel || !channel.isTextBased() || !('messages' in channel)) {
+      throw new Error('Channel does not support messages.');
+    }
+    if (messageId) {
+      const trimmed = messageId.trim();
+      if (!/^\d{17,22}$/.test(trimmed)) throw new Error('Invalid message ID.');
+      return channel.messages.fetch(trimmed);
+    }
+    const recent = await channel.messages.fetch({ limit: 1 });
+    const latest = recent.first();
+    if (!latest) throw new Error('No messages found in this channel.');
+    return latest;
+  }
+
+  async getMessageReactions(channelId: string, messageId?: string, includeUsers = false): Promise<ReactionInfo[]> {
+    const message = await this.fetchChannelMessage(channelId, messageId);
+    const reactions = [...message.reactions.cache.values()];
+    const results: ReactionInfo[] = [];
+    for (const reaction of reactions) {
+      const emoji = reaction.emoji;
+      const display = emoji.id
+        ? `<${emoji.animated ? 'a' : ''}:${emoji.name ?? emoji.id}:${emoji.id}>`
+        : (emoji.name ?? emoji.toString());
+      let users: string[] | undefined;
+      if (includeUsers) {
+        const fetchedUsers = await reaction.users.fetch({ limit: 25 }).catch(() => null);
+        if (fetchedUsers) {
+          users = [...fetchedUsers.values()].map((u) => u.username);
+        }
+      }
+      results.push({
+        emoji: display,
+        id: emoji.id ?? null,
+        name: emoji.name ?? null,
+        animated: emoji.animated === true,
+        count: reaction.count,
+        me: reaction.me,
+        ...(users ? { users } : {}),
+      });
+    }
+    return results;
+  }
+
+  async reactToMessage(
+    channelId: string,
+    messageId: string | undefined,
+    emojiInput: string,
+  ): Promise<{ emoji: string; messageId: string }> {
+    const message = await this.fetchChannelMessage(channelId, messageId);
+    const guildEmojis = message.guildId ? await this.listGuildEmojis(message.guildId).catch(() => []) : [];
+    const { identifier, display } = resolveEmoji(emojiInput, guildEmojis);
+    await message.react(identifier);
+    return { emoji: display, messageId: message.id };
+  }
+
+  async unreactFromMessage(
+    channelId: string,
+    messageId: string | undefined,
+    emojiInput: string,
+    userId?: string,
+  ): Promise<{ emoji: string; messageId: string }> {
+    const message = await this.fetchChannelMessage(channelId, messageId);
+    const guildEmojis = message.guildId ? await this.listGuildEmojis(message.guildId).catch(() => []) : [];
+    const { identifier, display } = resolveEmoji(emojiInput, guildEmojis);
+    const targetUserId = userId ?? this.client.user?.id;
+    if (!targetUserId) throw new Error('Bot user is not ready.');
+    const reaction =
+      message.reactions.resolve(identifier) ??
+      [...message.reactions.cache.values()].find(
+        (r) => r.emoji.id === identifier || r.emoji.name === identifier || r.emoji.toString() === display,
+      );
+    if (!reaction) {
+      throw new Error(`Reaction ${display} was not found on message \`${message.id}\`.`);
+    }
+    await reaction.users.remove(targetUserId);
+    return { emoji: display, messageId: message.id };
+  }
+
+  private async handleEmoteCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const sub = interaction.options.getSubcommand(true);
+    const guildWrite = sub === 'create' || sub === 'rename' || sub === 'delete';
+    if (sub === 'list' || guildWrite) {
+      if (!interaction.guildId) {
+        await interaction.reply({
+          content: 'Server emoji commands only work inside a server.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (guildWrite) {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuildExpressions)) {
+          await interaction.reply({
+            content: 'You need the **Manage Expressions** permission to modify server emojis.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        if (!interaction.appPermissions?.has(PermissionFlagsBits.ManageGuildExpressions)) {
+          await interaction.reply({
+            content: 'I need the **Manage Expressions** permission to modify server emojis.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+      }
+    }
+
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      if (sub === 'list') {
+        const emojis = await this.listGuildEmojis(interaction.guildId!);
+        const parts = chunk(formatGuildEmojiTable(emojis), DISCORD_LIMIT);
+        await interaction.editReply({ content: parts[0]!, allowedMentions: { parse: [] } });
+        for (const part of parts.slice(1)) {
+          await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        }
+        return;
+      }
+      if (sub === 'create') {
+        const name = interaction.options.getString('name', true);
+        const attachment = interaction.options.getAttachment('image');
+        const url = interaction.options.getString('url');
+        const source = attachment?.url ?? url;
+        if (!source) {
+          await interaction.editReply({
+            content: 'Provide either an `image` attachment or a public HTTPS `url`.',
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        const created = await this.createGuildEmoji(interaction.guildId!, {
+          name,
+          image: source,
+          reason: `Created via /emote by ${interaction.user.username}`,
+        });
+        await interaction.editReply({
+          content: `Created emoji ${created.format} (\`:${created.name}:\`, ID \`${created.id}\`).`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'rename') {
+        const emojiRef = interaction.options.getString('emoji', true);
+        const newName = interaction.options.getString('name', true);
+        const updated = await this.renameGuildEmoji(
+          interaction.guildId!,
+          emojiRef,
+          newName,
+          `Renamed via /emote by ${interaction.user.username}`,
+        );
+        await interaction.editReply({
+          content: `Renamed emoji to ${updated.format} (\`:${updated.name}:\`, ID \`${updated.id}\`).`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'delete') {
+        const emojiRef = interaction.options.getString('emoji', true);
+        const deleted = await this.deleteGuildEmoji(
+          interaction.guildId!,
+          emojiRef,
+          `Deleted via /emote by ${interaction.user.username}`,
+        );
+        await interaction.editReply({
+          content: `Deleted emoji \`:${deleted.name}:\` (ID \`${deleted.id}\`).`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'react') {
+        const emoji = interaction.options.getString('emoji', true);
+        const messageId = interaction.options.getString('message') ?? undefined;
+        const result = await this.reactToMessage(interaction.channelId, messageId, emoji);
+        await interaction.editReply({
+          content: `Reacted with ${result.emoji} on message \`${result.messageId}\`.`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'unreact') {
+        const emoji = interaction.options.getString('emoji', true);
+        const messageId = interaction.options.getString('message') ?? undefined;
+        const result = await this.unreactFromMessage(interaction.channelId, messageId, emoji);
+        await interaction.editReply({
+          content: `Removed reaction ${result.emoji} from message \`${result.messageId}\`.`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'reactions') {
+        const messageId = interaction.options.getString('message') ?? undefined;
+        const reactions = await this.getMessageReactions(interaction.channelId, messageId, true);
+        const parts = chunk(formatReactionsTable(reactions), DISCORD_LIMIT);
+        await interaction.editReply({ content: parts[0]!, allowedMentions: { parse: [] } });
+        for (const part of parts.slice(1)) {
+          await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        }
+        return;
+      }
+    } catch (error) {
+      await interaction.editReply({
+        content: errorMessage(error),
+        allowedMentions: { parse: [] },
+      });
+    }
+  }
+
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (interaction.commandName === 'emote') {
+      await this.handleEmoteCommand(interaction);
+      return;
+    }
+
     if (interaction.commandName === 'explore') {
       await this.handleExploreCommand(interaction);
       return;
