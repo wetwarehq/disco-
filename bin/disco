@@ -275,10 +275,10 @@ elif [ -n "$md" ]; then
 const fs = require('node:fs');
 const response = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 if (typeof response.context_md !== 'string') {
-  console.error('disco: response has no parsed Markdown context');
-  process.exit(1);
+  console.error('disco: no parsed context to save');
+} else {
+  fs.writeFileSync(process.argv[3], response.context_md, 'utf8');
 }
-fs.writeFileSync(process.argv[3], response.context_md, 'utf8');
 if (process.argv[4] === '1') {
   process.stdout.write(JSON.stringify(response));
 } else {
