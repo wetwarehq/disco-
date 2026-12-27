@@ -2,6 +2,8 @@ import { SlashCommandBuilder, type ApplicationCommandDataResolvable } from 'disc
 import type { Envelope } from '../envelope.js';
 import type { VideoStyle } from '../tools/video.js';
 
+const RETIRED_COMMANDS = new Set(['roll-images', 'invest', 'flip']);
+
 export const COMMANDS = [
   new SlashCommandBuilder()
     .setName('ask')
@@ -213,231 +215,19 @@ export const COMMANDS = [
     .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop automatic replies in this explore thread'),
   new SlashCommandBuilder()
-    .setName('invest')
-    .setDescription('Invest via Coinbase, Rainbow, or Hyperliquid (supports % sizing)')
+    .setName('wallet')
+    .setDescription('Pay x402 links and link your own wallet')
     .addSubcommand((sub) =>
       sub
-        .setName('start')
-        .setDescription('Preview and approve an investment order (fixed or % amount)')
-        .addStringOption((o) =>
-          o
-            .setName('venue')
-            .setDescription('Venue to route to')
-            .setRequired(true)
-            .addChoices(
-              { name: 'Coinbase', value: 'coinbase' },
-              { name: 'Rainbow', value: 'rainbow' },
-              { name: 'Hyperliquid', value: 'hyperliquid' },
-            ),
-        )
-        .addStringOption((o) =>
-          o.setName('from').setDescription('From amount & currency (e.g. $25 USDC, 50% SOL, $25)').setRequired(true),
-        )
-        .addStringOption((o) =>
-          o.setName('to').setDescription('To currency (e.g. ETH, BTC, USDC)').setRequired(true),
-        )
-        .addStringOption((o) =>
-          o
-            .setName('side')
-            .setDescription('Optional order side override')
-            .addChoices(
-              { name: 'buy', value: 'buy' },
-              { name: 'sell', value: 'sell' },
-              { name: 'swap', value: 'swap' },
-              { name: 'long', value: 'long' },
-              { name: 'short', value: 'short' },
-              { name: 'close', value: 'close' },
-            ),
-        )
-        .addStringOption((o) => o.setName('limit-price').setDescription('Optional limit price')),
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName('quote')
-        .setDescription('Get a read-only quote without executing')
-        .addStringOption((o) =>
-          o
-            .setName('venue')
-            .setDescription('Venue')
-            .setRequired(true)
-            .addChoices(
-              { name: 'Coinbase', value: 'coinbase' },
-              { name: 'Rainbow', value: 'rainbow' },
-              { name: 'Hyperliquid', value: 'hyperliquid' },
-            ),
-        )
-        .addStringOption((o) =>
-          o.setName('from').setDescription('From amount & currency (e.g. $25 USDC, 50% SOL, $25)').setRequired(true),
-        )
-        .addStringOption((o) =>
-          o.setName('to').setDescription('To currency (e.g. ETH, BTC, USDC)').setRequired(true),
-        )
-        .addStringOption((o) =>
-          o
-            .setName('side')
-            .setDescription('Optional side override')
-            .addChoices(
-              { name: 'buy', value: 'buy' },
-              { name: 'sell', value: 'sell' },
-              { name: 'swap', value: 'swap' },
-              { name: 'long', value: 'long' },
-              { name: 'short', value: 'short' },
-            ),
+        .setName('pay')
+        .setDescription("Show an x402 link's price, then pay from Disco's wallet once you approve")
+        .addStringOption((option) =>
+          option.setName('url').setDescription('https link to pay for').setRequired(true).setMaxLength(1000),
         ),
     )
-    .addSubcommand((sub) =>
-      sub
-        .setName('balances')
-        .setDescription('Show invest venue balances')
-        .addStringOption((o) =>
-          o
-            .setName('venue')
-            .setDescription('Optional venue filter')
-            .addChoices(
-              { name: 'Coinbase', value: 'coinbase' },
-              { name: 'Rainbow', value: 'rainbow' },
-              { name: 'Hyperliquid', value: 'hyperliquid' },
-            ),
-        ),
-    )
-    .addSubcommand((sub) => sub.setName('positions').setDescription('Show open Hyperliquid positions'))
-    .addSubcommand((sub) =>
-      sub
-        .setName('orders')
-        .setDescription('Show open orders')
-        .addStringOption((o) =>
-          o
-            .setName('venue')
-            .setDescription('Optional venue filter')
-            .addChoices(
-              { name: 'Coinbase', value: 'coinbase' },
-              { name: 'Hyperliquid', value: 'hyperliquid' },
-            ),
-        ),
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName('status')
-        .setDescription('Check status of an approval or order')
-        .addStringOption((o) => o.setName('id').setDescription('Approval ID').setRequired(true)),
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName('cancel')
-        .setDescription('Cancel an open order')
-        .addStringOption((o) =>
-          o
-            .setName('venue')
-            .setDescription('Venue')
-            .setRequired(true)
-            .addChoices(
-              { name: 'Coinbase', value: 'coinbase' },
-              { name: 'Hyperliquid', value: 'hyperliquid' },
-            ),
-        )
-        .addStringOption((o) => o.setName('order-id').setDescription('Venue order ID').setRequired(true)),
-    )
-    .addSubcommand((sub) => sub.setName('wallet').setDescription('Show Disco agent wallet addresses and venue status'))
-    .addSubcommand((sub) => sub.setName('limits').setDescription('Show spend caps, 24h usage, and pause state'))
-    .addSubcommand((sub) => sub.setName('pause').setDescription('Pause all trading writes'))
-    .addSubcommand((sub) => sub.setName('resume').setDescription('Resume trading writes')),
-  new SlashCommandBuilder()
-    .setName('flip')
-    .setDescription('Flip or exit via Kraken or Phantom (supports % sizing)')
-    .addSubcommand((sub) =>
-      sub
-        .setName('end')
-        .setDescription('Preview and approve a flip/exit order (fixed or % amount)')
-        .addStringOption((o) =>
-          o
-            .setName('venue')
-            .setDescription('Venue to route to')
-            .setRequired(true)
-            .addChoices(
-              { name: 'Kraken', value: 'kraken' },
-              { name: 'Phantom', value: 'phantom' },
-            ),
-        )
-        .addStringOption((o) =>
-          o.setName('from').setDescription('From amount & currency (e.g. 50% SOL, $25 USDC)').setRequired(true),
-        )
-        .addStringOption((o) =>
-          o.setName('to').setDescription('To currency (e.g. USDC, SOL, BONK)').setRequired(true),
-        )
-        .addStringOption((o) =>
-          o
-            .setName('side')
-            .setDescription('Optional order side override')
-            .addChoices(
-              { name: 'sell', value: 'sell' },
-              { name: 'buy', value: 'buy' },
-              { name: 'swap', value: 'swap' },
-            ),
-        )
-        .addStringOption((o) => o.setName('limit-price').setDescription('Optional limit price (Kraken)')),
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName('quote')
-        .setDescription('Get a read-only flip quote without executing')
-        .addStringOption((o) =>
-          o
-            .setName('venue')
-            .setDescription('Venue')
-            .setRequired(true)
-            .addChoices(
-              { name: 'Kraken', value: 'kraken' },
-              { name: 'Phantom', value: 'phantom' },
-            ),
-        )
-        .addStringOption((o) =>
-          o.setName('from').setDescription('From amount & currency (e.g. 50% SOL, $25 USDC)').setRequired(true),
-        )
-        .addStringOption((o) =>
-          o.setName('to').setDescription('To currency (e.g. USDC, SOL, BONK)').setRequired(true),
-        )
-        .addStringOption((o) =>
-          o
-            .setName('side')
-            .setDescription('Optional side override')
-            .addChoices(
-              { name: 'sell', value: 'sell' },
-              { name: 'buy', value: 'buy' },
-              { name: 'swap', value: 'swap' },
-            ),
-        ),
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName('balances')
-        .setDescription('Show flip venue balances')
-        .addStringOption((o) =>
-          o
-            .setName('venue')
-            .setDescription('Optional venue filter')
-            .addChoices(
-              { name: 'Kraken', value: 'kraken' },
-              { name: 'Phantom', value: 'phantom' },
-            ),
-        ),
-    )
-    .addSubcommand((sub) => sub.setName('orders').setDescription('Show open Kraken orders'))
-    .addSubcommand((sub) =>
-      sub
-        .setName('status')
-        .setDescription('Check status of a flip approval or order')
-        .addStringOption((o) => o.setName('id').setDescription('Approval ID').setRequired(true)),
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName('cancel')
-        .setDescription('Cancel an open Kraken order')
-        .addStringOption((o) => o.setName('order-id').setDescription('Kraken order txid').setRequired(true)),
-    )
-    .addSubcommand((sub) => sub.setName('wallet').setDescription('Show Disco agent wallet addresses and venue status'))
-    .addSubcommand((sub) => sub.setName('limits').setDescription('Show spend caps, 24h usage, and pause state'))
-    .addSubcommand((sub) => sub.setName('pause').setDescription('Pause all trading writes'))
-    .addSubcommand((sub) => sub.setName('resume').setDescription('Resume trading writes')),
+    .addSubcommand((sub) => sub.setName('connect').setDescription('Link a wallet with a private WalletConnect QR code'))
+    .addSubcommand((sub) => sub.setName('status').setDescription('Show your linked wallet'))
+    .addSubcommand((sub) => sub.setName('disconnect').setDescription('Unlink your wallet')),
   new SlashCommandBuilder()
     .setName('ensemble')
     .setDescription('Manage collaborative [agent]ensemble rooms')
@@ -588,14 +378,14 @@ export async function registerCommands(commands: {
     try {
       const registered = await commands.fetch();
       for (const command of registered.values()) {
-        if (command.name === 'roll-images') await commands.delete(command.id);
+        if (RETIRED_COMMANDS.has(command.name)) await commands.delete(command.id);
       }
     } catch (error) {
       console.log(
         JSON.stringify({
           t: new Date().toISOString(),
           msg: 'obsolete slash command removal failed',
-          command: 'roll-images',
+          commands: [...RETIRED_COMMANDS],
           error: error instanceof Error ? error.message : String(error),
         }),
       );

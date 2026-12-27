@@ -22,6 +22,7 @@ import {
   type ModalSubmitInteraction,
   type Webhook,
 } from 'discord.js';
+import QRCode from 'qrcode';
 import type { Envelope } from '../envelope.js';
 import {
   formatEnsembleRoom,
@@ -44,19 +45,9 @@ import {
 } from '../tools/linear-ops.js';
 import type { LinearIntentOp } from '../tools/linear-intent.js';
 import type { GitHubBuilds } from '../tools/build.js';
-import {
-  InvestService,
-  formatApprovalMarkdown,
-  formatBalancesMarkdown,
-  formatLimitsMarkdown,
-  formatOrdersMarkdown,
-  formatPositionsMarkdown,
-  formatWalletMarkdown,
-  toDiscordArgs,
-  tradeToFromTo,
-} from '../tools/invest/index.js';
-import { assertAuthorizedUser } from '../tools/invest/policy.js';
-import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
+import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/wallet/index.js';
+import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
+import type { PaymentRecord } from '../tools/wallet/store.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -90,6 +81,8 @@ import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
+/** Discord's upload limit for bots without a boosted server. */
+const MAX_PAID_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEO_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEOS_IN_FLIGHT = 2;
 const linearWriteUsers = new Set<string>();
@@ -119,6 +112,15 @@ type RollMessagePayload = {
 };
 
 const ROLL_IMAGE_FALLBACK = 'water could not read a moving body; rolled images only.';
+
+function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`pay:approve:${id}`).setLabel('Approve and pay').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`pay:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+}
 
 function rollButtons(sessionId: string, beat: RollBeat): ActionRowBuilder<ButtonBuilder>[] {
   if (!beat.control || !beat.options.length) return [];
@@ -520,12 +522,12 @@ export class BotClient {
     private createPromptBook: ((
       input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle },
     ) => Promise<{ id: string; url: string }>) | null = null,
-    private invest: InvestService | null = null,
     private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
     private ensemble: EnsembleManager | null = null,
     private publishEnsembleSurface:
       | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
       | null = null,
+    private wallet: WalletService | null = null,
     private memory: MemoryService | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
@@ -735,8 +737,8 @@ export class BotClient {
           void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
-        if (interaction.customId.startsWith('invest:')) {
-          void this.handleInvestButton(interaction).catch((error) => this.interactionError(interaction, error));
+        if (interaction.customId.startsWith('pay:')) {
+          void this.handlePaymentButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
         if (!interaction.customId.startsWith('launch:')) return;
@@ -1567,6 +1569,136 @@ export class BotClient {
     }
   }
 
+  private async handleWalletCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const sub = interaction.options.getSubcommand(true);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const show = (
+      content: string,
+      files: { attachment: Buffer; name: string }[] = [],
+      components: ActionRowBuilder<ButtonBuilder>[] = [],
+    ) => interaction.editReply({ content, files, components, attachments: [], allowedMentions: { parse: [] } });
+    if (!this.wallet) {
+      await show('/wallet is not enabled on this daemon.');
+      return;
+    }
+    try {
+      if (sub === 'disconnect') {
+        const { removed, notified } = await this.wallet.disconnect(interaction.user.id);
+        if (!removed) await show('No wallet is linked.');
+        else if (notified) await show('Wallet unlinked.');
+        else await show('Wallet unlinked here, but it could not be told. Remove Disco in your wallet app too.');
+        return;
+      }
+      this.wallet.assertAllowed(interaction.user.id);
+      if (interaction.guildId === null) {
+        await show(`Run /wallet ${sub} in a server channel, not a DM. Only you will see the reply.`);
+        return;
+      }
+      if (sub === 'pay') {
+        const url = interaction.options.getString('url', true);
+        const payment = await this.wallet.payments.request(url, interaction.user.id);
+        await show(formatPaymentRequest(payment), [], paymentButtons(payment.id));
+        return;
+      }
+      if (sub === 'status') {
+        const info = await this.wallet.status(interaction.user.id);
+        await show(info ? formatWalletInfo(info) : 'No wallet is linked. Run `/wallet connect`.');
+        return;
+      }
+      const { uri, linked } = await this.wallet.connect(interaction.user.id);
+      // Awaited after delivery so the outcome always replaces the pairing link.
+      linked.catch(() => {});
+      const link = [
+        `\`\`\`\n${uri}\n\`\`\``,
+        `It expires <t:${Math.floor((Date.now() + PAIRING_TTL_MS) / 1000)}:R>. Do not share it.`,
+      ].join('\n');
+      try {
+        const qr = await QRCode.toBuffer(uri, { width: 512, margin: 4 });
+        await show(
+          `Scan this with your wallet app and approve the connection.\nOn your phone? Copy this link into the WalletConnect screen of your wallet:\n${link}`,
+          [{ attachment: qr, name: 'walletconnect.png' }],
+        );
+      } catch {
+        await show(
+          `The QR code could not be sent. Copy this link into the WalletConnect screen of your wallet:\n${link}`,
+        );
+      }
+      await show(formatWalletInfo(await linked));
+    } catch (error) {
+      await show(`/wallet ${sub} failed: ${errorMessage(error)}`);
+    }
+  }
+
+  /** Posts an x402 payment this bot wants to make; an allowed person must approve it. */
+  async requestPayment(channelId: string, url: string): Promise<PaymentRecord> {
+    if (!this.wallet || !this.client.user) throw new Error('/wallet is not enabled on this daemon.');
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable() || channel.isDMBased()) throw new Error('Payments can only be requested in a server channel.');
+    const payment = await this.wallet.payments.request(url, this.client.user.id);
+    await channel.send({
+      content: formatPaymentRequest(payment),
+      components: paymentButtons(payment.id),
+      allowedMentions: { parse: [] },
+    });
+    return payment;
+  }
+
+  private async handlePaymentButton(interaction: ButtonInteraction): Promise<void> {
+    const match = /^pay:(approve|cancel):([0-9a-f-]{36})$/.exec(interaction.customId);
+    if (!this.wallet || !match) return;
+    const [, action, id] = match as unknown as [string, 'approve' | 'cancel', string];
+    const refuse = (content: string) =>
+      interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    try {
+      this.wallet.assertAllowed(interaction.user.id);
+    } catch (error) {
+      await refuse(errorMessage(error));
+      return;
+    }
+    if (interaction.guildId === null) {
+      await refuse('Payments can only be approved in a server channel.');
+      return;
+    }
+    if (action === 'cancel') {
+      if (this.wallet.payments.cancel(id, interaction.user.id)) {
+        await interaction.update({ content: 'Payment cancelled.', components: [], allowedMentions: { parse: [] } });
+      } else {
+        await refuse('This payment can no longer be cancelled.');
+      }
+      return;
+    }
+    await interaction.update({ content: 'Paying…', components: [], allowedMentions: { parse: [] } });
+    let result: PaymentResult;
+    try {
+      result = await this.wallet.payments.approve(id, interaction.user.id);
+    } catch (error) {
+      await interaction.editReply({ content: errorMessage(error), allowedMentions: { parse: [] } });
+      return;
+    }
+    const content = formatPaymentResult(result);
+    const { file } = result;
+    if (!file || file.bytes.length === 0) {
+      await interaction.editReply({ content, allowedMentions: { parse: [] } });
+      return;
+    }
+    if (file.bytes.length <= MAX_PAID_FILE_BYTES) {
+      try {
+        await interaction.editReply({
+          content,
+          files: [{ attachment: file.bytes, name: file.name }],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      } catch (error) {
+        log('paid file upload failed', { bot: this.bot.name, error: errorMessage(error) });
+      }
+    }
+    await interaction.editReply({
+      content: `${content}\nThe file could not be attached here.`,
+      allowedMentions: { parse: [] },
+    });
+  }
+
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
     if (interaction.commandName === 'explore') {
       await this.handleExploreCommand(interaction);
@@ -1623,8 +1755,8 @@ export class BotClient {
       await this.handleManagedLinearCommand(interaction);
       return;
     }
-    if (interaction.commandName === 'invest' || interaction.commandName === 'flip') {
-      await this.handleInvestCommand(interaction, interaction.commandName);
+    if (interaction.commandName === 'wallet') {
+      await this.handleWalletCommand(interaction);
       return;
     }
 
@@ -3097,417 +3229,6 @@ export class BotClient {
       }
     } catch (error) {
       await fallback(error);
-    }
-  }
-
-  private async handleInvestCommand(interaction: ChatInputCommandInteraction, mode: InvestMode): Promise<void> {
-    if (!this.invest) {
-      await interaction.reply({
-        content: `/${mode} is not enabled on this daemon.`,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    try {
-      assertAuthorizedUser(interaction.user.id, this.invest.policy);
-    } catch (error) {
-      await interaction.reply({
-        content: errorMessage(error),
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    const sub = interaction.options.getSubcommand(true);
-    const isWrite = sub === 'start' || sub === 'end' || sub === 'cancel' || sub === 'pause' || sub === 'resume';
-    if ((isWrite || sub === 'status') && interaction.guildId === null) {
-      await interaction.reply({
-        content: `Refusing /${mode} ${sub} in DM / temp mode. Run this command in an authorized guild channel.`,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-
-    await interaction.deferReply({ ...(isWrite ? {} : { flags: MessageFlags.Ephemeral }) });
-    try {
-      if (sub === 'wallet') {
-        await interaction.editReply({
-          content: formatWalletMarkdown(this.invest.walletInfo()),
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'limits') {
-        await interaction.editReply({
-          content: formatLimitsMarkdown(this.invest.limitsSummary()),
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'pause' || sub === 'resume') {
-        this.invest.setPaused(sub === 'pause', interaction.user.id);
-        await interaction.editReply({
-          content: formatLimitsMarkdown(this.invest.limitsSummary()),
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'balances') {
-        const venue = (interaction.options.getString('venue') ?? undefined) as VenueName | undefined;
-        const res = await this.invest.balances(mode, venue);
-        await interaction.editReply({
-          content: formatBalancesMarkdown(mode, res.rows, res.errors),
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'positions') {
-        const res = await this.invest.positions(mode);
-        await interaction.editReply({
-          content: formatPositionsMarkdown(res.rows, res.errors),
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'orders') {
-        const venue = (interaction.options.getString('venue') ?? undefined) as VenueName | undefined;
-        const res = await this.invest.orders(mode, venue);
-        await interaction.editReply({
-          content: formatOrdersMarkdown(res.rows, res.errors),
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'status') {
-        const id = interaction.options.getString('id', true).trim();
-        const existing = this.invest.store.getApproval(id);
-        if (!existing || existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
-          await interaction.editReply({
-            content: `Approval "${id}" not found for your user in this channel.`,
-            allowedMentions: { parse: [] },
-          });
-          return;
-        }
-        const { record, live } = await this.invest.checkStatus(id);
-        const extra = live ? `\nLive status: **${live.status}**${live.explorerUrl ? ` (${live.explorerUrl})` : ''}` : '';
-        await interaction.editReply({
-          content: `${formatApprovalMarkdown(record)}${extra}`,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'cancel') {
-        const venue = (interaction.options.getString('venue') ?? (mode === 'flip' ? 'kraken' : 'coinbase')) as VenueName;
-        const orderId = interaction.options.getString('order-id', true).trim();
-        const res = await this.invest.cancelOrder(mode, venue, orderId, interaction.user.id);
-        await interaction.editReply({
-          content: res.message,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'quote' || sub === 'start' || sub === 'end') {
-        const venue = interaction.options.getString('venue', true) as VenueName;
-        const from = interaction.options.getString('from', true).trim();
-        const to = interaction.options.getString('to', true).trim();
-        const side = interaction.options.getString('side') as TradeSide | null;
-        const limitPrice = interaction.options.getString('limit-price')?.trim();
-        const req = toDiscordArgs({
-          from,
-          to,
-          mode,
-          venue,
-          ...(side ? { side } : {}),
-          ...(limitPrice ? { limitPrice } : {}),
-        });
-        const readOnlyPreview = sub === 'quote';
-        const record = await this.invest.prepareTrade(req, {
-          userId: interaction.user.id,
-          channelId: interaction.channelId,
-          readOnlyPreview,
-        });
-        if (readOnlyPreview) {
-          const flipAmount = req.amount.endsWith('%') ? req.amount : record.preview.estimatedOutput;
-          const components = this.buildQuoteButtons(
-            interaction.user.id,
-            mode,
-            venue,
-            record.preview.side,
-            record.preview.asset,
-            record.preview.quoteAsset,
-            req.amount,
-            flipAmount,
-          );
-          await interaction.editReply({
-            content: formatApprovalMarkdown(record),
-            components,
-            allowedMentions: { parse: [] },
-          });
-          return;
-        }
-        await interaction.editReply({
-          content: formatApprovalMarkdown(record),
-          components: [this.buildApprovalButtons(record.id)],
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-    } catch (error) {
-      await interaction.editReply({
-        content: `/${mode} ${sub} failed: ${errorMessage(error)}`,
-        components: [],
-        allowedMentions: { parse: [] },
-      });
-    }
-  }
-
-  private buildApprovalButtons(approvalId: string): ActionRowBuilder<ButtonBuilder> {
-    return new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`invest:approve:${approvalId}`)
-        .setLabel('Approve & Execute')
-        .setStyle(ButtonStyle.Success),
-      new ButtonBuilder()
-        .setCustomId(`invest:reverse:${approvalId}`)
-        .setLabel('Flip FROM$/TO$')
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`invest:reject:${approvalId}`)
-        .setLabel('Reject')
-        .setStyle(ButtonStyle.Danger),
-    );
-  }
-
-  private buildQuoteButtons(
-    userId: string,
-    mode: InvestMode,
-    venue: VenueName,
-    side: TradeSide,
-    asset: string,
-    quoteAsset: string,
-    amount: string,
-    flipAmount?: string,
-  ): ActionRowBuilder<ButtonBuilder>[] {
-    const base = `${userId}:${mode}:${venue}:${side}:${asset.toUpperCase()}:${quoteAsset.toUpperCase()}`;
-    const stageId = `invest:stage:${base}:${amount}`;
-    const buttons: ButtonBuilder[] = [];
-    if (stageId.length <= 100) {
-      buttons.push(new ButtonBuilder().setCustomId(stageId).setLabel('Stage Approval').setStyle(ButtonStyle.Primary));
-    }
-    if (flipAmount) {
-      const flipId = `invest:flipq:${base}:${flipAmount}`;
-      if (flipId.length <= 100) {
-        buttons.push(
-          new ButtonBuilder().setCustomId(flipId).setLabel('Flip FROM$/TO$').setStyle(ButtonStyle.Secondary),
-        );
-      }
-    }
-    return buttons.length > 0 ? [new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons)] : [];
-  }
-
-  private async handleInvestButton(interaction: ButtonInteraction): Promise<void> {
-    if (!this.invest) return;
-    if (interaction.guildId === null) {
-      await interaction.reply({
-        content: 'Refusing trade action in DM / temp mode.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    try {
-      assertAuthorizedUser(interaction.user.id, this.invest.policy);
-    } catch (error) {
-      await interaction.reply({
-        content: errorMessage(error),
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-
-    const quoteMatch =
-      /^invest:(stage|flipq):(\d{1,32}):(invest|flip):([a-z]+):([a-z]+):([A-Za-z0-9._-]+):([A-Za-z0-9._-]+):([0-9.%]+)$/.exec(
-        interaction.customId,
-      );
-    if (quoteMatch) {
-      const [, action, ownerId, mode, venue, side, asset, quoteAsset, amount] = quoteMatch as unknown as [
-        string,
-        'stage' | 'flipq',
-        string,
-        InvestMode,
-        VenueName,
-        TradeSide,
-        string,
-        string,
-        string,
-      ];
-      if (ownerId !== interaction.user.id) {
-        await interaction.reply({
-          content: 'Only the user who requested this quote can act on it.',
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      await interaction.deferUpdate();
-      try {
-        if (action === 'flipq') {
-          const { from, to } = tradeToFromTo(side, asset, quoteAsset);
-          const req = toDiscordArgs({ from: `${amount} ${to}`, to: from, mode, venue });
-          const record = await this.invest.prepareTrade(req, {
-            userId: interaction.user.id,
-            channelId: interaction.channelId,
-            readOnlyPreview: true,
-          });
-          await interaction.editReply({
-            content: formatApprovalMarkdown(record),
-            components: this.buildQuoteButtons(
-              interaction.user.id,
-              mode,
-              venue,
-              record.preview.side,
-              record.preview.asset,
-              record.preview.quoteAsset,
-              req.amount,
-              req.amount.endsWith('%') ? req.amount : record.preview.estimatedOutput,
-            ),
-            allowedMentions: { parse: [] },
-          });
-          return;
-        }
-        const record = await this.invest.prepareTrade(
-          { mode, venue, side, asset, quoteAsset, amount },
-          { userId: interaction.user.id, channelId: interaction.channelId },
-        );
-        await interaction.editReply({
-          content: formatApprovalMarkdown(record),
-          components: [this.buildApprovalButtons(record.id)],
-          allowedMentions: { parse: [] },
-        });
-      } catch (error) {
-        await interaction.editReply({
-          content: `/${mode} action failed: ${errorMessage(error)}`,
-          components: [],
-          allowedMentions: { parse: [] },
-        });
-      }
-      return;
-    }
-
-    const match = /^invest:(approve|reject|reverse):([a-f0-9-]{6,36})$/.exec(interaction.customId);
-    if (!match) return;
-    const [, action, id] = match as unknown as [string, 'approve' | 'reject' | 'reverse', string];
-    const existing = this.invest.store.getApproval(id);
-    if (!existing) {
-      await interaction.reply({
-        content: 'Approval request not found.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
-      await interaction.reply({
-        content: 'Only the user who requested this trade in this channel can act on it.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (action === 'reject') {
-      const res = this.invest.reject(id, interaction.user.id);
-      if (!res.ok) {
-        await interaction.reply({
-          content: res.reason ?? 'Unable to reject.',
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      await interaction.update({
-        content: `${formatApprovalMarkdown(res.record!)}\n\nRejected by <@${interaction.user.id}>.`,
-        components: [],
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (action === 'reverse') {
-      const rejected = this.invest.reject(id, interaction.user.id);
-      if (!rejected.ok) {
-        await interaction.reply({
-          content: rejected.reason ?? 'Unable to flip this approval.',
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      await interaction.deferUpdate();
-      try {
-        const { from, to } = tradeToFromTo(existing.side, existing.asset, existing.quoteAsset);
-        const reverseAmount = existing.amountInput.endsWith('%')
-          ? existing.amountInput
-          : existing.preview.estimatedOutput;
-        if (!reverseAmount) {
-          throw new Error('Cannot flip a fixed-size approval without a quoted output amount.');
-        }
-        const req = toDiscordArgs({
-          from: `${reverseAmount} ${to}`,
-          to: from,
-          mode: existing.mode,
-          venue: existing.venue,
-          ...(existing.preview.limitPrice ? { limitPrice: existing.preview.limitPrice } : {}),
-        });
-        const next = await this.invest.prepareTrade(req, {
-          userId: interaction.user.id,
-          channelId: interaction.channelId,
-        });
-        await interaction.editReply({
-          content: formatApprovalMarkdown(next),
-          components: [this.buildApprovalButtons(next.id)],
-          allowedMentions: { parse: [] },
-        });
-      } catch (error) {
-        await interaction.editReply({
-          content: `Previous approval \`${id}\` canceled; flipping FROM$/TO$ failed: ${errorMessage(error)}`,
-          components: [],
-          allowedMentions: { parse: [] },
-        });
-      }
-      return;
-    }
-    await interaction.deferUpdate();
-    try {
-      const { record, receipt, error } = await this.invest.approve(id, interaction.user.id);
-      if (error) {
-        await interaction.editReply({
-          content: `${formatApprovalMarkdown(record)}\n\n**Notice:** ${error}`,
-          components: [],
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      const details = [
-        `Executed: **${receipt?.status ?? record.status}**`,
-        receipt?.orderId ? `Order/Tx: \`${receipt.orderId}\`` : null,
-        receipt?.explorerUrl ? `Explorer: ${receipt.explorerUrl}` : null,
-        receipt?.message ? receipt.message : null,
-      ]
-        .filter(Boolean)
-        .join(' · ');
-      await interaction.editReply({
-        content: `${formatApprovalMarkdown(record)}\n\n${details}`,
-        components: [],
-        allowedMentions: { parse: [] },
-      });
-    } catch (error) {
-      await interaction.followUp({
-        content: `Approval failed: ${errorMessage(error)}`,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
     }
   }
 
