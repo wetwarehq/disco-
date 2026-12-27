@@ -58,6 +58,12 @@ describe('prettify block DSLs', () => {
   );
 });
 
+it('fences a patch indented under a list item', () => {
+  const patch = ['diff --git a/x b/x', '@@ -1,3 +1,3 @@', '-a = "$x=1$"', '+a = "$x=2$"', ' ', ' b = "$y=1$"'];
+  const input = `- Patch:\n\n${patch.map((line) => `  ${line}`).join('\n')}\n\nDone`;
+  expect(prettify(input)).toBe(`- Patch:\n\n${block('diff', patch.join('\n'))}\n\nDone`);
+});
+
 describe('outgoing messages', () => {
   it('keeps chunks within the limit with balanced fences', () => {
     const parts = chunk(`$$\n${'x_1 + y^2 = z\n'.repeat(400)}$$`);
@@ -77,6 +83,19 @@ describe('outgoing messages', () => {
       expect(part).toMatch(/^```json\n[^`]+\n```$/);
     }
     expect(parts.map((part) => part.slice(8, -4)).join('')).toBe(json);
+  });
+
+  it('stays within the limit when a long line follows a padded closing fence', () => {
+    for (let size = 1960; size < 2000; size++) {
+      const parts = chunk(`\`\`\`js\n${'a'.repeat(size)}\n\`\`\`   \n${'b'.repeat(3000)}`);
+      expect(Math.max(...parts.map((part) => part.length))).toBeLessThanOrEqual(2000);
+      expect(parts.join('').replace(/[^b]/g, '')).toHaveLength(3000);
+    }
+  });
+
+  it.each(['', 'x'])('never splits an emoji (offset %j)', (pad) => {
+    const parts = chunk(JSON.stringify({ v: pad + '😀'.repeat(2500) }));
+    for (const part of parts) expect(part.isWellFormed()).toBe(true);
   });
 
   it('formats every message route and nothing else', async () => {

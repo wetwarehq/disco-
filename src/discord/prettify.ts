@@ -99,15 +99,17 @@ function fenceDiffs(text: string): string {
   const lines = text.split('\n');
   const out: string[] = [];
   for (let i = 0; i < lines.length; ) {
-    if (!lines[i]!.startsWith('diff --git ')) {
+    const indent = /^([ \t]*)diff --git /.exec(lines[i]!)?.[1];
+    if (indent === undefined) {
       out.push(lines[i++]!);
       continue;
     }
+    const dedent = (line: string) => (line.startsWith(indent) ? line.slice(indent.length) : line.trimStart());
     const start = i++;
     let before = 0;
     let after = 0;
     for (; i < lines.length; i++) {
-      const line = lines[i]!;
+      const line = dedent(lines[i]!);
       const inHunk = before > 0 || after > 0;
       const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
       if (hunk) {
@@ -122,7 +124,7 @@ function fenceDiffs(text: string): string {
     }
     let end = i;
     while (!lines[end - 1]!.trim()) end--;
-    out.push(fence('diff', lines.slice(start, end).join('\n')), ...lines.slice(end, i));
+    out.push(fence('diff', lines.slice(start, end).map(dedent).join('\n')), ...lines.slice(end, i));
   }
   return out.join('\n');
 }
