@@ -56,6 +56,7 @@ import { assertAuthorizedUser } from '../tools/invest/policy.js';
 import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
+import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
 import {
   parseRollHeading,
   type RollAutopilotUpdate,
@@ -507,6 +508,7 @@ export class BotClient {
       input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle },
     ) => Promise<{ id: string; url: string }>) | null = null,
     private invest: InvestService | null = null,
+    private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
     private ensemble: EnsembleManager | null = null,
     private publishEnsembleSurface:
       | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
@@ -822,6 +824,18 @@ export class BotClient {
   }
 
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
+    if (this.setChannelApp && interaction.channelId) {
+      try {
+        await this.setChannelApp(interaction.channelId, id);
+      } catch (error) {
+        log('channel app bind before launch failed', {
+          bot: this.bot.name,
+          channel: interaction.channelId,
+          appId: id,
+          error: errorMessage(error),
+        });
+      }
+    }
     try {
       await interaction.launchActivity();
     } catch (error) {
@@ -1436,6 +1450,11 @@ export class BotClient {
 
     if (interaction.commandName === 'stop') {
       await this.handleStopCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'analyse') {
+      await this.handleAnalyseCommand(interaction);
       return;
     }
 
@@ -2307,6 +2326,70 @@ export class BotClient {
     } catch (error) {
       log('recurse failed', { bot: this.bot.name, error: errorMessage(error) });
       await interaction.editReply({ content: 'Recurse failed.', allowedMentions: { parse: [] } });
+    }
+  }
+
+  private async handleAnalyseCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!this.analyse) {
+      await interaction.reply({
+        content: 'Notebook analysis is not configured (set APPS_PUBLISH_TOKEN to enable Activities).',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const subject = interaction.options.getString('subject', true).trim();
+    const target = interaction.options.getString('target')?.trim() || undefined;
+    const attachment = interaction.options.getAttachment('data');
+    await interaction.deferReply();
+    try {
+      let dataName: string | undefined;
+      let dataContent: string | undefined;
+      if (attachment) {
+        if (attachment.size > 256 * 1024) {
+          await interaction.editReply('Attached data file must be 256 KB or smaller.');
+          return;
+        }
+        const res = await fetch(attachment.url, { signal: AbortSignal.timeout(15_000) });
+        if (!res.ok) throw new Error(`attachment download failed (${res.status})`);
+        dataName = attachment.name;
+        dataContent = await res.text();
+      }
+      const notebook = await this.analyse({
+        subject,
+        ...(target ? { target } : {}),
+        ...(dataName ? { dataName } : {}),
+        ...(dataContent ? { dataContent } : {}),
+      });
+      if (this.setChannelApp && interaction.channelId) {
+        try {
+          await this.setChannelApp(interaction.channelId, notebook.id);
+        } catch (error) {
+          log('channel app bind failed', {
+            bot: this.bot.name,
+            channel: interaction.channelId,
+            appId: notebook.id,
+            error: errorMessage(error),
+          });
+        }
+      }
+      let activities = false;
+      try {
+        const application = await this.client.application?.fetch();
+        if (application?.flags.has(ApplicationFlagsBitField.Flags.Embedded)) activities = true;
+      } catch {
+        activities = false;
+      }
+      await interaction.editReply({
+        content: `**${notebook.title}** — ${notebook.summary} (${notebook.cells} cells)\n${notebook.url}`,
+        components: [launchRow(notebook, activities)],
+      });
+    } catch (error) {
+      log('analyse failed', {
+        bot: this.bot.name,
+        user: interaction.user.id,
+        error: errorMessage(error),
+      });
+      await interaction.editReply(`Notebook analysis failed: ${errorMessage(error)}`);
     }
   }
 

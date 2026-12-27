@@ -9,6 +9,7 @@ import {
 import type { FleetConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
+import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
 import type { ParsedTextResult } from '../tools/parse-run.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
@@ -58,6 +59,7 @@ export interface HookDeps {
   token?: string;
   research: HookResearch | null;
   analyze: AnalyzeRunners | null;
+  analyse?: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null;
   linear: HookLinear | null;
   linearOps?: LinearOps | null;
   builds: HookBuilds | null;
@@ -726,6 +728,38 @@ async function runCommand(
     };
   }
 
+  if (cmd === 'analyse') {
+    const subject = requiredString(args, 'subject', 4000);
+    const target = optionalString(args, 'target', 1000);
+    const dataName = optionalString(args, 'data_name', 200);
+    const dataContent = optionalString(args, 'data_content', 256 * 1024);
+    if (!deps.analyse) toolUnavailable(cmd);
+    let notebook: PublishedNotebook;
+    try {
+      notebook = await deps.analyse({
+        subject,
+        ...(target ? { target } : {}),
+        ...(dataName ? { dataName } : {}),
+        ...(dataContent ? { dataContent } : {}),
+      });
+    } catch (error) {
+      return toolFailed(cmd, error);
+    }
+    const primary = `${notebook.title} — ${notebook.summary}\n${notebook.url}`;
+    return {
+      status: 200,
+      fields: {
+        id: notebook.id,
+        url: notebook.url,
+        title: notebook.title,
+        summary: notebook.summary,
+        cells: notebook.cells,
+      },
+      primary,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+    };
+  }
+
   if (cmd === 'invest' || cmd === 'flip') {
     if (!deps.invest) throw new HttpError(503, `${cmd} is not configured`);
     const mode = cmd as InvestMode;
@@ -923,6 +957,7 @@ export async function handleHookRequest(
       'explain',
       'check',
       'confirm',
+      'analyse',
       'rubric',
       'rubrics',
       'issue',
