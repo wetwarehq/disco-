@@ -7,10 +7,12 @@ RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.11.0
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- -d /usr/local/bin
 # Official prebuilt [agent]ensemble binaries: bore ([A2A]) and sshx ([A2A:code])
 ARG BORE_VERSION=v0.6.0
+ARG SSHX_VERSION=v0.4.1
 RUN arch="$(uname -m)" \
   && case "$arch" in x86_64) target="x86_64-unknown-linux-musl" ;; aarch64) target="aarch64-unknown-linux-musl" ;; *) echo "unsupported arch: $arch" >&2; exit 1 ;; esac \
   && curl -fsSL "https://github.com/ekzhang/bore/releases/download/${BORE_VERSION}/bore-${BORE_VERSION}-${target}.tar.gz" | tar -xz -C /usr/local/bin bore \
-  && chmod +x /usr/local/bin/bore
-RUN curl -fsSL https://sshx.io/get | sh -s -- --dir /usr/local/bin || true
+  && chmod +x /usr/local/bin/bore \
+  && curl -fsSL "https://s3.amazonaws.com/sshx/sshx-${target}.tar.gz" | tar -xz -C /usr/local/bin sshx \
+  && chmod +x /usr/local/bin/sshx
 WORKDIR /workspace
 ENTRYPOINT ["pi"]
