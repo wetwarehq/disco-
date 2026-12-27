@@ -2306,9 +2306,9 @@ export class BotClient {
         await show(autoinvest.formatRequest(run), [], investButtons(run.id));
         return;
       }
-      if (sub === 'harvest') {
+      if (sub === 'retrieve') {
         const { autoinvest } = this.wallet;
-        const run = await autoinvest.requestHarvest(
+        const run = await autoinvest.requestRetrieve(
           interaction.options.getString('ticker', true),
           interaction.user.id,
           interaction.options.getString('address'),

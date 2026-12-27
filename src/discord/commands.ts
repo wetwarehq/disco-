@@ -202,7 +202,7 @@ export const COMMANDS = [
     )
     .addSubcommand((sub) =>
       sub
-        .setName('harvest')
+        .setName('retrieve')
         .setDescription("Sell all of a ticker Disco holds for USDC, paid to the main wallet once you approve")
         .addStringOption((option) =>
           option.setName('ticker').setDescription('What to sell').setRequired(true).setMaxLength(12).setAutocomplete(true),

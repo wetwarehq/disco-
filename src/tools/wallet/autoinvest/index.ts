@@ -12,7 +12,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /** The requester and approver recorded for scheduled runs. */
 export const AUTO_USER = 'auto';
 const ALL = '*';
-/** The operator's main wallet: where `/wallet harvest` pays unless another listed address is picked. */
+/** The operator's main wallet: where `/wallet retrieve` pays unless another listed address is picked. */
 export const MAIN_PAYOUT = '0x88A177F34a005B25Cd52D76b1Cc1440E66069F9c';
 
 export interface AutoInvestTargetConfig {
@@ -36,7 +36,7 @@ export interface AutoInvestConfig {
   /** Channel where scheduled runs are reported. */
   channel?: string;
   rpcUrls?: Partial<Record<InvestChain, string>>;
-  /** Further wallets `/wallet harvest` may pay when asked to (EVM addresses), besides the main wallet. */
+  /** Further wallets `/wallet retrieve` may pay when asked to (EVM addresses), besides the main wallet. */
   payoutAddresses?: string[];
 }
 
@@ -162,7 +162,7 @@ export class AutoInvestService {
   }
 
   /** Quotes selling everything Disco holds of the ticker for USDC paid to a listed payout wallet, and stores it for approval. */
-  async requestHarvest(ticker: string, requestedBy: string, address?: string | null): Promise<InvestRecord> {
+  async requestRetrieve(ticker: string, requestedBy: string, address?: string | null): Promise<InvestRecord> {
     assertWalletUser(requestedBy, this.allowedUsers);
     const { target, venue, payout } = this.resolveSell(ticker, address);
     const tokens = await venue.holding(target);
@@ -332,7 +332,7 @@ export class AutoInvestService {
       ? record.status === 'paid'
         ? `**Sold ${formatToken(terms.sell.tokens, terms.decimals)} ${terms.ticker} for ${formatUsd(Number(record.received ?? 0))} USDC, paid to \`${terms.sell.payout}\`.**`
         : record.status === 'uncertain'
-          ? `**The sale of ${terms.ticker} was signed but not confirmed.** It may still go through. Check both wallets before harvesting again.`
+          ? `**The sale of ${terms.ticker} was signed but not confirmed.** It may still go through. Check both wallets before retrieving again.`
           : `**${terms.ticker} not sold.** Nothing moved.`
       : record.status === 'paid'
         ? `**Bought ${formatToken(record.received ?? '0', terms.decimals)} ${terms.ticker} for ${formatUsd(terms.amount)}.**`
@@ -395,7 +395,7 @@ export class AutoInvestService {
   /** `address` must be the main wallet or one listed in fleet.json; without it the main wallet is used. */
   private resolveSell(ticker: string, address?: string | null): { target: InvestTarget; venue: SellVenue; payout: string } {
     const { target, venue } = this.resolve(ticker);
-    if (!('sell' in venue)) throw new WalletError(`Harvesting is not available on ${venue.name} yet.`);
+    if (!('sell' in venue)) throw new WalletError(`Retrieving is not available on ${venue.name} yet.`);
     const wanted = address?.trim().toLowerCase();
     const payout = wanted ? this.payouts.find((listed) => listed.toLowerCase() === wanted) : this.payouts[0];
     if (!payout) throw new WalletError('That address is not an allowed payout wallet. Nothing can be sent to it.');

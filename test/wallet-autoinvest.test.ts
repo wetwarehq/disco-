@@ -362,7 +362,7 @@ describe('/wallet invest', () => {
   });
 });
 
-describe('/wallet harvest', () => {
+describe('/wallet retrieve', () => {
   const PAYOUT = MAIN_PAYOUT;
   const seller = (over: Record<string, unknown> = {}) => ({
     ...venue(),
@@ -385,7 +385,7 @@ describe('/wallet harvest', () => {
   it('sells the whole holding to the payout wallet once approved, outside the spend cap', async () => {
     const base = seller();
     const invest = service(base, [USER], { payoutAddresses: [PAYOUT] });
-    const run = await invest.requestHarvest('weth', USER);
+    const run = await invest.requestRetrieve('weth', USER);
     expect(run.terms).toMatchObject({ amount: 0, expectedOut: '4000000', minOut: '3960000', sell: { tokens: '2000', payout: PAYOUT } });
     const card = invest.formatRequest(run);
     expect(card).toContain('**Sell ');
@@ -408,7 +408,7 @@ describe('/wallet harvest', () => {
   it('shows a minimum it can keep and ignores the spend cap', async () => {
     const odd = { quoteSell: async () => ({ expectedOut: 4_000_000n, minOut: 3_966_000n, hops: [{ from: WETH, to: USDC, via: 'a' }], impactBps: 0, raw: null }) };
     const invest = service(seller(odd));
-    const run = await invest.requestHarvest('WETH', USER);
+    const run = await invest.requestRetrieve('WETH', USER);
     expect(invest.formatRequest(run)).toContain('at least $3.96.');
     const store = new WalletStore(':memory:');
     const sale = store.createInvest('sale', run.terms, USER, 60_000);
@@ -418,34 +418,34 @@ describe('/wallet harvest', () => {
   });
 
   it('fails closed without a listed payout wallet, a holding, a selling venue or authorization', async () => {
-    expect((await service(seller()).requestHarvest('WETH', USER)).terms.sell?.payout).toBe(MAIN_PAYOUT);
-    await expect(service(venue(), [USER], { payoutAddresses: [PAYOUT] }).requestHarvest('WETH', USER)).rejects.toThrow('not available on Base');
+    expect((await service(seller()).requestRetrieve('WETH', USER)).terms.sell?.payout).toBe(MAIN_PAYOUT);
+    await expect(service(venue(), [USER], { payoutAddresses: [PAYOUT] }).requestRetrieve('WETH', USER)).rejects.toThrow('not available on Base');
     const on = (over: Record<string, unknown> = {}) => service(seller(over), [USER], { payoutAddresses: [PAYOUT] });
-    await expect(on({ holding: async () => 0n }).requestHarvest('WETH', USER)).rejects.toThrow('holds no WETH');
-    await expect(on().requestHarvest('PEPE', USER)).rejects.toThrow('not on the allowlist');
-    await expect(on().requestHarvest('WETH', '999')).rejects.toThrow('not authorized');
-    await expect(on().requestHarvest('WETH', USER, MID)).rejects.toThrow('not an allowed payout wallet');
+    await expect(on({ holding: async () => 0n }).requestRetrieve('WETH', USER)).rejects.toThrow('holds no WETH');
+    await expect(on().requestRetrieve('PEPE', USER)).rejects.toThrow('not on the allowlist');
+    await expect(on().requestRetrieve('WETH', '999')).rejects.toThrow('not authorized');
+    await expect(on().requestRetrieve('WETH', USER, MID)).rejects.toThrow('not an allowed payout wallet');
     const two = service(seller(), [USER], { payoutAddresses: [PAYOUT, MID.toUpperCase().replace('0X', '0x')] });
-    expect((await two.requestHarvest('WETH', USER, ` ${MID} `)).terms.sell?.payout.toLowerCase()).toBe(MID);
-    expect((await two.requestHarvest('WETH', USER)).terms.sell?.payout).toBe(PAYOUT);
+    expect((await two.requestRetrieve('WETH', USER, ` ${MID} `)).terms.sell?.payout.toLowerCase()).toBe(MID);
+    expect((await two.requestRetrieve('WETH', USER)).terms.sell?.payout).toBe(PAYOUT);
     const backwards = { quoteSell: async () => ({ expectedOut: 1n, minOut: 1n, hops: [{ from: USDC, to: WETH, via: 'a' }], impactBps: 0, raw: null }) };
-    await expect(on(backwards).requestHarvest('WETH', USER)).rejects.toThrow('does not start from WETH');
+    await expect(on(backwards).requestRetrieve('WETH', USER)).rejects.toThrow('does not start from WETH');
   });
 
   it('signs nothing when the payout wallet, the holding or the price changed after the quote', async () => {
     const base = seller();
-    const run = await service(base, [USER], { payoutAddresses: [MID] }).requestHarvest('WETH', USER, MID);
+    const run = await service(base, [USER], { payoutAddresses: [MID] }).requestRetrieve('WETH', USER, MID);
     const moved = await service(base, [USER]).approve(run.id, USER);
     expect(moved).toMatchObject({ record: { status: 'failed' }, detail: expect.stringContaining('not an allowed payout wallet') });
 
     const less = seller();
     const invest = service(less, [USER], { payoutAddresses: [PAYOUT] });
-    const second = await invest.requestHarvest('WETH', USER);
+    const second = await invest.requestRetrieve('WETH', USER);
     less.holding.mockResolvedValue(1999n);
     expect((await invest.approve(second.id, USER)).detail).toContain('no longer holds');
 
     const cheap = seller();
-    const third = await service(cheap, [USER], { payoutAddresses: [PAYOUT] }).requestHarvest('WETH', USER);
+    const third = await service(cheap, [USER], { payoutAddresses: [PAYOUT] }).requestRetrieve('WETH', USER);
     cheap.quoteSell.mockImplementation(async () => ({ expectedOut: 3_000_000n, minOut: 2_970_000n, hops: [{ from: WETH.toLowerCase(), to: USDC.toLowerCase(), via: 'pool' }], impactBps: 5, raw: null }));
     expect((await service(cheap, [USER], { payoutAddresses: [PAYOUT] }).approve(third.id, USER)).detail).toContain('price moved');
     expect(base.sell).not.toHaveBeenCalled();
@@ -461,7 +461,7 @@ describe('/wallet harvest', () => {
       }),
     });
     const invest = service(base, [USER], { payoutAddresses: [PAYOUT] });
-    const result = await invest.approve((await invest.requestHarvest('WETH', USER)).id, USER);
+    const result = await invest.approve((await invest.requestRetrieve('WETH', USER)).id, USER);
     expect(result.record.status).toBe('uncertain');
     expect(invest.formatResult(result)).toContain('signed but not confirmed');
   });
