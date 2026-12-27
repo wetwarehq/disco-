@@ -56,6 +56,8 @@ const VOID_ELEMENTS = new Set([
   'wbr',
 ]);
 
+const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title']);
+
 const NAMED_ENTITIES = new Map([
   ['amp', '&'],
   ['lt', '<'],
@@ -164,7 +166,27 @@ function parseHtml(html: string): HtmlElement {
       const attributes = parseAttributes(html, nameEnd, slash < 0 ? end : slash);
       const element: HtmlElement = { kind: 'element', tag, attributes, children: [] };
       stack[stack.length - 1]!.children.push(element);
-      if (slash < 0 && !VOID_ELEMENTS.has(tag)) stack.push(element);
+      if (slash < 0 && !VOID_ELEMENTS.has(tag)) {
+        stack.push(element);
+        if (RAW_TEXT_ELEMENTS.has(tag)) {
+          const rawStart = end + 1;
+          const close = findRawTextClose(html, rawStart, tag);
+          if (close < 0) {
+            appendText(element, html.slice(rawStart));
+            return root;
+          }
+          const closeEnd = findTagEnd(html, close + tag.length + 2);
+          if (closeEnd < 0) {
+            appendText(element, html.slice(rawStart));
+            return root;
+          }
+          appendText(element, html.slice(rawStart, close));
+          stack.pop();
+          cursor = closeEnd + 1;
+          textStart = cursor;
+          continue;
+        }
+      }
     }
 
     cursor = end + 1;
@@ -190,6 +212,30 @@ function findTagEnd(html: string, start: number): number {
     } else if (code === 62) {
       return index;
     }
+  }
+  return -1;
+}
+
+function findRawTextClose(html: string, start: number, tag: string): number {
+  let cursor = start;
+  while (cursor < html.length) {
+    const close = html.indexOf('</', cursor);
+    if (close < 0) return -1;
+    const nameStart = close + 2;
+    let matches = nameStart + tag.length <= html.length;
+    for (let offset = 0; matches && offset < tag.length; offset += 1) {
+      const code = html.charCodeAt(nameStart + offset);
+      const lower = code >= 65 && code <= 90 ? code + 32 : code;
+      if (lower !== tag.charCodeAt(offset)) matches = false;
+    }
+    const boundary = html.charCodeAt(nameStart + tag.length);
+    if (
+      matches &&
+      (isHtmlWhitespace(boundary) || boundary === 47 || boundary === 62)
+    ) {
+      return close;
+    }
+    cursor = close + 2;
   }
   return -1;
 }

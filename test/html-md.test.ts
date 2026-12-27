@@ -33,6 +33,22 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).not.toContain('hidden');
   });
 
+  it('consumes raw-text elements without tokenizing their contents', () => {
+    const result = htmlToMarkdown(
+      '<head><title>Compare a < b</title></head>' +
+        '<script>if (a<b) run();</script><article><p>Article survives</p><a href="/kept">Kept link</a></article>' +
+        '<style>.x{width:a<b}</style><p>After style</p><textarea>a<b</textarea><p>After textarea</p>',
+      baseUrl,
+    );
+
+    expect(result.title).toBe('Compare a < b');
+    expect(result.markdown).toContain('Article survives');
+    expect(result.markdown).toContain('After style');
+    expect(result.markdown).toContain('a<b');
+    expect(result.markdown).toContain('After textarea');
+    expect(result.links).toEqual(['https://example.com/kept']);
+  });
+
   it('converts headings, blocks, inline formatting, and line breaks', () => {
     const result = htmlToMarkdown(
       '<h1>Main</h1><h2>Section</h2><h3>Third</h3><h4>Fourth</h4><h5>Fifth</h5><h6>Sixth</h6>' +
