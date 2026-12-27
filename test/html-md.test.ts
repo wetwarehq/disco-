@@ -138,6 +138,15 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).toContain('3. Third\n4. Fourth');
   });
 
+  it('keeps the opening paragraph on the list marker line despite source indentation', () => {
+    const result = htmlToMarkdown(
+      '<ul>\n  <li>\n    <p>One</p>\n    <p>Two</p>\n  </li>\n</ul>',
+      baseUrl,
+    );
+
+    expect(result.markdown).toBe('- One\n\n  Two');
+  });
+
   it('renders checked and unchecked task-list checkboxes at the start of each item', () => {
     const result = htmlToMarkdown(
       '<ul><li><p><input type="checkbox">Open</p></li>' +

@@ -631,8 +631,9 @@ function listItemIndent(indent: string, marker: string): string {
 }
 
 function normalizeListFlow(value: string): string {
-  return value
-    .replace(/\r\n?/g, '\n')
+  const normalized = value.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return '';
+  return normalized
     .split(/\n[ \t]*\n(?:[ \t]*\n)*/)
     .map(collapseWhitespace)
     .filter(Boolean)
