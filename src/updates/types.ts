@@ -42,6 +42,8 @@ export interface StoredItem extends FeedItem {
   fetchedAt: number;
   score: number;
   shared: string[];
+  /** False when the item did not reach the feed's filter; kept so a filter change can re-score it. */
+  matched: boolean;
 }
 
 export interface FeedCursor {

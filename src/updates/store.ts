@@ -3,6 +3,22 @@ import type { FeedCursor, StoredItem } from './types.js';
 
 type Row = Record<string, unknown>;
 
+function toItem(row: Row): StoredItem {
+  return {
+    vid: row.vid as string,
+    feedId: row.feed_id as string,
+    guid: row.guid as string,
+    title: row.title as string,
+    url: row.url as string,
+    summary: row.summary as string,
+    publishedAt: Number(row.published_at),
+    fetchedAt: Number(row.fetched_at),
+    score: Number(row.score),
+    shared: JSON.parse(row.shared_json as string) as string[],
+    matched: Number(row.matched) === 1,
+  };
+}
+
 export class UpdatesStore {
   private db: DatabaseSync;
 
@@ -30,7 +46,8 @@ export class UpdatesStore {
         published_at INTEGER NOT NULL,
         fetched_at INTEGER NOT NULL,
         score REAL NOT NULL,
-        shared_json TEXT NOT NULL
+        shared_json TEXT NOT NULL,
+        matched INTEGER NOT NULL DEFAULT 1
       );
       CREATE INDEX IF NOT EXISTS idx_items_published ON items (published_at DESC);
       CREATE TABLE IF NOT EXISTS seen (vid TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
@@ -77,8 +94,8 @@ export class UpdatesStore {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO items
-           (vid, feed_id, guid, title, url, summary, published_at, fetched_at, score, shared_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (vid, feed_id, guid, title, url, summary, published_at, fetched_at, score, shared_json, matched)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         item.vid,
@@ -91,29 +108,30 @@ export class UpdatesStore {
         item.fetchedAt,
         item.score,
         JSON.stringify(item.shared),
+        item.matched ? 1 : 0,
       );
+  }
+
+  rescore(vid: string, score: number, shared: readonly string[], matched: boolean): void {
+    this.db
+      .prepare('UPDATE items SET score = ?, shared_json = ?, matched = ? WHERE vid = ?')
+      .run(score, JSON.stringify(shared), matched ? 1 : 0, vid);
+  }
+
+  /** Every stored item of a feed, including ones its filter dropped. */
+  all(feedId: string): StoredItem[] {
+    return (this.db.prepare('SELECT * FROM items WHERE feed_id = ?').all(feedId) as Row[]).map(toItem);
   }
 
   latest(limit: number, feedIds: readonly string[]): StoredItem[] {
     if (feedIds.length === 0) return [];
     const rows = this.db
       .prepare(
-        `SELECT * FROM items WHERE feed_id IN (${feedIds.map(() => '?').join(',')})
+        `SELECT * FROM items WHERE matched = 1 AND feed_id IN (${feedIds.map(() => '?').join(',')})
          ORDER BY published_at DESC, fetched_at DESC, vid LIMIT ?`,
       )
       .all(...feedIds, limit) as Row[];
-    return rows.map((row) => ({
-      vid: row.vid as string,
-      feedId: row.feed_id as string,
-      guid: row.guid as string,
-      title: row.title as string,
-      url: row.url as string,
-      summary: row.summary as string,
-      publishedAt: Number(row.published_at),
-      fetchedAt: Number(row.fetched_at),
-      score: Number(row.score),
-      shared: JSON.parse(row.shared_json as string) as string[],
-    }));
+    return rows.map(toItem);
   }
 
   prune(before: number): number {

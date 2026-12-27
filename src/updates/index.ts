@@ -93,6 +93,31 @@ export class UpdateLoopService {
     this.now = opts.now ?? Date.now;
     this.random = opts.random ?? Math.random;
     this.graph = deserializeGraph(this.store.meta('graph'));
+    this.applyFilters();
+  }
+
+  /** Re-scores a feed's stored items when its topics or the threshold changed since they were scored. */
+  private applyFilters(): void {
+    const deltas: Graph[] = [];
+    for (const feed of this.feeds) {
+      const key = `filter:${feed.id}`;
+      const filter = JSON.stringify([feed.topics, this.minScore]);
+      const previous = this.store.meta(key);
+      if (previous === filter) continue;
+      if (previous !== null) {
+        for (const item of this.store.all(feed.id)) {
+          const score = scoreItem(item, feed.topics, this.minScore);
+          this.store.rescore(item.vid, score.score, score.shared, score.matched);
+          if (score.matched && !item.matched) {
+            deltas.push(triggerDelta(itemVertex(feed.id, item.guid).vertex, { feedId: feed.id, score: score.score, shared: score.shared }));
+          }
+        }
+      }
+      this.store.setMeta(key, filter);
+    }
+    if (deltas.length === 0) return;
+    this.graph = joinUpdates(this.graph, deltas);
+    this.store.setMeta('graph', serializeGraph(this.graph));
   }
 
   start(): void {
@@ -182,11 +207,11 @@ export class UpdateLoopService {
       if (this.store.seen(vidHex) || seen.includes(vidHex)) continue;
       seen.push(vidHex);
       const score = scoreItem(item, feed.topics, this.minScore);
-      if (!score.matched) {
-        deltas.push({ vertices: [vertex], edges: [] });
-        continue;
-      }
-      deltas.push(triggerDelta(vertex, { feedId: feed.id, score: score.score, shared: score.shared }));
+      deltas.push(
+        score.matched
+          ? triggerDelta(vertex, { feedId: feed.id, score: score.score, shared: score.shared })
+          : { vertices: [vertex], edges: [] },
+      );
       kept.push({
         ...item,
         vid: vidHex,
@@ -194,6 +219,7 @@ export class UpdateLoopService {
         fetchedAt: this.now(),
         score: score.score,
         shared: score.shared,
+        matched: score.matched,
       });
     }
     if (deltas.length === 0) return 0;
@@ -201,7 +227,7 @@ export class UpdateLoopService {
     this.store.setMeta('graph', serializeGraph(this.graph));
     for (const item of kept) this.store.addItem(item);
     for (const vidHex of seen) this.store.markSeen(vidHex, this.now());
-    return kept.length;
+    return kept.filter((item) => item.matched).length;
   }
 
   status(): { feeds: (UpdateFeed & { cursor: FeedCursor | null })[]; root: string } {

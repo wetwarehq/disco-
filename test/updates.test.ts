@@ -169,6 +169,9 @@ describe('scoreItem', () => {
     expect(scoreItem(sheaf!, ['wetwarehq/disco-'], 0.15)).toMatchObject({ matched: true, shared: ['wetwarehq/disco-'] });
     expect(scoreItem(sheaf!, ['sheaf diffusion'], 0.15).matched).toBe(true);
     expect(scoreItem(garden!, ['sheaf diffusion', 'wetwarehq/disco-'], 0.15).matched).toBe(false);
+    const mixed = scoreItem(sheaf!, ['wetwarehq/disco-', 'WET-1', 'WET-2', 'WET-3', 'gardening tomatoes'], 0.9);
+    expect(mixed.shared).toEqual(['wetwarehq/disco-']);
+    expect(mixed.matched).toBe(false);
   });
 });
 
@@ -219,6 +222,27 @@ describe('UpdateLoopService', () => {
     services.push(reopened);
     expect(reopened.root()).toBe(root);
     expect((await reopened.news()).items.map((item) => item.guid)).toEqual(['b']);
+  });
+
+  it('re-scores stored items when a feed filter changes', async () => {
+    const { svc, dir } = service({ feeds: [{ id: 'blog', url: 'https://example.com/rss', topics: ['sheaf diffusion'] }] }, () => new Response(RSS));
+    await svc.tick();
+    expect((await svc.news()).items.map((item) => item.guid)).toEqual(['b']);
+    await svc.close();
+    services.length = 0;
+    const reopen = (topics: string[]) => {
+      const next = new UpdateLoopService({
+        store: new UpdatesStore(join(dir, 'updates.db')),
+        feeds: resolveFeeds({ feeds: [{ id: 'blog', url: 'https://example.com/rss', topics }] }),
+      });
+      services.push(next);
+      return next;
+    };
+    const gardening = reopen(['gardening tomatoes beans']);
+    expect((await gardening.news()).items.map((item) => item.guid)).toEqual(['a']);
+    await gardening.close();
+    services.length = 0;
+    expect((await reopen([]).news()).items.map((item) => item.guid)).toEqual(['b', 'a']);
   });
 
   it('backs off a failing feed without blocking the others', async () => {
@@ -275,7 +299,7 @@ describe('UpdateLoopService', () => {
 
   it('escapes table-breaking characters in titles', () => {
     const markdown = formatNews(
-      [{ vid: 'v', feedId: 'a|b', guid: 'g', title: 'x | [y](z) `w`', url: 'https://e.com/<a>', summary: '', publishedAt: 0, fetchedAt: 0, score: 1, shared: [] }],
+      [{ vid: 'v', feedId: 'a|b', guid: 'g', title: 'x | [y](z) `w`', url: 'https://e.com/<a>', summary: '', publishedAt: 0, fetchedAt: 0, score: 1, shared: [], matched: true }],
       null,
     );
     expect(markdown.split('\n').at(-1)).toBe('|  | a b | [x y (z) w](<https://e.com/a>) |');
