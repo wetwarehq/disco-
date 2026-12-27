@@ -51,6 +51,7 @@ const defaultExecFile: ExecFileFn = (file, args, options) =>
       },
     );
     if (options.input !== undefined && child.stdin) {
+      child.stdin.on('error', () => {});
       child.stdin.end(options.input);
     }
   });
