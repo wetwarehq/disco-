@@ -180,6 +180,21 @@ export const COMMANDS = [
     .setDescription('Build a repository change and open a pull request')
     .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo').setRequired(true))
     .addStringOption((option) => option.setName('task').setDescription('Change to make').setRequired(true).setMaxLength(4000)),
+  new SlashCommandBuilder()
+    .setName('recurse')
+    .setDescription('Distil a source feature and build it in an allowed repository')
+    .addStringOption((option) => option.setName('feature').setDescription('Feature to distil').setRequired(true).setMaxLength(500))
+    .addStringOption((option) =>
+      option
+        .setName('source')
+        .setDescription('Source to distil from')
+        .setRequired(true)
+        .addChoices(
+          { name: 'Antigravity', value: 'antigravity' },
+          { name: 'Prime Intellect', value: 'prime-intellect' },
+        ),
+    )
+    .addStringOption((option) => option.setName('repo').setDescription('Allowed target repository, owner/repo')),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {

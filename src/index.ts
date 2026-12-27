@@ -32,6 +32,7 @@ import { research, type ResearchOptions } from './tools/research.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 import { parseUrl } from './tools/parse-run.js';
+import { RecurseService } from './tools/recurse.js';
 
 applyKeystore(process.env);
 const rt = loadRuntime();
@@ -174,6 +175,21 @@ const githubBuilds = new GitHubBuilds({
   notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
   log: (msg, extra) => log(msg, extra),
 });
+const recurseRunner =
+  rt.openrouterApiKey && analyzeRunners
+    ? new RecurseService({
+        githubToken: rt.githubToken,
+        apiKey: rt.openrouterApiKey,
+        researchModel: fleet.defaults.models?.planning ?? fleet.defaults.model,
+        conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
+        alphaxivApiKey: rt.alphaxivApiKey,
+        fetchFn: fetch,
+        parse: parseUrl,
+        builds: githubBuilds,
+        check: analyzeRunners.check,
+        ...(nameThreadRunner ? { nameThread: nameThreadRunner } : {}),
+      })
+    : null;
 
 const speech = rt.openrouterApiKey
   ? {
@@ -270,6 +286,7 @@ const bots = new Map(
       nameThreadRunner,
       b.name === firstBotName,
       parseUrl,
+      recurseRunner,
     );
     return [b.name, bot] as const;
   }),
@@ -546,6 +563,9 @@ if (rt.httpToken || rt.hookToken) {
       linear: linearClient,
       linearOps,
       builds: githubBuilds,
+      recurse: recurseRunner,
+      openRecurseThread: (channelId, name, header, spec) =>
+        bots.get(firstBotName)!.startRecurseThread(channelId, name, header, spec),
       image: imageRunner,
       video: videoRunner,
       canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),
