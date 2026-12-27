@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Envelope } from '../src/envelope.js';
 import { loadRuntime, parseFleet } from '../src/fleet/config.js';
 import { createHttpServer, type AnswerResult, type HttpDeps } from '../src/http/server.js';
+import { Queue } from '../src/queue/queue.js';
 import type { Route } from '../src/router/rules.js';
 import type { ParseResult } from '../src/tools/parse.js';
+import type { ImageRenderResult } from '../src/tools/image.js';
 
 const fleet = parseFleet({
   bots: [{ name: 'a', tokenEnv: 'TOKEN', role: 'builder', channels: [] }],
@@ -22,6 +24,7 @@ async function listen(
   linearWebhook?: HttpDeps['linearWebhook'],
   githubWebhook?: HttpDeps['githubWebhook'],
   parse?: HttpDeps['parse'],
+  activity?: HttpDeps['activity'],
 ) {
   const server = createHttpServer({
     token,
@@ -30,6 +33,7 @@ async function listen(
     ...(parse ? { parse } : {}),
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),
+    ...(activity ? { activity } : {}),
   });
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => reject(error);
@@ -161,6 +165,226 @@ describe('HTTP server', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('application/json');
     expect(await response.json()).toEqual({ ok: true });
+  });
+
+  it('hides prompt-book routes when Activity publishing is disabled', async () => {
+    const { url } = await listen();
+    const response = await fetch(`${url}/activity/books/${'a'.repeat(20)}`);
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'not found' });
+  });
+
+  it('authenticates prompt books, returns metadata, and posts successful renders', async () => {
+    const queue = new Queue(':memory:');
+    try {
+      const { book, token: bookToken } = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'photoreal',
+        prompts: ['cinematic shot of a marble in flight'],
+      });
+      const image: ImageRenderResult = {
+        model: 'openrouter/google/gemini-3.1-flash-image',
+        extension: 'png',
+        mimeType: 'image/png',
+        bytes: Buffer.from('image-bytes'),
+      };
+      const render = vi.fn(async () => image);
+      const postImage = vi.fn(async () => {});
+      const activity: NonNullable<HttpDeps['activity']> = {
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        render,
+        postImage,
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      const headers = {
+        authorization: 'Bearer apps-publish-token',
+        'x-book-token': bookToken,
+      };
+
+      expect(
+        (
+          await fetch(`${url}/activity/books/${book.id}`, {
+            headers: { ...headers, authorization: 'Bearer wrong' },
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await fetch(`${url}/activity/books/${'a'.repeat(20)}`, {
+            headers,
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await fetch(`${url}/activity/books/${book.id}`, {
+            headers: { ...headers, 'x-book-token': 'wrong' },
+          })
+        ).status,
+      ).toBe(403);
+
+      const metadata = await fetch(`${url}/activity/books/${book.id}`, { headers });
+      expect(metadata.status).toBe(200);
+      expect(await metadata.json()).toEqual({
+        prompts: book.prompts,
+        style: 'photoreal',
+        renders: 0,
+        remaining: 8,
+        expiresAt: book.expiresAt,
+      });
+      const response = await fetch(`${url}/activity/books/${book.id}/render`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ index: 0 }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        image: `data:image/png;base64,${image.bytes.toString('base64')}`,
+        model: image.model,
+        remaining: 7,
+      });
+      expect(render).toHaveBeenCalledWith(book.prompts[0], fleet.defaults.image.photoreal, 'photoreal');
+      expect(postImage).toHaveBeenCalledWith(
+        'disco',
+        'channel-1',
+        `Image prompt: ${book.prompts[0]} · Model: ${image.model}`,
+        image,
+      );
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('rejects expired books, invalid indices, oversized bodies, wrong methods, and exhausted books', async () => {
+    const queue = new Queue(':memory:');
+    try {
+      const now = Date.now();
+      const expired = queue.createPromptBook(
+        { bot: 'disco', channelId: 'channel-1', style: 'anime', prompts: ['a fox'] },
+        now - 25 * 60 * 60 * 1000,
+      );
+      const live = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'anime',
+        prompts: ['a fox'],
+      });
+      const activity: NonNullable<HttpDeps['activity']> = {
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        render: async () => {
+          throw new Error('should not render');
+        },
+        postImage: async () => {},
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      const headers = {
+        authorization: 'Bearer apps-publish-token',
+        'x-book-token': expired.token,
+      };
+      expect((await fetch(`${url}/activity/books/${expired.book.id}`, { headers })).status).toBe(410);
+      expect(
+        (
+          await fetch(`${url}/activity/books/${live.book.id}/render`, {
+            method: 'POST',
+            headers: { ...headers, 'x-book-token': live.token, 'content-type': 'application/json' },
+            body: JSON.stringify({ index: 1 }),
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await fetch(`${url}/activity/books/${live.book.id}/render`, {
+            method: 'POST',
+            headers: { ...headers, 'x-book-token': live.token, 'content-type': 'application/json' },
+            body: ' '.repeat(1025),
+          })
+        ).status,
+      ).toBe(413);
+      expect((await fetch(`${url}/activity/books/${live.book.id}/render`, { headers })).status).toBe(405);
+
+      for (let index = 0; index < 8; index += 1) {
+        expect(queue.claimPromptBookRender(live.book.id, live.token, 0).status).toBe('ok');
+        queue.finishPromptBookRender(live.book.id, true);
+      }
+      expect(
+        (
+          await fetch(`${url}/activity/books/${live.book.id}/render`, {
+            method: 'POST',
+            headers: { ...headers, 'x-book-token': live.token, 'content-type': 'application/json' },
+            body: JSON.stringify({ index: 0 }),
+          })
+        ).status,
+      ).toBe(429);
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('returns conflict while another render is in flight and refunds failed renders', async () => {
+    const queue = new Queue(':memory:');
+    let startRender!: () => void;
+    let finishRender!: (image: ImageRenderResult) => void;
+    const started = new Promise<void>((resolve) => {
+      startRender = resolve;
+    });
+    const pendingImage = new Promise<ImageRenderResult>((resolve) => {
+      finishRender = resolve;
+    });
+    try {
+      const { book, token: bookToken } = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'anime',
+        prompts: ['a fox'],
+      });
+      const render = vi.fn(async () => {
+        startRender();
+        return pendingImage;
+      });
+      const activity: NonNullable<HttpDeps['activity']> = {
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        render,
+        postImage: async () => {
+          throw new Error('channel unavailable');
+        },
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      const request = () =>
+        fetch(`${url}/activity/books/${book.id}/render`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer apps-publish-token',
+            'x-book-token': bookToken,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ index: 0 }),
+        });
+      const first = request();
+      await started;
+      expect((await request()).status).toBe(409);
+      finishRender({
+        model: 'openrouter/google/gemini-3.1-flash-image',
+        extension: 'png',
+        mimeType: 'image/png',
+        bytes: Buffer.from('image'),
+      });
+      expect((await first).status).toBe(502);
+      expect(queue.getPromptBook(book.id, bookToken)).toMatchObject({
+        status: 'ok',
+        book: { renders: 0 },
+      });
+    } finally {
+      queue.close();
+    }
   });
 
   it('rejects missing and incorrect bearer tokens', async () => {
