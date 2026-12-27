@@ -297,6 +297,10 @@ export class BotClient {
           }
           return;
         }
+        if (!mentioned && m.reference?.messageId) {
+          void this.personaReply(m, m.reference.messageId).catch(() => {});
+          return;
+        }
         if (exploreThread && exploreThread.bot !== this.bot.name && !mentioned) return;
         if (!mentioned && exploreThread?.bot === this.bot.name) {
           this.onMessage({ ...toEnvelope(this.bot.name, m), explore: true }, true);
@@ -348,10 +352,6 @@ export class BotClient {
               allowedMentions: { parse: [] },
             });
           return void this.runImageRequest(m.author.id, imageInput, m.channelId, acknowledge, reply).catch(this.onError);
-        }
-        if (!mentioned && m.reference?.messageId) {
-          void this.personaReply(m, m.reference.messageId).catch(() => {});
-          return;
         }
         const linearRequest = stripMentions(m.content);
         if (

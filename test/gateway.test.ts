@@ -269,6 +269,7 @@ describe('/explore and active explore threads', () => {
     authorBot = false,
     system = false,
     mentioned = false,
+    reference = null,
   }: {
     content?: string;
     threadId?: string | null;
@@ -276,6 +277,7 @@ describe('/explore and active explore threads', () => {
     authorBot?: boolean;
     system?: boolean;
     mentioned?: boolean;
+    reference?: { messageId: string } | null;
   } = {}) => ({
     id: `message-${content}`,
     author: { bot: authorBot, id: 'user-1', username: 'alice' },
@@ -293,7 +295,7 @@ describe('/explore and active explore threads', () => {
     guildId,
     mentions: { has: () => mentioned },
     attachments: new Map(),
-    reference: null,
+    reference,
     reply: vi.fn(async (_options: unknown) => {}),
   });
 
@@ -436,6 +438,29 @@ describe('/explore and active explore threads', () => {
     const other = makeClient(otherMessage, store, null, 'other-bot');
     other.client.emit(Events.MessageCreate, message() as never);
     expect(otherMessage).not.toHaveBeenCalled();
+  });
+
+  it('routes unmentioned replies in explore threads through personaReply', () => {
+    const store = makeExploreStore();
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const onMessage = vi.fn();
+    const client = makeClient(onMessage, store);
+    const personaReply = vi.fn(async (_message: unknown, _messageId: string) => {});
+    (client as unknown as {
+      personaReply: (message: unknown, messageId: string) => Promise<void>;
+    }).personaReply = personaReply;
+    const reply = message({ reference: { messageId: 'persona-message' } });
+
+    client.client.emit(Events.MessageCreate, reply as never);
+
+    expect(personaReply).toHaveBeenCalledWith(reply, 'persona-message');
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it('ignores bot and system messages and keeps dot turns temporary', () => {
