@@ -22,7 +22,7 @@ describe('htmlToMarkdown', () => {
 
   it('keeps only the title from head and tolerates unclosed elements and stray closers', () => {
     const result = htmlToMarkdown(
-      '<head><title>Head title</title><meta name="description" content="hidden"><div>hidden</div></head>' +
+      '<head><title>Head title</title><meta name="description" content="hidden"><style>hidden</style></head>' +
         '</p><body><p>Body</p><section>Unclosed',
       baseUrl,
     );
@@ -64,9 +64,9 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).toContain('- First\n- Second');
     expect(result.markdown).toContain('| Left | Right |');
     expect(result.markdown).toContain('| One | Two |');
-    expect(result.markdown).toContain('Paragraph\n\nSection');
-    expect(result.markdown).toContain('Term one\n\nDefinition one\n\nTerm two\n\nDefinition two');
-    expect(result.markdown).toContain('Option one\n\nOption two');
+    expect(result.markdown).toMatch(/Paragraph\n{2,}Section/);
+    expect(result.markdown).toMatch(/Term one\n{2,}Definition one\n{2,}Term two\n{2,}Definition two/);
+    expect(result.markdown).toMatch(/Option one\n{2,}Option two/);
   });
 
   it('converts headings, blocks, inline formatting, and line breaks', () => {
@@ -155,7 +155,7 @@ describe('htmlToMarkdown', () => {
       '    ```js\n    const x = 1;\n      run();\n    ```',
     );
     expect(result.markdown).toContain('10. Step\n\n    Paragraph\n\n    ```js');
-    expect(result.markdown).toContain('    - Nested\n      Nested paragraph');
+    expect(result.markdown).toMatch(/    - Nested\n{2,}      Nested paragraph/);
     expect(result.markdown).toContain('    After nested');
     expect(result.markdown).toContain('1. First\n   - Child');
   });

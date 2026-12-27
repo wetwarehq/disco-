@@ -75,6 +75,7 @@ const HEAD_CONTENT_ELEMENTS = new Set([
 const PARAGRAPH_CLOSING_ELEMENTS = new Set([
   'address',
   'article',
+  'body',
   'blockquote',
   'dd',
   'details',
@@ -102,6 +103,12 @@ const PARAGRAPH_CLOSING_ELEMENTS = new Set([
   'pre',
   'section',
   'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
   'ul',
 ]);
 
@@ -574,7 +581,7 @@ function renderList(node: HtmlElement, context: RenderContext, indent: string): 
           line += `\n${continuation ? `${continuationIndent}${continuation}` : ''}`;
         }
       } else if (part.kind === 'pre') {
-        line += `\n${indentContinuation(part.text, continuationIndent)}`;
+        line += `${hasContent ? '\n\n' : '\n'}${indentContinuation(part.text, continuationIndent)}`;
       } else if (part.kind === 'nested') {
         line += `\n${part.text}`;
       } else {
