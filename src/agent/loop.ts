@@ -137,6 +137,7 @@ export async function runAgentLoop(loop: AgentLoop): Promise<AgentLoopResult> {
       tool_calls: message.tool_calls,
     });
     for (const call of calls) {
+      if (signal.aborted) throw new Error('OpenRouter request timed out');
       totalToolCalls += 1;
       let args: unknown;
       try {
@@ -160,6 +161,7 @@ export async function runAgentLoop(loop: AgentLoop): Promise<AgentLoopResult> {
           }
         }
       }
+      if (signal.aborted) throw new Error('OpenRouter request timed out');
       messages.push({ role: 'tool', tool_call_id: call.id, content: result });
     }
 

@@ -184,6 +184,51 @@ describe('runAgentLoop', () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it('does not start another tool after the loop deadline expires', async () => {
+    let signal: AbortSignal | undefined;
+    let releaseFirst: (value: string) => void = () => {};
+    let markStarted: () => void = () => {};
+    const firstStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const firstTool: LoopTool = {
+      name: 'slow',
+      description: 'Slow work',
+      parameters: { type: 'object' },
+      async execute() {
+        markStarted();
+        return new Promise<string>((resolve) => {
+          releaseFirst = resolve;
+        });
+      },
+    };
+    const secondExecute = vi.fn(async () => 'second');
+    const secondTool: LoopTool = {
+      name: 'next',
+      description: 'Next work',
+      parameters: { type: 'object' },
+      execute: secondExecute,
+    };
+    const fetchFn = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      signal = init?.signal as AbortSignal;
+      return completion(null, [
+        { id: 'first', function: { name: 'slow', arguments: '{}' } },
+        { id: 'second', function: { name: 'next', arguments: '{}' } },
+      ]);
+    }) as typeof fetch;
+    const pending = runAgentLoop(
+      baseLoop(fetchFn, { tools: [firstTool, secondTool], timeoutMs: 100 }),
+    );
+
+    await firstStarted;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(signal?.aborted).toBe(true);
+    releaseFirst('finished');
+
+    await expect(pending).rejects.toThrow('OpenRouter request timed out');
+    expect(secondExecute).not.toHaveBeenCalled();
+  });
+
   it('throws status, invalid JSON, and empty-response errors without leaking the key', async () => {
     const unauthorized = new Response('openrouter-secret', { status: 401 });
     const statusError = await runAgentLoop(baseLoop((async () => unauthorized) as typeof fetch)).catch(
