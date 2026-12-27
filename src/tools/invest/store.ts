@@ -33,6 +33,7 @@ interface ApprovalRow {
   receipt_json: string | null;
   error: string | null;
   created_at: number;
+  approved_at: number | null;
   expires_at: number;
   updated_at: number;
 }
@@ -92,6 +93,7 @@ export class InvestStore {
         receipt_json TEXT,
         error TEXT,
         created_at INTEGER NOT NULL,
+        approved_at INTEGER,
         expires_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -102,6 +104,11 @@ export class InvestStore {
         updated_at INTEGER NOT NULL
       );
     `);
+    try {
+      this.db.exec('ALTER TABLE invest_approvals ADD COLUMN approved_at INTEGER');
+    } catch {
+      // Column already exists on fresh or migrated databases
+    }
   }
 
   isPaused(): boolean {
@@ -133,7 +140,7 @@ export class InvestStore {
     const rows = this.db
       .prepare(
         `SELECT estimated_usd FROM invest_approvals
-         WHERE status IN ('executing', 'completed', 'uncertain') AND created_at >= ?`,
+         WHERE status IN ('executing', 'completed', 'uncertain') AND COALESCE(approved_at, created_at) >= ?`,
       )
       .all(cutoff) as { estimated_usd: string }[];
     let total = '0';
@@ -230,8 +237,8 @@ export class InvestStore {
         return { ok: false, reason: error instanceof Error ? error.message : String(error) };
       }
       this.db
-        .prepare("UPDATE invest_approvals SET status = 'executing', updated_at = ? WHERE id = ?")
-        .run(now, id);
+        .prepare("UPDATE invest_approvals SET status = 'executing', approved_at = ?, updated_at = ? WHERE id = ?")
+        .run(now, now, id);
       const updated = this.db
         .prepare('SELECT * FROM invest_approvals WHERE id = ?')
         .get(id) as unknown as ApprovalRow;
@@ -270,6 +277,8 @@ export class InvestStore {
     error: string | null,
     now = Date.now(),
   ): ApprovalRecord {
+    const externalId =
+      receipt?.orderId && receipt.orderId !== receipt.idempotencyKey ? receipt.orderId : null;
     this.db
       .prepare(
         `UPDATE invest_approvals
@@ -278,7 +287,7 @@ export class InvestStore {
       )
       .run(
         status,
-        receipt?.orderId ?? null,
+        externalId,
         receipt ? JSON.stringify(receipt) : null,
         error,
         now,
