@@ -1,6 +1,7 @@
-import TurndownService from 'turndown';
-import { gfm } from '@joplin/turndown-plugin-gfm';
 import { fetchPublicDocument } from './fetch-url.js';
+import { htmlToMarkdown } from './html-md.js';
+export { htmlToMarkdown };
+export type { HtmlToMarkdownResult } from './html-md.js';
 
 export interface ParsedPage {
   url: string;
@@ -16,70 +17,11 @@ export interface ParseResult {
   truncated: boolean;
 }
 
-export interface HtmlToMarkdownResult {
-  title: string;
-  markdown: string;
-  links: string[];
-}
-
-const REMOVED_ELEMENTS = ['script', 'style', 'noscript', 'svg', 'template', 'nav', 'header', 'footer', 'aside', 'form', 'iframe'];
 const SKIPPED_EXTENSIONS = /\.(?:pdf|zip|gz|png|jpg|jpeg|gif|webp|svg|ico|mp4|mp3|wav|css|js|xml)$/i;
 const DEFAULT_MAX_PAGES = 8;
 const DEFAULT_MAX_BYTES = 200_000;
 const DEFAULT_CONCURRENCY = 3;
 const TRUNCATED_MARKER = '\n[truncated]';
-
-export function htmlToMarkdown(html: string, baseUrl: string): HtmlToMarkdownResult {
-  const base = new URL(baseUrl);
-  let htmlTitle = '';
-  let firstHeading = '';
-  const links: string[] = [];
-  const service = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
-  service.use(gfm);
-  for (const element of REMOVED_ELEMENTS) service.remove(element);
-  service.addRule('pageTitle', {
-    filter: ['title', 'h1'],
-    replacement(content, node) {
-      const text = (node.textContent ?? content).replace(/\s+/g, ' ').trim();
-      if (node.nodeName.toLowerCase() === 'title') {
-        if (!htmlTitle) htmlTitle = text;
-        return '';
-      }
-      if (!firstHeading) firstHeading = text;
-      return `\n\n# ${content}\n\n`;
-    },
-  });
-  service.addRule('recordLinks', {
-    filter: 'a',
-    replacement(content, node) {
-      const href = node.getAttribute('href');
-      if (!href) return content;
-      const resolved = resolveHttpUrl(href, base);
-      if (resolved) links.push(resolved.href);
-      const destination = href.startsWith('#') ? href : resolved?.href ?? href;
-      return `[${content}](${destination})`;
-    },
-  });
-  service.addRule('absoluteImages', {
-    filter: 'img',
-    replacement(_content, node) {
-      const src = node.getAttribute('src');
-      if (!src) return '';
-      const resolved = resolveHttpUrl(src, base);
-      const destination = src.startsWith('#') ? src : resolved?.href ?? src;
-      const alt = node.getAttribute('alt') ?? '';
-      const title = node.getAttribute('title');
-      return `![${alt}](${destination}${title ? ` "${title}"` : ''})`;
-    },
-  });
-
-  const markdown = service.turndown(html).trim();
-  return {
-    title: htmlTitle || firstHeading || base.hostname,
-    markdown,
-    links,
-  };
-}
 
 export async function crawl(
   url: string,
@@ -190,15 +132,6 @@ function eligibleLink(link: string, baseUrl: string, host: string): string | nul
   if (equivalentHost(parsed.hostname) !== host || SKIPPED_EXTENSIONS.test(parsed.pathname)) return null;
   parsed.hash = '';
   return parsed.href;
-}
-
-function resolveHttpUrl(value: string, base: URL): URL | null {
-  try {
-    const parsed = new URL(value, base);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 function canonicalPageUrl(value: string): string {
