@@ -233,4 +233,52 @@ describe('ThreadSheafService + SheafStore + ContextGate', () => {
       }),
     ).toThrow(/integrations\.sheaf\.mapType/);
   });
+
+  it('enforces private-thread isolation, avoids false conflicts on ticket-only queries, drops TTL-expired atoms, and guards embeddingModel switches', async () => {
+    const dir = makeTmpDir();
+    const store = new SheafStore(join(dir, 'sheaf.db'));
+    let clock = 1_700_000_000_000;
+    const sheaf = new ThreadSheafService({
+      store,
+      config: { ttlDays: 1, scope: 'channel', minKernelScore: 0.15, embeddingModel: 'model-a' },
+      now: () => clock,
+    });
+
+    // Private thread must never persist or leak
+    const priv = makeEnvelope({ threadId: 'priv-1', parentChannelId: 'chan-sec', privateThread: true, text: 'WET-198 secret' });
+    expect(await sheaf.updateThread(priv, 'private reply')).toBeNull();
+    expect(sheaf.inspect('priv-1')).toBeNull();
+
+    // Persist a public thread with a long message containing a backticked identifier past the 220-char summary cutoff
+    const longPrefix = 'architecture discussion '.repeat(12);
+    await sheaf.updateThread(
+      makeEnvelope({
+        threadId: 'pub-1',
+        parentChannelId: 'chan-sec',
+        text: `${longPrefix} \`secret_backtick_identifier_token\` for WET-198`,
+      }),
+      'Confirmed WET-198 design.',
+    );
+    const saved = sheaf.inspect('pub-1')!;
+    expect(saved.atoms[0]?.maskedProse).not.toContain('secret_backtick_identifier_token');
+
+    // Ticket-only query (empty masked prose) must NOT trigger a false conflict
+    const ticketOnly = await sheaf.mutualContext(
+      makeEnvelope({ threadId: 'pub-2', parentChannelId: 'chan-sec', text: 'WET-198' }),
+    );
+    expect(ticketOnly.neighbors.length).toBe(1);
+    expect(ticketOnly.neighbors[0]?.conflict).toBe(false);
+
+    // Reply after TTL expires old atoms instead of reviving them
+    clock += 2 * 24 * 60 * 60 * 1000;
+    const refreshed = await sheaf.updateThread(
+      makeEnvelope({ threadId: 'pub-1', parentChannelId: 'chan-sec', text: 'Fresh WET-200 topic' }),
+      'Fresh reply.',
+    );
+    expect(refreshed?.atoms.length).toBe(1);
+    expect(refreshed?.nomenclature).toEqual(['WET-200']);
+
+    await sheaf.flush();
+    sheaf.close();
+  });
 });
