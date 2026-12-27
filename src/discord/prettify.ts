@@ -12,8 +12,8 @@ const MATH = new RegExp(
   [
     `(?<code>${FENCED}|${INLINE_CODE}|${URL})`,
     /(?<env>\\begin\{(?<name>[A-Za-z]+\*?)\}[\s\S]*?\\end\{\k<name>\})/.source,
-    /(?<!\\)\$\$(?<dollars>[^$]{1,4000}?)\$\$/.source,
-    /(?<!\\)\\\[(?<brackets>[\s\S]{1,4000}?)\\\]/.source,
+    /(?<!\\)\$\$(?<dollars>[^$]{1,16000}?)\$\$/.source,
+    /(?<!\\)\\\[(?<brackets>[\s\S]{1,16000}?)\\\]/.source,
     /(?<!\\)\\\((?<parens>[^\n]+?)\\\)/.source,
     /(?<![\\\w$])\$(?<dollar>[^\s$`](?:[^$\n`]*[^\s$`\\])?)\$(?![\w$])/.source,
   ].join('|'),
