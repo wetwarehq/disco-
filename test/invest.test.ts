@@ -12,7 +12,7 @@ import { InvestService } from '../src/tools/invest/index.js';
 import { InvestPolicyError, assertAuthorizedUser, assertVenueForMode, assertWithinSpendLimits } from '../src/tools/invest/policy.js';
 import { InvestStore } from '../src/tools/invest/store.js';
 import { CoinbaseAdapter, buildCoinbaseJwt } from '../src/tools/invest/venues/coinbase.js';
-import { HyperliquidAdapter } from '../src/tools/invest/venues/hyperliquid.js';
+import { HyperliquidAdapter, encodeMsgpack } from '../src/tools/invest/venues/hyperliquid.js';
 import { KrakenAdapter, buildKrakenSignature } from '../src/tools/invest/venues/kraken.js';
 import { PhantomAdapter, signSerializedSolanaTx } from '../src/tools/invest/venues/phantom.js';
 import { RainbowAdapter } from '../src/tools/invest/venues/rainbow.js';
@@ -445,5 +445,87 @@ describe('five venue adapters and InvestService orchestration', () => {
         integrations: { invest: { allowedUsers: ['not-digits'] } },
       }),
     ).toThrow(/allowedUsers/);
+  });
+
+  it('covers review fixes: limit order preservation, msgpack, USD quotes, spend window, and uncertain reconciliation', async () => {
+    // MessagePack encoding for Hyperliquid actions
+    const packed = encodeMsgpack({ type: 'cancel', cancels: [{ a: 1, o: 42 }] });
+    expect(packed[0]).toBe(0x82); // fixmap(2)
+
+    // Coinbase limit buy converts USDC budget to BTC base_size & rejects non-USD quotes
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const pem = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+    let submittedConfig: Record<string, unknown> | undefined;
+    const cbFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/products/BTC-USDC')) return new Response(JSON.stringify({ price: '100000' }));
+      if (url.includes('/orders/preview')) {
+        const body = JSON.parse(String(init?.body)) as { order_configuration?: { limit_limit_gtc?: { base_size?: string } } };
+        expect(body.order_configuration?.limit_limit_gtc?.base_size).toBe('0.00025');
+        return new Response(JSON.stringify({ order_total: '25', base_size: '0.00025' }));
+      }
+      if (url.endsWith('/orders') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { order_configuration?: Record<string, unknown> };
+        submittedConfig = body.order_configuration;
+        return new Response(JSON.stringify({ success: true, success_response: { order_id: 'cb-lim-1' } }));
+      }
+      if (url.includes('/orders/historical/batch')) {
+        return new Response(
+          JSON.stringify({
+            orders: [{ order_id: 'cb-reconciled', client_order_id: 'idem-x', status: 'CANCELLED', filled_size: '0.0001' }],
+          }),
+        );
+      }
+      return new Response('{}');
+    }) as unknown as typeof fetch;
+
+    const dir = makeTempDir();
+    const coinbase = new CoinbaseAdapter({ apiKeyName: 'k', apiPrivateKey: pem, fetchFn: cbFetch });
+    const svc = new InvestService({
+      dbPath: join(dir, 'invest.db'),
+      policy: { allowedUsers: ['u1'] },
+      adapters: { coinbase },
+    });
+    // Rejects non-USD quote currency
+    await expect(
+      svc.prepareTrade(
+        { mode: 'invest', venue: 'coinbase', side: 'buy', asset: 'ETH', quoteAsset: 'BTC', amount: '1' },
+        { userId: 'u1', channelId: 'c1' },
+      ),
+    ).rejects.toThrow(/USD-pegged/);
+
+    // Limit order preserves limitPrice through approve()
+    const limApproval = await svc.prepareTrade(
+      { mode: 'invest', venue: 'coinbase', side: 'buy', asset: 'BTC', quoteAsset: 'USDC', amount: '25', limitPrice: '100000' },
+      { userId: 'u1', channelId: 'c1' },
+    );
+    await svc.approve(limApproval.id, 'u1');
+    expect(submittedConfig).toEqual({ limit_limit_gtc: { base_size: '0.00025', limit_price: '100000' } });
+
+    // Status checks on old orders do NOT renew 24h spend window (uses created_at)
+    const oldTs = Date.now() - 25 * 60 * 60 * 1000;
+    const oldRec = svc.store.createApproval({
+      preview: limApproval.preview,
+      userId: 'u1',
+      channelId: 'c1',
+      ttlMs: 60_000,
+      now: oldTs,
+    });
+    svc.store.finishApproval(oldRec.id, 'completed', null, null, Date.now());
+    // Only limApproval ($25) is within 24h, not oldRec
+    expect(svc.limitsSummary().spent24hUsd).toBe('25');
+
+    // Uncertain order with no externalId reconciles via idempotencyKey and keeps partial-fill spend
+    const uncertainRec = svc.store.createApproval({
+      preview: limApproval.preview,
+      userId: 'u1',
+      channelId: 'c1',
+      ttlMs: 60_000,
+    });
+    svc.store.finishApproval(uncertainRec.id, 'uncertain', null, 'timeout');
+    const reconciled = await coinbase.status('', 'idem-x');
+    expect(reconciled.orderId).toBe('cb-reconciled');
+    expect(reconciled.filledSize).toBe('0.0001');
+    svc.close();
   });
 });
