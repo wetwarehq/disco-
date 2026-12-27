@@ -11,6 +11,7 @@ import {
   type BoreTunnel,
   type SshxSession,
 } from './tunnels.js';
+import type { WorkspaceHandle, WorkspaceProvider } from './workspace.js';
 import {
   DEFAULT_ENSEMBLE_MAX_ROOMS,
   DEFAULT_ENSEMBLE_ROOM_TTL_MS,
@@ -59,6 +60,7 @@ export interface EnsembleManagerOptions {
   sshxServer?: string;
   tunnels?: BoreTunnelManager | null;
   sshx?: SshxSessionManager | null;
+  workspaces?: WorkspaceProvider | null;
   createSocket?: WebSocketFactory;
   now?: () => number;
 }
@@ -71,6 +73,8 @@ export class EnsembleManager {
   private readonly rustpad: RustpadClient | null;
   private readonly tunnels: BoreTunnelManager | null;
   private readonly sshx: SshxSessionManager | null;
+  private readonly workspaces: WorkspaceProvider | null;
+  private readonly activeWorkspaces = new Map<string, WorkspaceHandle>();
   private readonly now: () => number;
 
   constructor(options: EnsembleManagerOptions) {
@@ -118,12 +122,17 @@ export class EnsembleManager {
             publicBaseUrl: this.publicBaseUrl,
             proxyViaApps: Boolean(options.sshxServer),
           });
+    this.workspaces = options.workspaces ?? null;
     this.now = options.now ?? (() => Date.now());
   }
 
   closeDb(): void {
     this.tunnels?.closeAll();
     this.sshx?.closeAll();
+    for (const handle of this.activeWorkspaces.values()) {
+      void this.workspaces?.destroy(handle).catch(() => {});
+    }
+    this.activeWorkspaces.clear();
     this.db.close();
   }
 
@@ -264,9 +273,27 @@ export class EnsembleManager {
     if (!room) return null;
     this.tunnels?.close(roomId);
     this.sshx?.close(roomId);
+    const wsHandle = this.activeWorkspaces.get(roomId);
+    if (wsHandle) {
+      this.activeWorkspaces.delete(roomId);
+      void this.workspaces?.destroy(wsHandle).catch(() => {});
+    }
     const t = this.now();
     this.db.prepare(`UPDATE ensemble_rooms SET status = 'closed', updated_at = ? WHERE id = ?`).run(t, roomId);
     return this.get(roomId);
+  }
+
+  async provisionWorkspace(roomId: string): Promise<{ room: EnsembleRoom; workspace: WorkspaceHandle }> {
+    const room = this.requireActiveRoom(roomId);
+    if (!this.workspaces || !this.workspaces.isAvailable()) {
+      throw new Error('ensemble workspace provider is not configured (set SSH_HYPERVISOR_HOST or PI_SANDBOX_IMAGE).');
+    }
+    const existing = this.activeWorkspaces.get(room.id);
+    if (existing) return { room, workspace: existing };
+    const workspace = await this.workspaces.provision({ roomId: room.id });
+    this.activeWorkspaces.set(room.id, workspace);
+    const updated = this.updateFields(room.id, { workspaceId: `${workspace.backend}:${workspace.id}` })!;
+    return { room: updated, workspace };
   }
 
   async openTunnel(roomId: string, localPort: number): Promise<{ room: EnsembleRoom; tunnel: BoreTunnel }> {

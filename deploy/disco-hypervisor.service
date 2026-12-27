@@ -1,0 +1,23 @@
+[Unit]
+Description=disco ssh-hypervisor Firecracker microVM server ([/A])
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/dev/kvm
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=-/etc/disco/hypervisor.env
+ExecStart=/usr/local/bin/ssh-hypervisor -port 2222 -rootfs /var/lib/disco/firecracker/rootfs.ext4 -data-dir /var/lib/disco/firecracker/data
+Restart=on-failure
+RestartSec=5
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
+ProtectHome=true
+# Upstream ssh-hypervisor accepts any SSH credential; restrict port 2222 to
+# loopback and private/WireGuard networks via systemd's cgroup BPF firewall.
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16
+
+[Install]
+WantedBy=multi-user.target

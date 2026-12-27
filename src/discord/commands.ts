@@ -491,6 +491,12 @@ export const COMMANDS = [
     )
     .addSubcommand((subcommand) =>
       subcommand
+        .setName('workspace')
+        .setDescription('Provision a Firecracker [/A] (or Docker fallback) workspace for this room')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
         .setName('stop')
         .setDescription('Close an active ensemble room')
         .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),

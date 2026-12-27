@@ -1381,10 +1381,10 @@ export class BotClient {
         });
         return;
       }
-      if (sub === 'tunnel' || sub === 'terminal') {
+      if (sub === 'tunnel' || sub === 'terminal' || sub === 'workspace') {
         if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
           await interaction.reply({
-            content: 'Only server managers (`Manage Server`) can start bore tunnels or sshx terminals.',
+            content: 'Only server managers (`Manage Server`) can start bore tunnels, sshx terminals, or workspaces.',
             flags: MessageFlags.Ephemeral,
             allowedMentions: { parse: [] },
           });
@@ -1406,6 +1406,15 @@ export class BotClient {
         const { session } = await this.ensemble.openTerminal(roomId);
         await interaction.editReply({
           content: `Started shared sshx terminal for \`${roomId}\`: ${session.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'workspace') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { workspace } = await this.ensemble.provisionWorkspace(roomId);
+        await interaction.editReply({
+          content: `Provisioned ${workspace.backend} workspace for \`${roomId}\`: \`${workspace.id}\` (${workspace.endpoint})`,
           allowedMentions: { parse: [] },
         });
         return;

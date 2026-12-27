@@ -10,6 +10,7 @@ import { BotClient } from './discord/gateway.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
+import { createWorkspaceProvider } from './ensemble/workspace.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
@@ -74,6 +75,14 @@ const investService = new InvestService({
     connectOrigin: rt.walletConnectOrigin,
   },
 });
+const workspaceProvider = createWorkspaceProvider({
+  preferredBackend: fleet.integrations?.ensemble?.workspaceBackend,
+  sshHypervisorHost: rt.sshHypervisorHost,
+  sshHypervisorPort: rt.sshHypervisorPort,
+  sshHypervisorKey: rt.sshHypervisorKey,
+  sshHypervisorKnownHosts: rt.sshHypervisorKnownHosts,
+  dockerImage: rt.sandboxImage,
+});
 const ensemble = new EnsembleManager({
   dbPath: join(rt.dataDir, 'ensemble.db'),
   config: fleet.integrations?.ensemble,
@@ -82,6 +91,7 @@ const ensemble = new EnsembleManager({
   boreServer: rt.boreServer,
   boreSecret: rt.boreSecret,
   sshxServer: rt.sshxServer,
+  workspaces: workspaceProvider,
 });
 const publishEnsembleSurface = rt.appsToken
   ? async (dir: string, roomId: string, channelId?: string) => {
