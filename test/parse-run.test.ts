@@ -2,7 +2,13 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
-import { contextFileName, hasDedicatedReader, parseFirstUrl, parseUrl } from '../src/tools/parse-run.js';
+import {
+  contextFileName,
+  hasDedicatedReader,
+  parseConcurrencyForTest,
+  parseFirstUrl,
+  parseUrl,
+} from '../src/tools/parse-run.js';
 import type { ParseResult } from '../src/tools/parse.js';
 
 const result: ParseResult = {
@@ -81,6 +87,36 @@ describe('parse subprocess', () => {
       parseUrl('https://example.com/', { maxOutputBytes: 5, spawnFn: oversizedSpawn }),
     ).rejects.toThrow('parser output exceeded limit');
     expect(oversizedChild.kill).toHaveBeenCalledWith('SIGKILL');
+  });
+
+  it('runs at most two parser children and starts queued calls after a slot is released', async () => {
+    const children = [childProcess(), childProcess(), childProcess()];
+    let nextChild = 0;
+    const spawnFn = vi.fn(() => children[nextChild++]!) as unknown as typeof spawn;
+    const calls = children.map(() =>
+      parseUrl('https://example.com/', { entry: '/fixture/parse-cli.js', spawnFn }),
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(spawnFn).toHaveBeenCalledTimes(2);
+    expect(parseConcurrencyForTest()).toEqual({ active: 2, queued: 1 });
+
+    const finish = async (child: ReturnType<typeof childProcess>) => {
+      const ended = new Promise<void>((resolve) => child.stdout.once('end', resolve));
+      child.stdout.end(JSON.stringify(result));
+      await ended;
+      child.emit('close', 0, null);
+    };
+
+    await finish(children[0]!);
+    await expect(calls[0]).resolves.toEqual(result);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(spawnFn).toHaveBeenCalledTimes(3);
+    expect(parseConcurrencyForTest()).toEqual({ active: 2, queued: 0 });
+
+    await Promise.all([finish(children[1]!), finish(children[2]!)]);
+    await expect(Promise.all(calls)).resolves.toEqual([result, result, result]);
+    expect(parseConcurrencyForTest()).toEqual({ active: 0, queued: 0 });
   });
 
   it('rejects with the child error field, malformed JSON and invalid result shapes', async () => {

@@ -17,6 +17,14 @@ export interface ParsedTextResult {
   context?: ParsedContext;
 }
 
+const MAX_PARSER_CHILDREN = 2;
+let activeParserChildren = 0;
+const queuedParserChildren: Array<() => void> = [];
+
+export function parseConcurrencyForTest(): { active: number; queued: number } {
+  return { active: activeParserChildren, queued: queuedParserChildren.length };
+}
+
 export function hasDedicatedReader(input: string): boolean {
   if (parseXStatusUrl(input)) return true;
   let url: URL;
@@ -79,6 +87,24 @@ export async function parseUrl(
     entry?: string;
     spawnFn?: typeof spawn;
   } = {},
+): Promise<ParseResult> {
+  await acquireParserSlot();
+  try {
+    return await runParseChild(url, opts);
+  } finally {
+    releaseParserSlot();
+  }
+}
+
+function runParseChild(
+  url: string,
+  opts: {
+    pages?: number;
+    timeoutMs?: number;
+    maxOutputBytes?: number;
+    entry?: string;
+    spawnFn?: typeof spawn;
+  },
 ): Promise<ParseResult> {
   const pages = clampInteger(opts.pages, 8, 1, 20);
   const timeoutMs = positiveOption(opts.timeoutMs, 30_000);
@@ -149,6 +175,20 @@ export async function parseUrl(
       finish(new Error(isRecord(payload) && typeof payload.error === 'string' ? shortMessage(payload.error) : 'parser returned invalid data'));
     });
   });
+}
+
+function acquireParserSlot(): Promise<void> {
+  if (activeParserChildren < MAX_PARSER_CHILDREN) {
+    activeParserChildren += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => queuedParserChildren.push(resolve));
+}
+
+function releaseParserSlot(): void {
+  const next = queuedParserChildren.shift();
+  if (next) next();
+  else activeParserChildren -= 1;
 }
 
 function isParseResult(value: unknown): value is ParseResult {
