@@ -177,7 +177,13 @@ export class ThreadSheafService {
     const existing = this.store.getStalk(key);
     const ts = this.now();
     const summary = summarizeTurn(e.text, reply);
-    const split = extractNomenclature(`${e.text}\n${reply}`);
+    const qSplit = extractNomenclature(e.text);
+    const rSplit = extractNomenclature(reply);
+    const symbols = [...new Set([...qSplit.symbols, ...rSplit.symbols])].sort((a, b) => a.localeCompare(b));
+    const maskedProse = [qSplit.maskedProse.slice(0, 220), rSplit.maskedProse.slice(0, 300)]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
 
     // Monotonic git/1 DAH update (D1-D4 rank invariants enforced by joinValidated)
     const prevGraph: Graph = existing?.graph ?? { vertices: [], edges: [] };
@@ -211,8 +217,8 @@ export class ThreadSheafService {
       vidHex: Buffer.from(newVid).toString('hex'),
       rank: nextRank,
       summary,
-      maskedProse: split.maskedProse.slice(0, 520),
-      nomenclature: split.symbols,
+      maskedProse,
+      nomenclature: symbols,
       createdAt: ts,
       author: e.userName,
     };
