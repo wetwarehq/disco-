@@ -126,6 +126,20 @@ waterDescribe('water roll subprocess', () => {
     expect(speeds.every((speed) => speed !== 0)).toBe(true);
   });
 
+  it('uses Water air and ramp observations for the setting', async () => {
+    const air = await runWaterRoll({ scene: 'A light ball floats in air.', rewrites: [] }, { waterPath });
+    expect(air.environment?.fluids).toContainEqual({ medium: 'air' });
+    expect(incipitFor(air).split('\n')[0]).toBe('INT. VOID');
+
+    const ramp = await runWaterRoll(
+      { scene: 'A ball is dropped from 5 m above a 30 degree ramp.', rewrites: [] },
+      { waterPath },
+    );
+    const incline = ramp.environment?.static_bodies.find((body) => body.name === 'incline');
+    expect(incline?.normal).not.toEqual([0, 0, 1]);
+    expect(incipitFor(ramp).split('\n')[0]).toBe(`EXT. ${incline?.material?.toUpperCase()} RAMP — DAY`);
+  });
+
   it('renders the known scene as the golden Fountain screenplay', async () => {
     const result = await runWaterRoll({ scene, rewrites: [], hinge: { control: 'angle' } }, { waterPath });
     const screenplay = `${incipitFor(result, {

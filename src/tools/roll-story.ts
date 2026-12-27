@@ -138,12 +138,18 @@ interface ScreenplayFrame {
 }
 
 function settingFor(state: WaterRollResult): string {
-  const fluid = state.environment?.fluids.find((item) => item.medium);
+  const fluid = state.environment?.fluids.find((item) => item.medium && typeof item.surface === 'number');
   if (fluid?.medium) return `${fluid.medium.toUpperCase()} SURFACE`;
 
   const surface = state.environment?.static_bodies[0];
   if (!surface) return 'INT. VOID';
   const material = surface.material?.trim().toLowerCase();
+  const normal = surface.normal;
+  const isUpwardPlane = normal?.length === 3 && normal[0] === 0 && normal[1] === 0 && normal[2] === 1;
+  if (surface.shape === 'plane' && normal !== undefined && !isUpwardPlane) {
+    const rampMaterial = material ? material.toUpperCase() : (surface.name || 'GROUND').toUpperCase();
+    return `${rampMaterial} RAMP`;
+  }
   if (surface.shape === 'plane' && material === 'concrete') return 'CONCRETE YARD';
   if (surface.shape === 'plane' && material === 'wood') return 'WOODEN FLOOR';
   if (material) return `${material.toUpperCase()} GROUND`;

@@ -192,15 +192,23 @@ describe('roll story template and hinge selection', () => {
     expect(sparse).toBe('INT. VOID\n\nThe MOVING BODY');
   });
 
-  it('uses the fluid surface setting before static-body settings', async () => {
+  it('uses only surfaced fluids before static-body settings and labels ramps', async () => {
     const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
     state.environment = {
-      static_bodies: [{ name: 'ground', shape: 'plane', material: 'concrete' }],
-      fluids: [{ medium: 'honey' }],
+      static_bodies: [{ name: 'ground', shape: 'plane', material: 'concrete', normal: [0, 0, 1] }],
+      fluids: [{ medium: 'air' }],
     };
+    expect(incipitFor(state)).toContain('EXT. CONCRETE YARD — DAY');
+
+    state.environment.fluids = [{ medium: 'honey', surface: 0 }];
     expect(incipitFor(state)).toContain('EXT. HONEY SURFACE — DAY');
     state.environment.fluids = [];
     expect(incipitFor(state)).toContain('EXT. CONCRETE YARD — DAY');
+
+    state.environment.static_bodies = [
+      { name: 'incline', shape: 'plane', material: 'wood', normal: [0.5, 0, 0.866] },
+    ];
+    expect(incipitFor(state)).toContain('EXT. WOOD RAMP — DAY');
   });
 
   it('omits shots whose required observations are absent', async () => {

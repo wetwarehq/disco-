@@ -62,15 +62,19 @@ def _environment_info(tree):
         if node.kind == "body" and node.attrs.get("static") is True:
             shape = node.child("shape")
             material = node.child("material")
-            static_bodies.append(
-                {
-                    "name": node.attrs.get("name"),
-                    "shape": shape.attrs.get("type") if shape is not None else None,
-                    "material": material.attrs.get("name") if material is not None else None,
-                }
-            )
+            body = {
+                "name": node.attrs.get("name"),
+                "shape": shape.attrs.get("type") if shape is not None else None,
+                "material": material.attrs.get("name") if material is not None else None,
+            }
+            if shape is not None and "normal" in shape.attrs:
+                body["normal"] = shape.attrs["normal"]
+            static_bodies.append(body)
         elif node.kind == "field" and node.attrs.get("type") == "fluid":
-            fluids.append({"medium": node.attrs.get("medium")})
+            fluid = {"medium": node.attrs.get("medium")}
+            if "surface" in node.attrs:
+                fluid["surface"] = node.attrs["surface"]
+            fluids.append(fluid)
     return {"static_bodies": static_bodies, "fluids": fluids}
 
 

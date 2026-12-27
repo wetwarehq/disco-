@@ -27,8 +27,8 @@ export interface WaterControl {
 }
 
 export interface WaterEnvironment {
-  static_bodies: { name?: string; shape?: string; material?: string }[];
-  fluids: { medium?: string }[];
+  static_bodies: { name?: string; shape?: string; material?: string; normal?: number[] }[];
+  fluids: { medium?: string; surface?: number }[];
 }
 
 export interface WaterOption {
