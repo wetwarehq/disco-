@@ -449,26 +449,30 @@ export async function writeGit1Ledger(
   const sourceUrls = sourcesFromSpec(spec);
   if (sourceUrls.length === 0) return { files: [], note: 'Ledger skipped: spec has no Sources URLs.' };
   const recordFiles = (await safeReaddir(tree, 'ledger/recurse'))
-    .filter((file) => /^\d{4}-.+\.git1\.txt$/.test(file))
-    .sort();
+    .map((file) => {
+      const match = /^(\d{4,})-.+\.git1\.txt$/.exec(file);
+      return match ? { file, number: Number(match[1]) } : null;
+    })
+    .filter((entry): entry is { file: string; number: number } => entry !== null)
+    .sort((left, right) => left.number - right.number || left.file.localeCompare(right.file));
   let base = emptyGraph();
-  if (recordFiles.length > 0) {
-    const latest = `ledger/recurse/${recordFiles.at(-1)!}`;
+  for (const recordFile of recordFiles) {
+    const path = `ledger/recurse/${recordFile.file}`;
     try {
-      const text = await readTreeFile(tree, latest);
+      const text = await readTreeFile(tree, path);
       if (text === null) throw new Error('record disappeared');
       const parsed = parseRecord(text.toString('utf8'));
       verifyRecord(text.toString('utf8'));
-      base = join(parsed.base, parsed.delta);
+      base = join(base, join(parsed.base, parsed.delta));
     } catch {
       return {
         files: [],
-        note: `Ledger skipped: latest record ${latest} failed validation.`,
+        note: `Ledger skipped: existing record ${path} failed validation.`,
       };
     }
   }
 
-  const number = recordFiles.length + 1;
+  const number = (recordFiles.at(-1)?.number ?? 0) + 1;
   const prefix = `${String(number).padStart(4, '0')}-${slug}`;
   const specPath = `ledger/recurse/${prefix}.md`;
   const recordPath = `ledger/recurse/${prefix}.git1.txt`;

@@ -76,6 +76,52 @@ describe('recurse artifacts', () => {
     expect(result.note).toContain('failed validation');
   });
 
+  it('joins records from the same parent and numbers after the highest record', async () => {
+    const tree = await scratch();
+    const forkTree = await scratch();
+    await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
+    await writeFile(join(forkTree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
+    const first = await writeGit1Ledger(
+      tree,
+      'org/web',
+      'first',
+      'antigravity',
+      '# First\n\n## Sources\nhttps://docs.example/first\n',
+      [],
+    );
+    const fork = await writeGit1Ledger(
+      forkTree,
+      'org/web',
+      'fork',
+      'antigravity',
+      '# Fork\n\n## Sources\nhttps://docs.example/fork\n',
+      [],
+    );
+    const firstRecord = parseRecord(await readFile(join(tree, first.files[1]!), 'utf8'));
+    const forkRecordText = await readFile(join(forkTree, fork.files[1]!), 'utf8');
+    const records = join(tree, 'ledger', 'recurse');
+    await writeFile(join(records, '0004-fork.git1.txt'), forkRecordText);
+
+    const third = await writeGit1Ledger(
+      tree,
+      'org/web',
+      'third',
+      'antigravity',
+      '# Third\n\n## Sources\nhttps://docs.example/third\n',
+      [],
+    );
+    const thirdRecord = parseRecord(await readFile(join(tree, third.files[1]!), 'utf8'));
+    const parsedFork = parseRecord(forkRecordText);
+
+    expect(third.files[1]).toBe('ledger/recurse/0005-third.git1.txt');
+    expect(thirdRecord.base).toEqual(
+      joinGraph(
+        joinGraph(firstRecord.base, firstRecord.delta),
+        joinGraph(parsedFork.base, parsedFork.delta),
+      ),
+    );
+  });
+
   it('keeps only the last 30 lessons and normalizes feature slugs', async () => {
     const tree = await scratch();
     const history = join(tree, 'skills', 'recurse.md');
