@@ -91,6 +91,7 @@ import {
   formatGuildEmojiTable,
   formatReactionsTable,
   resolveEmoji,
+  toEmojiDataUri,
   validateEmojiName,
   type GuildEmojiInfo,
   type ReactionInfo,
@@ -1516,9 +1517,12 @@ export class BotClient {
   ): Promise<GuildEmojiInfo> {
     const name = validateEmojiName(opts.name);
     const guild = await this.client.guilds.fetch(guildId);
-    const attachment = typeof opts.image === 'string' ? (await fetchEmojiImage(opts.image)).bytes : opts.image;
+    const attachment =
+      typeof opts.image === 'string'
+        ? (() => fetchEmojiImage(opts.image).then(({ bytes, contentType }) => toEmojiDataUri(bytes, contentType)))()
+        : toEmojiDataUri(opts.image);
     const created = await guild.emojis.create({
-      attachment,
+      attachment: await attachment,
       name,
       ...(opts.reason ? { reason: opts.reason } : {}),
     });

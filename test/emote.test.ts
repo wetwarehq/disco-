@@ -217,10 +217,13 @@ describe('BotClient read-write emojis & /emote command', () => {
 
     const created = await bot.createGuildEmoji('222222222222222222', {
       name: 'disco_ball',
-      image: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+      image: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     });
     expect(created.format).toBe('<:disco_ball:555555555555555555>');
-    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith({
+      attachment: expect.stringMatching(/^data:image\/png;base64,/),
+      name: 'disco_ball',
+    });
 
     const renamed = await bot.renameGuildEmoji('222222222222222222', ':wetware:', 'wetware_v2');
     expect(renamed.name).toBe('wetware_v2');
