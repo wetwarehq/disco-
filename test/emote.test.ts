@@ -71,7 +71,13 @@ describe('emote helpers', () => {
   it('resolves emojis against guild emojis and unicode', () => {
     expect(findGuildEmoji('PARTY_BLOB', sampleEmojis)?.id).toBe('123456789012345678');
     expect(resolveEmoji(':party_blob:', sampleEmojis)).toEqual({
-      identifier: '123456789012345678',
+      identifier: '<a:party_blob:123456789012345678>',
+      id: '123456789012345678',
+      display: '<a:party_blob:123456789012345678>',
+    });
+    expect(resolveEmoji('123456789012345678', sampleEmojis)).toEqual({
+      identifier: '<a:party_blob:123456789012345678>',
+      id: '123456789012345678',
       display: '<a:party_blob:123456789012345678>',
     });
     expect(resolveEmoji('🪩', sampleEmojis)).toEqual({
@@ -79,6 +85,7 @@ describe('emote helpers', () => {
       display: '🪩',
     });
     expect(() => resolveEmoji(':missing_emote:', sampleEmojis)).toThrow(/Unknown server emoji/);
+    expect(() => resolveEmoji('111111111111111111', sampleEmojis)).toThrow(/Unknown server emoji ID/);
   });
 
   it('parses and strips fenced emote directives (capped at 5)', () => {

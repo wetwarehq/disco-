@@ -1621,13 +1621,14 @@ export class BotClient {
   ): Promise<{ emoji: string; messageId: string }> {
     const message = await this.fetchChannelMessage(channelId, messageId);
     const guildEmojis = message.guildId ? await this.listGuildEmojis(message.guildId).catch(() => []) : [];
-    const { identifier, display } = resolveEmoji(emojiInput, guildEmojis);
+    const { identifier, id, display } = resolveEmoji(emojiInput, guildEmojis);
     const targetUserId = userId ?? this.client.user?.id;
     if (!targetUserId) throw new Error('Bot user is not ready.');
+    const lookupKey = id ?? identifier;
     const reaction =
-      message.reactions.resolve(identifier) ??
+      message.reactions.resolve(lookupKey) ??
       [...message.reactions.cache.values()].find(
-        (r) => r.emoji.id === identifier || r.emoji.name === identifier || r.emoji.toString() === display,
+        (r) => r.emoji.id === lookupKey || r.emoji.name === lookupKey || r.emoji.toString() === display,
       );
     if (!reaction) {
       throw new Error(`Reaction ${display} was not found on message \`${message.id}\`.`);

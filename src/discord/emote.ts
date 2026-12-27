@@ -102,20 +102,23 @@ export function findGuildEmoji(raw: string, guildEmojis: readonly GuildEmojiInfo
 export function resolveEmoji(
   raw: string,
   guildEmojis: readonly GuildEmojiInfo[] = [],
-): { identifier: string; display: string } {
+): { identifier: string; id?: string; display: string } {
   const parsed = parseEmojiInput(raw);
   if (parsed.kind === 'custom') {
     const match = guildEmojis.find((e) => e.id === parsed.id);
-    if (match) return { identifier: match.id, display: match.format };
-    const display = parsed.name ? `<${parsed.animated ? 'a' : ''}:${parsed.name}:${parsed.id}>` : parsed.id;
-    return { identifier: parsed.id, display };
+    if (match) return { identifier: match.format, id: match.id, display: match.format };
+    if (!parsed.name) {
+      throw new Error(`Unknown server emoji ID "${parsed.id}". Provide <:name:id> or a custom emoji from this server.`);
+    }
+    const display = `<${parsed.animated ? 'a' : ''}:${parsed.name}:${parsed.id}>`;
+    return { identifier: display, id: parsed.id, display };
   }
   if (parsed.kind === 'name') {
     const match = findGuildEmoji(parsed.name, guildEmojis);
     if (!match) {
       throw new Error(`Unknown server emoji ":${parsed.name}:". Use a Unicode emoji or an existing custom emoji.`);
     }
-    return { identifier: match.id, display: match.format };
+    return { identifier: match.format, id: match.id, display: match.format };
   }
   return { identifier: parsed.emoji, display: parsed.emoji };
 }
