@@ -13,6 +13,7 @@ import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
 import { createWorkspaceProvider } from './ensemble/workspace.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
+import { ThreadSheafService } from './sheaf/index.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
 import { applyKeystore } from './keystore/store.js';
@@ -104,7 +105,22 @@ const publishEnsembleSurface = rt.appsToken
       return { id: published.id, url: published.url };
     }
   : null;
-const gate = new ContextGate(rt, fleet);
+const sheafKnownNames = new Set<string>();
+for (const b of fleet.bots) {
+  sheafKnownNames.add(b.name);
+  for (const p of b.personas ?? []) sheafKnownNames.add(p.name);
+  for (const c of b.channels) {
+    for (const s of c.specbases ?? []) sheafKnownNames.add(s);
+  }
+}
+for (const s of fleet.defaults.specbases) sheafKnownNames.add(s);
+const sheaf = new ThreadSheafService({
+  dbPath: join(rt.dataDir, 'sheaf.db'),
+  config: fleet.integrations?.sheaf,
+  openrouterApiKey: rt.openrouterApiKey,
+  knownNames: sheafKnownNames,
+});
+const gate = new ContextGate(rt, fleet, fetch, sheaf);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
 const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
 const researchRunner = rt.openrouterApiKey
@@ -646,6 +662,7 @@ async function run(job: Job): Promise<void> {
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
     await deliver(job, text, 0);
+    if (!e.ephemeral) void sheaf.enqueueUpdate(e, visible);
     const activeRoom = e.ephemeral
       ? null
       : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
@@ -792,6 +809,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       rubric: rubricRunner,
       listRubrics,
       ensemble,
+      sheaf,
       publishEnsembleSurface,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
@@ -822,6 +840,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     });
     void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
       investService.close();
+      sheaf.close();
       queue.close();
       process.exit(0);
     });

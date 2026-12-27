@@ -8,6 +8,7 @@ import { routeIndex, selectNodes, SpecbaseCache } from '../context/specbase.js';
 import type { Envelope } from '../envelope.js';
 import { classify } from '../router/classify.js';
 import type { Route } from '../router/rules.js';
+import type { ThreadSheafService } from '../sheaf/index.js';
 import { DEFAULT_SPEC_OWNERS, type FleetConfig, type Runtime } from './config.js';
 
 export function specbaseRefreshMs(token?: string): number {
@@ -23,6 +24,7 @@ export class ContextGate {
     private rt: Runtime,
     fleet: FleetConfig,
     fetchFn: typeof fetch = fetch,
+    private sheaf: Pick<ThreadSheafService, 'mutualContext'> | null = null,
   ) {
     this.specbases = new SpecbaseCache(
       new GitHubReader(rt.githubToken, fetchFn),
@@ -72,7 +74,13 @@ export class ContextGate {
       }
       runtimeSections.push([...selectNodes(b, e.text, ids), routeIndex(b)].filter(Boolean).join('\n\n'));
     }
-    const issues = this.linear ? await this.linear.issues().then((all) => formatIssues(selectIssues(all, e.text))).catch(() => '') : '';
+    const issuesPromise = this.linear
+      ? this.linear.issues().then((all) => formatIssues(selectIssues(all, e.text))).catch(() => '')
+      : Promise.resolve('');
+    const mutualPromise = this.sheaf
+      ? this.sheaf.mutualContext(e).then((res) => res?.formatted ?? '').catch(() => '')
+      : Promise.resolve('');
+    const [issues, mutualContext] = await Promise.all([issuesPromise, mutualPromise]);
     const runtimeContext = runtimeSections.length ? `Runtime specs:\n${runtimeSections.join('\n\n')}` : '';
     const escapeTurnContextTags = (value: string) => value.replace(/<(\/?)turn-context/gi, '&lt;$1turn-context');
     const parsedPageContext = e.context
@@ -84,7 +92,7 @@ export class ContextGate {
       routeIndexes: staticBases.map(routeIndex),
       nodes,
       issues,
-      budgetedContext: runtimeContext ? [runtimeContext] : [],
+      budgetedContext: [runtimeContext, mutualContext].filter(Boolean),
       turnContext: [
         ...(e.ephemeral
           ? [

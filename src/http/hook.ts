@@ -7,6 +7,7 @@ import {
   type EnsembleManager,
 } from '../ensemble/rooms.js';
 import type { FleetConfig } from '../fleet/config.js';
+import type { ThreadSheafService } from '../sheaf/index.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -73,6 +74,7 @@ export interface HookDeps {
   rubric: HookRubric | null;
   listRubrics: (() => Promise<RubricDef[]>) | null;
   ensemble?: EnsembleManager | null;
+  sheaf?: ThreadSheafService | null;
   publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
@@ -945,6 +947,43 @@ async function runCommand(
       }
     }
     throw new HttpError(400, `unknown ensemble op "${op}"`);
+  }
+
+  if (cmd === 'threads') {
+    if (!deps.sheaf) throw new HttpError(503, 'thread context manager is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    if (op === 'inspect') {
+      const threadId = requiredString(args, 'thread', 128).trim();
+      const info = deps.sheaf.inspect(threadId);
+      const summary = info.stalk
+        ? `Thread \`${threadId}\`: ${info.stalk.atoms.length} atoms, ${info.edges.length} linked threads, root \`${info.stalk.rootHex.slice(0, 12)}\``
+        : `No stored context for thread \`${threadId}\`.`;
+      return {
+        status: 200,
+        fields: {
+          thread: threadId,
+          stalk: info.stalk
+            ? {
+                root: info.stalk.rootHex,
+                atoms: info.stalk.atoms.length,
+                nomenclature: info.stalk.nomenclature,
+                updatedAt: info.stalk.updatedAt,
+              }
+            : null,
+          edges: info.edges,
+          output: summary,
+        },
+        primary: summary,
+      };
+    }
+    if (op === 'unlink') {
+      const left = requiredString(args, 'thread', 128).trim();
+      const right = requiredString(args, 'other', 128).trim();
+      deps.sheaf.unlink(left, right);
+      const primary = `Unlinked \`${left}\` and \`${right}\`.`;
+      return { status: 200, fields: { unlinked: [left, right], output: primary }, primary };
+    }
+    throw new HttpError(400, `unknown threads op "${op}" (allowed: inspect, unlink)`);
   }
 
   throw new HttpError(400, 'unknown command');

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { openBaoConfigFromEnv, type OpenBaoConfig } from '../keystore/openbao.js';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
+import type { SheafConfig } from '../sheaf/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 import type { VenueName } from '../tools/invest/types.js';
@@ -99,6 +100,7 @@ export interface FleetConfig {
     github?: { eventsChannelId?: string; repos?: string[] };
     invest?: InvestIntegrationConfig;
     ensemble?: EnsembleConfig;
+    sheaf?: SheafConfig;
   };
   defaults: {
     model: string;
@@ -291,6 +293,38 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.ensemble.workspaceBackend" must be "docker" or "firecracker"');
   }
+  const sheafIntegration = r.integrations?.sheaf;
+  if (
+    sheafIntegration !== undefined &&
+    (!sheafIntegration || typeof sheafIntegration !== 'object' || Array.isArray(sheafIntegration))
+  ) {
+    throw new Error('fleet: "integrations.sheaf" must be an object');
+  }
+  if (
+    sheafIntegration?.scope !== undefined &&
+    sheafIntegration.scope !== 'channel' &&
+    sheafIntegration.scope !== 'guild'
+  ) {
+    throw new Error('fleet: "integrations.sheaf.scope" must be "channel" or "guild"');
+  }
+  if (
+    sheafIntegration?.maxNeighbors !== undefined &&
+    (!Number.isInteger(sheafIntegration.maxNeighbors) || sheafIntegration.maxNeighbors < 1 || sheafIntegration.maxNeighbors > 12)
+  ) {
+    throw new Error('fleet: "integrations.sheaf.maxNeighbors" must be an integer between 1 and 12');
+  }
+  if (
+    sheafIntegration?.minKernelScore !== undefined &&
+    (typeof sheafIntegration.minKernelScore !== 'number' || sheafIntegration.minKernelScore < 0 || sheafIntegration.minKernelScore > 1)
+  ) {
+    throw new Error('fleet: "integrations.sheaf.minKernelScore" must be a number between 0 and 1');
+  }
+  if (
+    sheafIntegration?.maxBytes !== undefined &&
+    (!Number.isInteger(sheafIntegration.maxBytes) || sheafIntegration.maxBytes < 1024 || sheafIntegration.maxBytes > 32768)
+  ) {
+    throw new Error('fleet: "integrations.sheaf.maxBytes" must be an integer between 1024 and 32768');
+  }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
     ...(eventsChannelId !== undefined || linearUsers !== undefined
@@ -311,6 +345,7 @@ export function parseFleet(raw: unknown): FleetConfig {
       : {}),
     ...(investIntegration !== undefined ? { invest: investIntegration } : {}),
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
+    ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
