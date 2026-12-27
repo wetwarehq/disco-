@@ -693,8 +693,32 @@ describe('roll story sessions', () => {
       cast: { sphere: { name: 'Mourning', description: 'two cold iron weights' } },
     };
     expect(incipitFor(sphereState, undefined, undefined, sphereStaging)).toContain(
-      'The MOURNING (2 kg copper sphere, r 0.5 m) — two cold iron weights',
+      'The MOURNING 1 (2 kg copper sphere, r 0.5 m) — two cold iron weights',
     );
+  });
+
+  it('disambiguates shared cast names throughout collision screenplay and prompts', async () => {
+    const state = await makeWater()({ scene: 'Two boxes collide.', rewrites: [] });
+    state.body = { ...state.body, name: 'box1', material: 'steel' };
+    state.bodies = [{ id: bodyId, name: 'box1' }, { id: 'box-two', name: 'box2' }];
+    const observedBodies = state.observe.bodies as Record<string, Record<string, unknown>>;
+    observedBodies[bodyId]!.first_contact = {
+      t: 2,
+      with: 'box-two',
+      range: 0,
+      speed: 9,
+    };
+    const staging = {
+      ...stageCandidates()[0]!,
+      cast: { boxes: { name: 'Decoys', description: 'two steel lockboxes' } },
+    };
+
+    const incipit = incipitFor(state, undefined, undefined, staging);
+    const prompts = shotPromptsFor(state, 3, staging);
+
+    expect(incipit).toContain('The DECOYS 1 (2 kg steel sphere, r 0.5 m)');
+    expect(incipit).toContain('the decoys 1 contacts decoys 2 at 9 m/s');
+    expect(prompts[0]).toContain('decoys 1');
   });
 
   it('strips one leading article from cast names and falls back to the body noun', async () => {

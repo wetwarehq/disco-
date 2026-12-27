@@ -290,7 +290,7 @@ function bodyLine(state: WaterRollResult, staging?: RollStageCandidate): string 
     body.material,
     shapeText,
   ].filter((value): value is string => Boolean(value));
-  const member = castMemberForName(staging?.cast, body.name);
+  const member = castDisplayNameForBody(state, staging, body);
   const name = (member?.name || body.name || 'moving body').toUpperCase();
   return `The ${name}${details.length ? ` (${details.join(' ')})` : ''}${
     member ? ` — ${member.description}` : ''
@@ -299,7 +299,7 @@ function bodyLine(state: WaterRollResult, staging?: RollStageCandidate): string 
 
 function subjectFor(state: WaterRollResult, staging?: RollStageCandidate): string {
   const body = state.body;
-  const member = castMemberForName(staging?.cast, body.name);
+  const member = castDisplayNameForBody(state, staging, body);
   return `a ${[
     number(body.mass) === undefined ? undefined : `${formatNumber(number(body.mass)!)} kg`,
     body.material?.toLowerCase(),
@@ -316,11 +316,27 @@ function optionLine(hinge: { control: string; unit: string; options: WaterOption
   return `CUT TO: WHAT IF THE ${hinge.control.toUpperCase()} WERE ${joined} ${hinge.unit.toUpperCase()}?`;
 }
 
+function castDisplayNameForBody(
+  state: WaterRollResult,
+  staging: RollStageCandidate | undefined,
+  body: WaterRollResult['body'] | undefined,
+): { name: string; description: string } | undefined {
+  const member = castMemberForName(staging?.cast, body?.name);
+  if (!member) return undefined;
+  const matchingBodies =
+    state.bodies?.filter((candidate) => castMemberForName(staging?.cast, candidate.name) === member) ?? [];
+  const bodyNumber = matchingBodies.length > 1 ? body?.name?.match(/\d+$/)?.[0] : undefined;
+  return {
+    name: bodyNumber ? `${member.name} ${bodyNumber}` : member.name,
+    description: member.description,
+  };
+}
+
 function screenShots(state: WaterRollResult, staging?: RollStageCandidate): RollShot[] {
   const body = state.body;
   const observed = bodyObservation(state.observe, body.id);
   const name = (
-    castMemberForName(staging?.cast, body.name)?.name ||
+    castDisplayNameForBody(state, staging, body)?.name ||
     body.name ||
     'moving body'
   ).toLowerCase();
@@ -362,7 +378,7 @@ function screenShots(state: WaterRollResult, staging?: RollStageCandidate): Roll
     const contactTime = number(firstContact.t)!;
     const contactRange = number(firstContact.range)!;
     const otherBody = state.bodies?.find((item) => item.id === firstContact.with);
-    const otherName = castMemberForName(staging?.cast, otherBody?.name)?.name;
+    const otherName = castDisplayNameForBody(state, staging, otherBody)?.name;
     shots.push({
       title: 'EXTREME CLOSE-UP, SLOW MOTION — IMPACT',
       description: 'extreme close-up slow motion impact',
