@@ -227,13 +227,31 @@ const STOPWORDS = new Set([
 
 const CONTRAST_RE = /\b(instead of|rather than|switch(?:ed|ing)? to|replac(?:e|ed|ing)|overrid(?:e|es|ing))\b/i;
 const DECISION_TARGET_RE =
-  /\b(?:use|using|pick(?:ed|ing)?|choos(?:e|ing)|chose|chosen|go(?:ing)?\s+with|adopt(?:ed|ing)?|keep(?:ing)?|store\s+in|run\s+on|migrat(?:e|ed|ing)\s+to|switch(?:ed|ing)?\s+to|standardiz(?:e|ed|ing)\s+on|default(?:ed|ing)?\s+to)\s+((?:https?:\/\/[^\s,;!?]+|[a-zA-Z0-9_./-]+\.[a-zA-Z0-9]+|[^,.;:!?])+?)(?=\s+\b(?:for|as|because|since|when|where|which|that|instead|rather)\b|[,.;:!?](?:\s|$)|$)(.*)/i;
+  /\b(?:use|using|pick(?:ed|ing)?|choos(?:e|ing)|chose|chosen|go(?:ing)?\s+with|adopt(?:ed|ing)?|keep(?:ing)?|store\s+in|run\s+on|migrat(?:e|ed|ing)\s+to|switch(?:ed|ing)?\s+to|standardiz(?:e|ed|ing)\s+on|default(?:ed|ing)?\s+to)\s+(.+?)(?=\s+\b(?:for|as|because|since|when|where|which|that|instead|rather)\b|[,.;:!?](?:\s|$)|$)(.*)/i;
+const DECISION_URL_RE = /\bhttps?:\/\/([^\s,;!?]+)/gi;
+const TAGGED_TOKEN_RE = /\b([a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+)\b/g;
 
 function extractDecisionParts(text: string): { targets: Set<string>; purpose: Set<string> } {
   const m = DECISION_TARGET_RE.exec(text);
   if (!m?.[1]) return { targets: new Set(), purpose: new Set() };
-  const targetSplit = splitNomenclature(m[1]);
-  const targets = new Set<string>([...targetSplit.tokens, ...contentWords(targetSplit.prose)]);
+  const rawTarget = m[1].trim();
+  const targets = new Set<string>();
+
+  // Preserve non-GitHub URLs (splitNomenclature strips them) and tagged tokens like postgres:16.
+  let scrubbedTarget = rawTarget.replace(DECISION_URL_RE, (full, hostAndPath: string) => {
+    if (/^https?:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+/i.test(full)) return full;
+    targets.add(`url:${hostAndPath.replace(/\/+$/, '').toLowerCase()}`);
+    return ' ';
+  });
+  scrubbedTarget = scrubbedTarget.replace(TAGGED_TOKEN_RE, (_, tagged: string) => {
+    targets.add(`tag:${tagged.toLowerCase()}`);
+    return ' ';
+  });
+
+  const targetSplit = splitNomenclature(scrubbedTarget);
+  for (const tok of targetSplit.tokens) targets.add(tok);
+  for (const w of contentWords(targetSplit.prose)) targets.add(w);
+
   const purposeSplit = splitNomenclature(m[2] ?? '');
   const purpose = new Set<string>([...purposeSplit.tokens, ...contentWords(purposeSplit.prose)]);
   return { targets, purpose };

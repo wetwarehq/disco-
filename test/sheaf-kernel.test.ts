@@ -170,5 +170,25 @@ describe('cellular sheaf kernel over git/1 join-semilattice', () => {
       },
     ]);
     expect(computeCoboundaryTensions(slugLeft, urlRight)).toEqual([]);
+
+    const imgLeft = makeStalk('g:t-e', [
+      { kind: 'decision', topic: 'wet-198', text: 'For WET-198 we decided to use postgres:16 for stalks.' },
+    ]);
+    const imgRight = makeStalk('g:t-f', [
+      { kind: 'decision', topic: 'wet-198', text: 'For WET-198 we decided to use postgres:17 for stalks.' },
+    ]);
+    expect(computeCoboundaryTensions(imgLeft, imgRight)).toHaveLength(1);
+
+    const regLeft = makeStalk('g:t-g', [
+      {
+        kind: 'decision',
+        topic: 'wet-198',
+        text: 'For WET-198 we decided to use https://registry.example.com/v2 for containers.',
+      },
+    ]);
+    const regRight = makeStalk('g:t-h', [
+      { kind: 'decision', topic: 'wet-198', text: 'For WET-198 we decided to use ghcr for containers.' },
+    ]);
+    expect(computeCoboundaryTensions(regLeft, regRight)).toHaveLength(1);
   });
 });
