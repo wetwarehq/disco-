@@ -77,6 +77,7 @@ export interface RollClosing {
   markdown: string;
   fountainFileName: string;
   fountain: string;
+  prompts?: string[];
 }
 
 export type RollStartResult =
@@ -1212,6 +1213,7 @@ export class RollStoryService {
       markdown,
       fountainFileName: `roll-${session.slug}.fountain`,
       fountain,
+      prompts: [...new Set(session.beats.flatMap((beat) => beat.prompts))].slice(0, 40),
     };
   }
 }

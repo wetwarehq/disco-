@@ -291,7 +291,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     if (provider !== 'producer') validateProviderModels(model, /^(?:openrouter|kling|openart)\//, 'video');
   }
   for (const model of Object.values(r.defaults?.image ?? {})) {
-    validateProviderModels(model, /^openart\//, 'image');
+    validateProviderModels(model, /^(?:openart|openrouter)\//, 'image');
   }
   const bots: BotConfig[] = inputBots.map((bot) => ({
     ...bot,
@@ -356,9 +356,10 @@ export function parseFleet(raw: unknown): FleetConfig {
         anime: r.defaults?.video?.anime ?? ['openart/kling-4-5-preview', 'kling/kling-4.5-preview'],
       },
       image: {
-        photoreal: r.defaults?.image?.photoreal ?? 'openart/muse-image-2',
-        pseudoreal: r.defaults?.image?.pseudoreal ?? 'openart/wan2-7-image',
-        anime: r.defaults?.image?.anime ?? 'openart/kling-image-4',
+        photoreal: r.defaults?.image?.photoreal ?? ['openart/muse-image-2', 'openrouter/google/gemini-3-pro-image'],
+        pseudoreal:
+          r.defaults?.image?.pseudoreal ?? ['openart/wan2-7-image', 'openrouter/google/gemini-3.1-flash-image'],
+        anime: r.defaults?.image?.anime ?? ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
       },
       specbases: r.defaults?.specbases ?? [],
       linearTeam: r.defaults?.linearTeam ?? null,

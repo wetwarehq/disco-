@@ -4,6 +4,7 @@ import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { cleanEphemeralDirs, runHarness, withFallback } from './agent/harness.js';
 import { ephemeralFrontendResponse, isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
+import { publishPromptBook as publishPromptBookApp } from './apps/prompt-book.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { threadName } from './discord/thread-name.js';
@@ -22,7 +23,7 @@ import {
   explain as analyzeExplain,
   type AnalyzeRunners,
 } from './tools/analyze.js';
-import { makeImage, type ImageInput } from './tools/image.js';
+import { makeImage, renderImagePrompt, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { InvestService } from './tools/invest/index.js';
 import { LinearClient } from './tools/linear.js';
@@ -282,6 +283,12 @@ const publishVideo = rt.appsToken
       }
   }
   : null;
+const createPromptBook = rt.appsToken
+  ? async (input: { bot: string; channelId: string; prompts: string[]; style: 'photoreal' | 'pseudoreal' | 'anime' }) => {
+      const { book, token } = queue.createPromptBook(input);
+      return publishPromptBookApp(rt, { id: book.id, token });
+    }
+  : null;
 const videoRunner = rt.openrouterApiKey
   ? (input: VideoInput) =>
       makeVideo(input, {
@@ -389,6 +396,7 @@ const bots = new Map(
       recurseRunner,
       queue,
       (e) => route(e, fleet, false) !== null,
+      createPromptBook,
       investService,
     );
     return [b.name, bot] as const;
@@ -643,12 +651,35 @@ const githubWebhook =
         notify: (content: string) => bots.get(firstBotName)!.notify(githubEventsChannelId, content),
       }
     : undefined;
-if (rt.httpToken || rt.hookToken) {
+if (rt.httpToken || rt.hookToken || rt.appsToken) {
   httpServer = createHttpServer({
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
     answer,
     parse: parseUrl,
+    ...(rt.appsToken
+      ? {
+          activity: {
+            token: rt.appsToken,
+            books: queue,
+            models: fleet.defaults.image,
+            render: (prompt, models, style) =>
+              renderImagePrompt(prompt, models, {
+                apiKey: rt.openrouterApiKey,
+                style,
+                openartToken: rt.openartToken,
+                openartBin: rt.openartBin,
+                openartHome: rt.openartHome,
+                fetchFn: fetch,
+              }),
+            postImage: (botName, channelId, content, image) => {
+              const bot = bots.get(botName);
+              if (!bot) throw new Error(`unknown prompt book bot: ${botName}`);
+              return bot.postRenderedImage(channelId, content, image);
+            },
+          },
+        }
+      : {}),
     ...(rt.httpToken
       ? {
           setup: {
