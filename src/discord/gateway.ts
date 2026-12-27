@@ -52,6 +52,7 @@ import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } fr
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
+import type { RecurseService, RecurseThread } from '../tools/recurse.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
 import {
   imageCommand,
@@ -428,6 +429,7 @@ export class BotClient {
     private messageOwner = true,
     private parse: ((url: string) => Promise<ParseResult>) | null = null,
     private rollStory: RollStoryService | null = null,
+    private recurse: Pick<RecurseService, 'start' | 'preflight'> | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -1122,6 +1124,10 @@ export class BotClient {
       await this.handleBuildCommand(interaction);
       return;
     }
+    if (interaction.commandName === 'recurse') {
+      await this.handleRecurseCommand(interaction);
+      return;
+    }
     if (interaction.commandName === 'issue' || interaction.commandName === 'comment') {
       await this.handleLinearCommand(interaction);
       return;
@@ -1704,6 +1710,119 @@ export class BotClient {
     });
   }
 
+  private async handleRecurseCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const recurse = this.recurse;
+    if (!recurse) {
+      await interaction.reply({
+        content: "/recurse isn't configured.",
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (interaction.guildId == null || interaction.channel?.isVoiceBased()) {
+      await interaction.reply({
+        content: 'not available in temp mode',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const feature = interaction.options.getString('feature', true).trim();
+    const source = interaction.options.getString('source', true);
+    const repo = interaction.options.getString('repo')?.trim() || undefined;
+    const preflight = recurse.preflight(repo);
+    if (preflight) {
+      const content =
+        preflight.status === 'busy'
+          ? 'A build is already running.'
+          : preflight.status === 'unconfigured'
+            ? "GitHub builds aren't configured."
+            : `Allowed repos: ${preflight.allowed.join(', ') || '(none)'}`;
+      await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+      return;
+    }
+
+    await interaction.deferReply();
+    const channel = interaction.channel?.isThread() ? interaction.channel : null;
+    const envelope: Envelope = {
+      id: `${this.bot.name}:recurse:${interaction.id}`,
+      bot: this.bot.name,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      parentChannelId: channel?.parentId ?? interaction.channelId,
+      threadId: channel?.id ?? null,
+      userId: interaction.user.id,
+      userName: interaction.user.username,
+      text: feature,
+      attachments: [],
+      hops: 0,
+    };
+    let header = `**/recurse:** ${feature} from ${source}`;
+    try {
+      const result = await recurse.start(
+        {
+          feature,
+          source: source as 'antigravity' | 'prime-intellect',
+          repo,
+          username: interaction.user.username,
+          channelId: interaction.channelId,
+          envelope,
+          tempMode: interaction.guildId == null,
+        },
+        async (name, threadHeader, spec) => {
+          header = threadHeader;
+          const attachment = { attachment: Buffer.from(spec, 'utf8'), name: 'spec.md' };
+          if (canStartResearchThread(interaction)) {
+            await interaction.editReply({
+              content: `${threadHeader} — full spec in thread`,
+              allowedMentions: { parse: [] },
+            });
+            const message = await interaction.fetchReply();
+            const thread = await message.startThread({ name: name.slice(0, 100), autoArchiveDuration: 1440 });
+            await thread.send({ files: [attachment], allowedMentions: { parse: [] } });
+            return {
+              channelId: thread.id,
+              send: async (content: string) => {
+                await thread.send({ content, allowedMentions: { parse: [] } });
+              },
+            };
+          }
+          await interaction.editReply({
+            content: threadHeader,
+            files: [attachment],
+            allowedMentions: { parse: [] },
+          });
+          return {
+            channelId: interaction.channelId,
+            send: async (content: string) => {
+              await interaction.followUp({ content, allowedMentions: { parse: [] } });
+            },
+          };
+        },
+      );
+      if (result.status === 'started') {
+        await interaction.editReply({ content: `${header} — spec posted; build running`, allowedMentions: { parse: [] } });
+        return;
+      }
+      const content =
+        result.status === 'busy'
+          ? 'A build is already running.'
+          : result.status === 'unconfigured'
+            ? "GitHub builds aren't configured."
+            : result.status === 'disallowed'
+              ? `Allowed repos: ${result.allowed.join(', ') || '(none)'}`
+              : result.status === 'temp'
+                ? 'not available in temp mode'
+                : result.error;
+      await interaction.editReply({ content, allowedMentions: { parse: [] } });
+    } catch (error) {
+      log('recurse failed', { bot: this.bot.name, error: errorMessage(error) });
+      await interaction.editReply({ content: 'Recurse failed.', allowedMentions: { parse: [] } });
+    }
+  }
+
   private async handleAnalyzeCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const command = interaction.commandName;
     if (!this.analyze) {
@@ -1857,6 +1976,56 @@ export class BotClient {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
     await channel.send(payload);
+  }
+
+  async startRecurseThread(channelId: string, name: string, header: string, spec: string): Promise<RecurseThread> {
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel || !channel.isTextBased() || channel.isDMBased()) throw new Error('channel unavailable');
+    const sourceThread: RecurseThread = {
+      channelId: channel.id,
+      send: async (content: string) => {
+        await channel.send({ content, allowedMentions: { parse: [] } });
+      },
+    };
+    const postSpecToChannel = async (): Promise<RecurseThread> => {
+      for (const part of chunk(spec, DISCORD_LIMIT)) {
+        await channel.send({ content: part, allowedMentions: { parse: [] } });
+      }
+      return sourceThread;
+    };
+    if (channel.isThread()) {
+      try {
+        await channel.send({
+          files: [{ attachment: Buffer.from(spec, 'utf8'), name: 'spec.md' }],
+          allowedMentions: { parse: [] },
+        });
+        return sourceThread;
+      } catch {
+        return postSpecToChannel();
+      }
+    }
+    const message = await channel.send({ content: header, allowedMentions: { parse: [] } });
+    let created: Awaited<ReturnType<typeof message.startThread>>;
+    try {
+      created = await message.startThread({ name: name.slice(0, 100), autoArchiveDuration: 1440 });
+    } catch {
+      return postSpecToChannel();
+    }
+    const thread: RecurseThread = {
+      channelId: created.id,
+      send: async (content: string) => {
+        await created.send({ content, allowedMentions: { parse: [] } });
+      },
+    };
+    try {
+      await created.send({
+        files: [{ attachment: Buffer.from(spec, 'utf8'), name: 'spec.md' }],
+        allowedMentions: { parse: [] },
+      });
+      return thread;
+    } catch {
+      return postSpecToChannel();
+    }
   }
 
   notify(channelId: string, content: string): Promise<void> {

@@ -108,6 +108,7 @@ export interface Runtime {
   linearWebhookSecret?: string;
   openrouterApiKey?: string;
   alphaxivApiKey?: string;
+  ledgerSigningKey?: string;
   xBearerToken?: string;
   hookToken?: string;
   rubricsIssue: string;
@@ -350,6 +351,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     linearWebhookSecret: env.LINEAR_WEBHOOK_SECRET,
     openrouterApiKey: env.OPENROUTER_API_KEY,
     alphaxivApiKey: env.ALPHAXIV_API_KEY,
+    ledgerSigningKey: env.LEDGER_SIGNING_KEY,
     xBearerToken: env.X_BEARER_TOKEN,
     hookToken: env.HOOK_TOKEN,
     rubricsIssue: env.RUBRICS_ISSUE ?? 'WET-198',

@@ -28,6 +28,7 @@ describe('COMMANDS', () => {
       'confirm',
       'check',
       'build',
+      'recurse',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
@@ -149,6 +150,19 @@ describe('COMMANDS', () => {
       { name: 'repo', type: ApplicationCommandOptionType.String, required: true },
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
     ]);
+    expect(COMMANDS[14]!.options).toMatchObject([
+      { name: 'feature', type: ApplicationCommandOptionType.String, required: true },
+      {
+        name: 'source',
+        type: ApplicationCommandOptionType.String,
+        required: true,
+        choices: [
+          { name: 'Antigravity', value: 'antigravity' },
+          { name: 'Prime Intellect', value: 'prime-intellect' },
+        ],
+      },
+      { name: 'repo', type: ApplicationCommandOptionType.String },
+    ]);
     expect(ISSUE_ID.test('WET-198')).toBe(true);
     expect(ISSUE_ID.test('wet198')).toBe(false);
     expect(ISSUE_ID.test('WET-')).toBe(false);
@@ -162,7 +176,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(14);
+    expect(registrar.create).toHaveBeenCalledTimes(15);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -172,7 +186,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(14);
+    expect(create).toHaveBeenCalledTimes(15);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -190,7 +204,7 @@ describe('registerCommands', () => {
     });
     expect(remove).toHaveBeenCalledOnce();
     expect(remove).toHaveBeenCalledWith('legacy');
-    expect(create).toHaveBeenCalledTimes(14);
+    expect(create).toHaveBeenCalledTimes(15);
   });
 });
 
