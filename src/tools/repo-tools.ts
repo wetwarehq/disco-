@@ -21,6 +21,10 @@ export interface RepoGitContext {
   env: NodeJS.ProcessEnv;
 }
 
+export interface RepoToolsOptions {
+  grepMaxBufferBytes?: number;
+}
+
 function createGitContext(home: string): RepoGitContext {
   return {
     env: {
@@ -157,6 +161,7 @@ async function grepRepository(
   pattern: string,
   path: string,
   gitContext?: RepoGitContext,
+  maxBufferBytes = MAX_GREP_BUFFER_BYTES,
 ): Promise<string> {
   const target = await containedPath(root, path);
   if (isSkippedPath(target.root, target.path)) return 'path unavailable';
@@ -183,13 +188,17 @@ async function grepRepository(
           cwd: target.root,
           env: context.env,
           timeout: GREP_TIMEOUT_MS,
-          maxBuffer: MAX_GREP_BUFFER_BYTES,
+          maxBuffer: maxBufferBytes,
         },
         (error, stdout) => {
           if (!error) {
             resolvePromise(stdout);
           } else if (error.code === 1) {
             resolvePromise('');
+          } else if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            const completeLines = stdout.split(/\r?\n/);
+            completeLines.pop();
+            resolvePromise(completeLines.join('\n'));
           } else if (
             error.code === 'ETIMEDOUT' ||
             (error.killed && (error.code === null || error.code === undefined))
@@ -287,7 +296,11 @@ export async function withRepoCheckout<T>(
   }
 }
 
-export function repoTools(root: string, gitContext?: RepoGitContext): LoopTool[] {
+export function repoTools(
+  root: string,
+  gitContext?: RepoGitContext,
+  options: RepoToolsOptions = {},
+): LoopTool[] {
   return [
     {
       name: 'list_files',
@@ -358,7 +371,16 @@ export function repoTools(root: string, gitContext?: RepoGitContext): LoopTool[]
         if (typeof pattern !== 'string' || pattern.length < 1 || pattern.length > 500) return 'invalid pattern';
         if (path === null) return 'invalid path';
         try {
-          return untrusted(await grepRepository(root, pattern, path, gitContext), 40_000);
+          return untrusted(
+            await grepRepository(
+              root,
+              pattern,
+              path,
+              gitContext,
+              options.grepMaxBufferBytes ?? MAX_GREP_BUFFER_BYTES,
+            ),
+            40_000,
+          );
         } catch (error) {
           return toolError(error, 'grep failed');
         }

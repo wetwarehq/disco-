@@ -61,4 +61,28 @@ describe('repository grep with git', () => {
     15_000,
   );
 
+  it('keeps 200 complete matches when the grep output buffer fills', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'repo-tools-grep-buffer-'));
+    const files = Array.from(
+      { length: 400 },
+      (_, index) => `file-${String(index).padStart(3, '0')}.txt`,
+    );
+    try {
+      await runGit(root, ['init', '--quiet']);
+      await Promise.all(files.map((file) => writeFile(join(root, file), 'x\n')));
+      await runGit(root, ['add', '--', ...files]);
+
+      const grep = repoTools(root, undefined, { grepMaxBufferBytes: 4_096 }).find(
+        (candidate) => candidate.name === 'grep',
+      )!;
+      const result = await grep.execute({ pattern: 'x' });
+
+      const matches = result.split('\n');
+      expect(matches).toHaveLength(200);
+      expect(matches[0]).toBe('file-000.txt:1: x');
+      expect(matches[199]).toBe('file-199.txt:1: x');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
