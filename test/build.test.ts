@@ -168,6 +168,73 @@ describe('GitHubBuilds', () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it('runs pre-commit hooks before staging, recounts their files, and invokes the opened hook', async () => {
+    const gitCalls: string[][] = [];
+    const git = vi.fn(async (args: string[]) => {
+      gitCalls.push(args);
+      if (args.includes('ls-files')) return 'src/model.ts\0';
+      if (args.includes('diff')) return 'src/model.ts\nskills/recurse.md\nledger/recurse/0001-skills.git1.txt\n';
+      return '';
+    });
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
+      init?.method === 'POST'
+        ? Response.json({ html_url: 'https://github.com/wetwareorg/helix/pull/8' })
+        : Response.json({ default_branch: 'main' })) as typeof fetch;
+    const beforeCommit = vi.fn(async (_tree: string, changedFiles: string[]) => {
+      expect(changedFiles).toEqual(['src/model.ts']);
+      return ['skills/recurse.md', 'ledger/recurse/0001-skills.git1.txt'];
+    });
+    const onOpened = vi.fn(async (_prUrl: string) => {});
+    const onAgentSummary = vi.fn();
+    const d = deps({ git, fetchFn });
+    const runner = new GitHubBuilds(d);
+
+    await runner.start(
+      request({
+        beforeCommit,
+        onAgentSummary,
+        prBody: () => 'Ledger: ledger/recurse/0001-skills.git1.txt (root abc).',
+        onOpened,
+      }),
+      vi.fn(async () => {}),
+    );
+    await vi.waitFor(() =>
+      expect(d.notify).toHaveBeenCalledWith(
+        'channel-1',
+        'Opened https://github.com/wetwareorg/helix/pull/8 for alice: Add health endpoint',
+      ),
+    );
+
+    expect(beforeCommit).toHaveBeenCalledOnce();
+    expect(onAgentSummary).toHaveBeenCalledWith('Agent summary');
+    expect(gitCalls.findIndex((args) => args.includes('ls-files'))).toBeLessThan(
+      gitCalls.findIndex((args) => args.includes('add')),
+    );
+    expect(onOpened).toHaveBeenCalledWith('https://github.com/wetwareorg/helix/pull/8');
+    const postBody = JSON.parse(String(vi.mocked(fetchFn).mock.calls[1]?.[1]?.body)) as { body: string };
+    expect(postBody.body).toContain('Ledger: ledger/recurse/0001-skills.git1.txt (root abc).');
+  });
+
+  it('counts generated files against the changed-file limit', async () => {
+    const generated = Array.from({ length: 201 }, (_, index) => `generated/${index}.txt`);
+    const git = vi.fn(async (args: string[]) => {
+      if (args.includes('diff')) return generated.join('\n');
+      return '';
+    });
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
+      init?.method === 'POST'
+        ? Response.json({ html_url: 'https://github.com/wetwareorg/helix/pull/8' })
+        : Response.json({ default_branch: 'main' })) as typeof fetch;
+    const d = deps({ git, fetchFn });
+    const runner = new GitHubBuilds(d);
+    await runner.start(request({ beforeCommit: async () => generated }), vi.fn(async () => {}));
+    await vi.waitFor(() =>
+      expect(d.notify).toHaveBeenCalledWith('channel-1', 'Build changed too many files; not opened.'),
+    );
+    expect(git.mock.calls.some(([args]) => args.includes('push'))).toBe(false);
+    expect(fetchFn).not.toHaveBeenCalledWith(expect.stringContaining('/pulls'), expect.anything());
+  });
+
   it('clones, runs the sandbox agent, commits, pushes and opens a pull request safely', async () => {
     const gitCalls: { args: string[]; opts: GitOptions }[] = [];
     const git = vi.fn(async (args: string[], opts: GitOptions) => {

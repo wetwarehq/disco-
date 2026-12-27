@@ -30,6 +30,10 @@ export interface BuildRequest {
   username: string;
   channelId: string;
   envelope: Envelope;
+  beforeCommit?: (tree: string, changedFiles: string[]) => Promise<string[] | void>;
+  onAgentSummary?: (summary: string) => void;
+  prBody?: () => string;
+  onOpened?: (prUrl: string) => Promise<void>;
 }
 
 export type BuildStartResult =
@@ -170,13 +174,21 @@ export class GitHubBuilds {
 
   constructor(private deps: BuildDeps) {}
 
-  async start(request: BuildRequest, acknowledge: () => Promise<unknown>): Promise<BuildStartResult> {
-    const allowed = this.deps.fleet.integrations?.github?.repos ?? this.deps.fleet.defaults.specbases;
-    if (!isGitHubRepo(request.repo) || !allowed.includes(request.repo)) return { status: 'disallowed', allowed };
-    if (!this.deps.runtime.githubToken || !this.deps.runtime.frontendSandboxImage) {
-      return { status: 'unconfigured' };
-    }
+  allowedRepos(): string[] {
+    return this.deps.fleet.integrations?.github?.repos ?? this.deps.fleet.defaults.specbases;
+  }
+
+  preflight(repo: string): Exclude<BuildStartResult, { status: 'started' }> | null {
+    const allowed = this.allowedRepos();
+    if (!isGitHubRepo(repo) || !allowed.includes(repo)) return { status: 'disallowed', allowed };
+    if (!this.deps.runtime.githubToken || !this.deps.runtime.frontendSandboxImage) return { status: 'unconfigured' };
     if (this.running) return { status: 'busy' };
+    return null;
+  }
+
+  async start(request: BuildRequest, acknowledge: () => Promise<unknown>): Promise<BuildStartResult> {
+    const preflight = this.preflight(request.repo);
+    if (preflight) return preflight;
 
     this.running = true;
     try {
@@ -271,8 +283,18 @@ export class GitHubBuilds {
         },
       );
       const summary = await this.deps.runAgent(tree, prompt, options);
+      job.onAgentSummary?.(summary);
 
       const env = hostGitEnv();
+      if (job.beforeCommit) {
+        const initial = await this.repoGit(
+          gitDir,
+          tree,
+          ['ls-files', '--modified', '--deleted', '--others', '--exclude-standard', '-z'],
+          env,
+        );
+        await job.beforeCommit(tree, initial.split('\0').filter((path) => path.length > 0));
+      }
       await this.repoGit(gitDir, tree, ['add', '-A'], env);
       const staged = await this.repoGit(gitDir, tree, ['diff', '--cached', '--name-only'], env);
       const changedFiles = staged.split(/\r?\n/).filter((path) => path.length > 0);
@@ -306,10 +328,20 @@ export class GitHubBuilds {
         title,
         head: branch,
         base,
-        body: `${job.task}\n\n## Agent summary\n${summary.slice(0, 4000)}\n\nOpened by disco from Discord for ${username}.`,
+        body: [
+          `${job.task}\n\n## Agent summary\n${summary.slice(0, 4000)}\n\nOpened by disco from Discord for ${username}.`,
+          job.prBody?.(),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
       });
       const url = typeof pr.html_url === 'string' ? pr.html_url : '';
       if (!url) throw new Error('GitHub API returned no pull request URL');
+      try {
+        await job.onOpened?.(url);
+      } catch (error) {
+        this.log('github build post-open hook failed', { error: this.redacted(error) });
+      }
       await this.post(job, `Opened ${url} for ${username}: ${title}`);
     } catch (error) {
       this.log('github build failed', { error: this.redacted(error) });
