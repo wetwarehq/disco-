@@ -12,6 +12,7 @@ chown -R disco:disco /opt/disco
 cd /opt/disco
 sudo -u disco -H env HOME=/opt/disco CI=true pnpm install --frozen-lockfile
 sudo -u disco -H env HOME=/opt/disco pnpm build
+sudo -u disco -H env HOME=/opt/disco CI=true pnpm prune --prod -r
 install -m 644 deploy/disco.service /etc/systemd/system/disco.service
 systemctl daemon-reload
 systemctl enable disco

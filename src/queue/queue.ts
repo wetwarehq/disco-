@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { laneOf, type Envelope } from '../envelope.js';
 
 export interface Job {
@@ -22,7 +22,7 @@ interface EphemeralJob {
  * already have written files. An interrupted delivery resumes at `sent`.
  */
 export class Queue {
-  private db: Database.Database;
+  private db: DatabaseSync;
   private ephemeral = new Map<number, EphemeralJob>();
   private ephemeralIds = new Set<string>();
   private dbSequence = new Map<number, number>();
@@ -30,8 +30,8 @@ export class Queue {
   private nextEphemeralRowid = -Date.now();
 
   constructor(path: string) {
-    this.db = new Database(path);
-    this.db.pragma('journal_mode = WAL');
+    this.db = new DatabaseSync(path, { timeout: 5000 });
+    this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec(`CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
       lane TEXT NOT NULL,
@@ -80,7 +80,7 @@ export class Queue {
 
   /** Claims the oldest queued job whose lane is idle, respecting the fleet cap. */
   claim(cap: number): Job | null {
-    return this.db.transaction((): Job | null => {
+    return this.transaction((): Job | null => {
       const dbBusy = this.db
         .prepare("SELECT lane FROM jobs WHERE state IN ('running','delivering')")
         .all() as { lane: string }[];
@@ -124,7 +124,7 @@ export class Queue {
         response: null,
         sent: 0,
       };
-    })();
+    });
   }
 
   setResponse(rowid: number, response: string): void {
@@ -184,5 +184,17 @@ export class Queue {
 
   close(): void {
     this.db.close();
+  }
+
+  private transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 }

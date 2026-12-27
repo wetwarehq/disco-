@@ -127,7 +127,7 @@ Up to four known persona blocks are queued, and the coordinator's visible messag
 When `HTTP_TOKEN` is configured, `GET /setup` serves a TLS-protected form for `VERCEL_TOKEN` and `DISCORD_CLIENT_SECRET_DISCO`. From `/opt/disco` on the server, issue a 30-minute setup code as the `disco` service user:
 
 ```bash
-sudo -u disco -H env HOME=/opt/disco DATA_DIR=/var/lib/disco pnpm exec tsx scripts/setup-code.ts
+sudo -u disco -H env HOME=/opt/disco DATA_DIR=/var/lib/disco node dist/setup-code.js
 ```
 
 The command prints the code and setup URL. Submit the code and secrets at that URL; the code is single-use, and five incorrect attempts invalidate it. The code file stores only its hash, expiry, and failed-attempt count. Submitted values are sealed into `keystore.sealed` when that store exists; otherwise they are trimmed and saved with mode `0600` to `${DATA_DIR}/secrets.env`, which the deployed systemd unit loads on restart. Plaintext environment-file values take precedence over the store, so `/setup` values only take effect for names not already set in a plaintext environment file. `SETUP_CODE_FILE` and `SECRETS_FILE` can override the plaintext fallback paths.
@@ -216,12 +216,13 @@ Slash commands are registered one at a time with `commands.create`, never with a
 
 ## Run locally
 
-Needs Node >= 22.19 and pnpm.
+Needs Node >= 24.7 and pnpm. The queue uses Node's built-in `node:sqlite`; `opusscript` remains installed as the Opus encoder loaded by `@discordjs/voice`.
 
 ```bash
 pnpm install
 cp .env.example .env && cp fleet.example.json fleet.json   # then fill both in
-pnpm add -g @earendil-works/pi-coding-agent@1.11.0         # or set PI_SANDBOX_IMAGE and build deploy/Dockerfile.pi
+npm i -g @earendil-works/pi-coding-agent@1.11.0            # local non-Docker runs; PI_BIN defaults to pi on PATH
+# or set PI_SANDBOX_IMAGE and build deploy/Dockerfile.pi
 node --env-file=.env --import tsx src/index.ts
 ```
 
