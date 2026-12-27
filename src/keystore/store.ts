@@ -16,7 +16,8 @@ import {
   writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { open, publicFromPrivate, seal, type PublicKeyJson, type SealedRecord } from './seal.js';
+import { openOpenBaoStore, openBaoConfigFromEnv, type OpenBaoConfig } from './openbao.js';
+import { KEM, MASTER_KEM, open, publicFromPrivate, seal, type PublicKeyJson, type SealedRecord } from './seal.js';
 
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
 
@@ -32,23 +33,23 @@ export interface StoreWriteOptions {
   tempName?: string;
 }
 
-function validPublicKey(value: unknown): value is PublicKeyJson {
+export function validPublicKey(value: unknown): value is PublicKeyJson {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Partial<PublicKeyJson>;
   return (
     candidate.v === 1 &&
-    candidate.kem === 'X25519MLKEM768' &&
+    (candidate.kem === KEM || candidate.kem === MASTER_KEM) &&
     typeof candidate.x25519 === 'string' &&
     typeof candidate.mlkem === 'string'
   );
 }
 
-function validRecord(value: unknown): value is SealedRecord {
+export function validRecord(value: unknown): value is SealedRecord {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Partial<SealedRecord>;
   return (
     candidate.v === 1 &&
-    candidate.kem === 'X25519MLKEM768' &&
+    (candidate.kem === KEM || candidate.kem === MASTER_KEM) &&
     typeof candidate.epk === 'string' &&
     typeof candidate.ct === 'string' &&
     typeof candidate.iv === 'string' &&
@@ -203,10 +204,29 @@ export function privateKeyPath(env: NodeJS.ProcessEnv): string | undefined {
   return env.KEYSTORE_KEY_FILE || undefined;
 }
 
-export function applyKeystore(
+export async function applyKeystore(
   env: NodeJS.ProcessEnv = process.env,
   log: (line: string) => void = (line) => console.log(line),
-): void {
+  options: { openbao?: OpenBaoConfig } = {},
+): Promise<void> {
+  const baoConfig = options.openbao ?? openBaoConfigFromEnv(env);
+  if (baoConfig) {
+    const keyPath = privateKeyPath(env);
+    if (!keyPath) {
+      throw new Error(
+        'OpenBao keystore is configured but no private key is available; configure ImportCredential or KEYSTORE_KEY_FILE',
+      );
+    }
+    const values = await openOpenBaoStore(baoConfig, readFileSync(keyPath, 'utf8'));
+    const names = Object.keys(values).sort();
+    const shadowed = names.filter((name) => env[name] !== undefined);
+    for (const name of names) {
+      if (env[name] === undefined) env[name] = values[name];
+    }
+    log(JSON.stringify({ msg: 'keystore loaded', backend: 'openbao', names, shadowed }));
+    return;
+  }
+
   const storePath = keystorePath(env);
   if (!existsSync(storePath)) return;
   const keyPath = privateKeyPath(env);

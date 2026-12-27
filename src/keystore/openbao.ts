@@ -1,0 +1,312 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { open, publicFromPrivate, seal, type PublicKeyJson, type SealedRecord } from './seal.js';
+import { SECRET_NAME, validPublicKey, validRecord } from './store.js';
+
+export interface OpenBaoConfig {
+  addr: string;
+  mount: string;
+  path: string;
+  namespace?: string;
+  token?: string;
+  tokenFile?: string;
+  roleId?: string;
+  secretId?: string;
+  secretIdFile?: string;
+  healthTimeoutMs?: number;
+  pollIntervalMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+interface OpenBaoResponse<T = unknown> {
+  data?: T;
+  auth?: { client_token?: string };
+  errors?: string[];
+}
+
+interface Kv2ReadData<T = unknown> {
+  data?: T;
+  metadata?: { version?: number; destroyed?: boolean; deletion_time?: string };
+}
+
+interface MetaPayload {
+  v: 1;
+  publicKey: PublicKeyJson;
+}
+
+interface SecretPayload {
+  v: 1;
+  record: SealedRecord;
+}
+
+const SEGMENT_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
+
+function cleanSegment(value: string, label: string): string {
+  const cleaned = value.trim().replace(/^\/+|\/+$/g, '');
+  if (!cleaned || cleaned.includes('..') || !SEGMENT_RE.test(cleaned)) {
+    throw new Error(`invalid OpenBao ${label} "${value}"`);
+  }
+  return cleaned;
+}
+
+function cleanAddr(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`invalid OPENBAO_ADDR "${value}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`unsupported OPENBAO_ADDR protocol "${parsed.protocol}"`);
+  }
+  return trimmed;
+}
+
+export function openBaoConfigFromEnv(env: NodeJS.ProcessEnv = process.env): OpenBaoConfig | undefined {
+  const rawAddr = env.OPENBAO_ADDR?.trim();
+  if (!rawAddr) return undefined;
+  const addr = cleanAddr(rawAddr);
+  const mount = cleanSegment(env.OPENBAO_MOUNT?.trim() || 'secret', 'mount');
+  const path = cleanSegment(env.OPENBAO_PATH?.trim() || 'disco', 'path');
+  const credDir = env.CREDENTIALS_DIRECTORY?.trim();
+  const defaultTokenFile = credDir ? join(credDir, 'openbao.token') : undefined;
+  const defaultSecretIdFile = credDir ? join(credDir, 'openbao.secret_id') : undefined;
+  const tokenFile =
+    env.OPENBAO_TOKEN_FILE?.trim() || (defaultTokenFile && existsSync(defaultTokenFile) ? defaultTokenFile : undefined);
+  const secretIdFile =
+    env.OPENBAO_SECRET_ID_FILE?.trim() ||
+    (defaultSecretIdFile && existsSync(defaultSecretIdFile) ? defaultSecretIdFile : undefined);
+  const rawTimeout = env.OPENBAO_HEALTH_TIMEOUT_MS?.trim();
+  const healthTimeoutMs = rawTimeout ? Number(rawTimeout) : 5000;
+  return {
+    addr,
+    mount,
+    path,
+    namespace: env.OPENBAO_NAMESPACE?.trim() || undefined,
+    token: env.OPENBAO_TOKEN?.trim() || undefined,
+    tokenFile,
+    roleId: env.OPENBAO_ROLE_ID?.trim() || undefined,
+    secretId: env.OPENBAO_SECRET_ID?.trim() || undefined,
+    secretIdFile,
+    healthTimeoutMs: Number.isFinite(healthTimeoutMs) && healthTimeoutMs >= 0 ? healthTimeoutMs : 5000,
+  };
+}
+
+function readTrimmedFile(path: string, label: string): string {
+  const value = readFileSync(path, 'utf8').trim();
+  if (!value) throw new Error(`OpenBao ${label} file is empty`);
+  return value;
+}
+
+function baseHeaders(config: OpenBaoConfig, token?: string): Record<string, string> {
+  const headers: Record<string, string> = { accept: 'application/json' };
+  if (token) headers['x-vault-token'] = token;
+  if (config.namespace) headers['x-vault-namespace'] = config.namespace;
+  return headers;
+}
+
+async function parseJsonBody<T>(response: Response): Promise<T | undefined> {
+  const text = await response.text();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatBaoError(status: number, body: OpenBaoResponse | undefined, context: string): string {
+  const detail = Array.isArray(body?.errors) && body.errors.length > 0 ? `: ${body.errors.join('; ')}` : '';
+  return `openbao ${context} failed (HTTP ${status})${detail}`;
+}
+
+export async function waitForOpenBaoReady(config: OpenBaoConfig): Promise<void> {
+  const fetcher = config.fetchImpl ?? fetch;
+  const timeoutMs = config.healthTimeoutMs ?? 5000;
+  const pollMs = config.pollIntervalMs ?? 250;
+  const deadline = Date.now() + timeoutMs;
+  const url = `${config.addr}/v1/sys/health?standbyok=true`;
+
+  let lastReason = 'unreachable';
+  while (true) {
+    try {
+      const response = await fetcher(url, { method: 'GET', headers: baseHeaders(config) });
+      // 200 = initialized & unsealed & active, 429 = unsealed & standby, 472/473 = DR/perf standby
+      if (response.status === 200 || response.status === 429 || response.status === 472 || response.status === 473) {
+        return;
+      }
+      if (response.status === 501) {
+        throw new Error('openbao is not initialized (HTTP 501)');
+      }
+      lastReason = response.status === 503 ? 'sealed (HTTP 503)' : `unhealthy (HTTP ${response.status})`;
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('openbao is not initialized')) throw error;
+      lastReason = error instanceof Error ? error.message : String(error);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`openbao not ready at ${config.addr}: ${lastReason}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+export async function resolveOpenBaoToken(config: OpenBaoConfig): Promise<string> {
+  const fetcher = config.fetchImpl ?? fetch;
+  if (config.roleId) {
+    const secretId = config.secretIdFile
+      ? readTrimmedFile(config.secretIdFile, 'AppRole secret_id')
+      : config.secretId;
+    if (!secretId) {
+      throw new Error('OPENBAO_ROLE_ID is set but no OPENBAO_SECRET_ID or OPENBAO_SECRET_ID_FILE is available');
+    }
+    const response = await fetcher(`${config.addr}/v1/auth/approle/login`, {
+      method: 'POST',
+      headers: { ...baseHeaders(config), 'content-type': 'application/json' },
+      body: JSON.stringify({ role_id: config.roleId, secret_id: secretId }),
+    });
+    const body = await parseJsonBody<OpenBaoResponse>(response);
+    if (!response.ok || !body?.auth?.client_token) {
+      throw new Error(formatBaoError(response.status, body, 'AppRole login'));
+    }
+    return body.auth.client_token;
+  }
+  if (config.tokenFile) return readTrimmedFile(config.tokenFile, 'token');
+  if (config.token) return config.token;
+  throw new Error(
+    'OpenBao auth not configured; set OPENBAO_TOKEN_FILE, ImportCredential=openbao.token, OPENBAO_TOKEN, or OPENBAO_ROLE_ID',
+  );
+}
+
+function kvDataUrl(config: OpenBaoConfig, key: string): string {
+  return `${config.addr}/v1/${config.mount}/data/${config.path}/${key}`;
+}
+
+function kvMetadataListUrl(config: OpenBaoConfig): string {
+  return `${config.addr}/v1/${config.mount}/metadata/${config.path}?list=true`;
+}
+
+export async function initOpenBaoStore(config: OpenBaoConfig, publicKey: PublicKeyJson): Promise<void> {
+  if (!validPublicKey(publicKey)) throw new Error('invalid keystore public key');
+  await waitForOpenBaoReady(config);
+  const token = await resolveOpenBaoToken(config);
+  const fetcher = config.fetchImpl ?? fetch;
+  const response = await fetcher(kvDataUrl(config, '_meta'), {
+    method: 'POST',
+    headers: { ...baseHeaders(config, token), 'content-type': 'application/json' },
+    body: JSON.stringify({
+      options: { cas: 0 },
+      data: { v: 1, publicKey } satisfies MetaPayload,
+    }),
+  });
+  const body = await parseJsonBody<OpenBaoResponse>(response);
+  if (!response.ok) {
+    if (response.status === 400 && body?.errors?.some((item) => /check-and-set/i.test(item))) {
+      throw new Error('refusing to overwrite an existing OpenBao keystore _meta record');
+    }
+    throw new Error(formatBaoError(response.status, body, 'init _meta'));
+  }
+}
+
+export async function readOpenBaoPublicKey(config: OpenBaoConfig, token?: string): Promise<PublicKeyJson> {
+  const activeToken = token ?? (await resolveOpenBaoToken(config));
+  const fetcher = config.fetchImpl ?? fetch;
+  const response = await fetcher(kvDataUrl(config, '_meta'), {
+    method: 'GET',
+    headers: baseHeaders(config, activeToken),
+  });
+  const body = await parseJsonBody<OpenBaoResponse<Kv2ReadData<MetaPayload>>>(response);
+  if (response.status === 404) {
+    throw new Error(`OpenBao keystore not initialized at ${config.mount}/${config.path}/_meta`);
+  }
+  if (!response.ok) {
+    throw new Error(formatBaoError(response.status, body, 'read _meta'));
+  }
+  const payload = body?.data?.data;
+  if (!payload || payload.v !== 1 || !validPublicKey(payload.publicKey)) {
+    throw new Error('unsupported OpenBao keystore _meta record');
+  }
+  return payload.publicKey;
+}
+
+export async function listOpenBaoSecrets(config: OpenBaoConfig, token?: string): Promise<string[]> {
+  const activeToken = token ?? (await resolveOpenBaoToken(config));
+  const fetcher = config.fetchImpl ?? fetch;
+  const response = await fetcher(kvMetadataListUrl(config), {
+    method: 'GET',
+    headers: baseHeaders(config, activeToken),
+  });
+  if (response.status === 404) return [];
+  const body = await parseJsonBody<OpenBaoResponse<{ keys?: unknown }>>(response);
+  if (!response.ok) {
+    throw new Error(formatBaoError(response.status, body, 'list metadata'));
+  }
+  const rawKeys = Array.isArray(body?.data?.keys) ? body.data.keys : [];
+  const names: string[] = [];
+  for (const key of rawKeys) {
+    if (typeof key !== 'string' || key === '_meta' || key.endsWith('/')) continue;
+    if (!SECRET_NAME.test(key)) throw new Error(`invalid secret name "${key}" in OpenBao`);
+    names.push(key);
+  }
+  return names.sort();
+}
+
+export async function sealIntoOpenBao(config: OpenBaoConfig, entries: Record<string, string>): Promise<void> {
+  const pairs = Object.entries(entries);
+  if (pairs.length === 0) return;
+  for (const [name, value] of pairs) {
+    if (!SECRET_NAME.test(name)) throw new Error(`invalid secret name "${name}"`);
+    if (typeof value !== 'string') throw new Error(`invalid value for ${name}`);
+  }
+  await waitForOpenBaoReady(config);
+  const token = await resolveOpenBaoToken(config);
+  const publicKey = await readOpenBaoPublicKey(config, token);
+  const fetcher = config.fetchImpl ?? fetch;
+  for (const [name, value] of pairs) {
+    const record = seal(publicKey, name, value);
+    const response = await fetcher(kvDataUrl(config, name), {
+      method: 'POST',
+      headers: { ...baseHeaders(config, token), 'content-type': 'application/json' },
+      body: JSON.stringify({ data: { v: 1, record } satisfies SecretPayload }),
+    });
+    const body = await parseJsonBody<OpenBaoResponse>(response);
+    if (!response.ok) {
+      throw new Error(formatBaoError(response.status, body, `write ${name}`));
+    }
+  }
+}
+
+export async function openOpenBaoStore(config: OpenBaoConfig, privateKey: string): Promise<Record<string, string>> {
+  await waitForOpenBaoReady(config);
+  const token = await resolveOpenBaoToken(config);
+  const publicKey = await readOpenBaoPublicKey(config, token);
+  const derived = publicFromPrivate(privateKey);
+  if (
+    derived.v !== publicKey.v ||
+    derived.kem !== publicKey.kem ||
+    derived.x25519 !== publicKey.x25519 ||
+    derived.mlkem !== publicKey.mlkem
+  ) {
+    throw new Error('keystore private key does not match OpenBao store public key');
+  }
+  const names = await listOpenBaoSecrets(config, token);
+  const fetcher = config.fetchImpl ?? fetch;
+  const values: Record<string, string> = {};
+  for (const name of names) {
+    const response = await fetcher(kvDataUrl(config, name), {
+      method: 'GET',
+      headers: baseHeaders(config, token),
+    });
+    if (response.status === 404) continue;
+    const body = await parseJsonBody<OpenBaoResponse<Kv2ReadData<SecretPayload>>>(response);
+    if (!response.ok) {
+      throw new Error(formatBaoError(response.status, body, `read ${name}`));
+    }
+    const payload = body?.data?.data;
+    if (!payload || payload.v !== 1 || !validRecord(payload.record)) {
+      throw new Error(`invalid sealed record for ${name} in OpenBao`);
+    }
+    values[name] = open(privateKey, name, payload.record);
+  }
+  return values;
+}

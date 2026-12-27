@@ -1,0 +1,23 @@
+[Unit]
+Description=disco OpenBao secret store sidecar ([secrets])
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=disco
+Group=disco
+ImportCredential=openbao.seal.key
+ExecStart=/usr/local/bin/bao server -config=/etc/openbao/openbao.hcl
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+MemoryMax=256M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/openbao
+
+[Install]
+WantedBy=multi-user.target

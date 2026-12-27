@@ -169,6 +169,22 @@ This prints only the public EVM (`0x...`) and Solana (base58) addresses and seal
 
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
+### OpenBao secret store (`P==BQP` lattice envelopes)
+
+Set `OPENBAO_ADDR` (for example `http://127.0.0.1:8200`) to store secrets in [OpenBao](https://github.com/openbao/openbao) KV v2 (`<OPENBAO_MOUNT>/data/<OPENBAO_PATH>/<NAME>`) instead of the local `keystore.sealed` file. Every secret value is still sealed client-side with hybrid lattice encryption (`X25519MLKEM1024` by default, or `X25519MLKEM768` for migrated keys) + AES-256-GCM before being written to OpenBao, so OpenBao never sees plaintext secrets and an OpenBao token leak cannot decrypt them without `/etc/credstore/disco.keystore.key`.
+
+`deploy/openbao.hcl` and `deploy/disco-openbao.service` configure a loopback OpenBao v2.7+ sidecar with `seal "static"` auto-unseal from `/etc/credstore/openbao.seal.key` (injected via systemd `ImportCredential`). Authenticate `disco.service` via `ImportCredential=openbao.token` (from `/etc/credstore/openbao.token`), `OPENBAO_TOKEN_FILE`, or AppRole (`OPENBAO_ROLE_ID` + `OPENBAO_SECRET_ID_FILE` / `openbao.secret_id`). When `OPENBAO_ADDR` is set, startup waits up to `OPENBAO_HEALTH_TIMEOUT_MS` (default 5000 ms) for OpenBao to unseal and fails closed if unavailable.
+
+```sh
+# Initialize a new X25519MLKEM1024 OpenBao keystore:
+sudo OPENBAO_ADDR=http://127.0.0.1:8200 OPENBAO_TOKEN_FILE=/etc/credstore/openbao.token \
+  node dist/keystore/cli.js init --key /etc/credstore/disco.keystore.key
+
+# Or migrate an existing keystore.sealed into OpenBao (keeps keystore.sealed intact):
+sudo OPENBAO_ADDR=http://127.0.0.1:8200 OPENBAO_TOKEN_FILE=/etc/credstore/openbao.token \
+  DATA_DIR=/var/lib/disco node dist/keystore/cli.js migrate --key /etc/credstore/disco.keystore.key
+```
+
 ### Master key
 
 The separate X25519/ML-KEM-1024 master key seals individual secrets into armored `DISCO SEALED v1` blocks. The armor contains encrypted data and is safe to post publicly, including in Linear; the master private key defaults to `/etc/credstore/disco.master.key` and must never leave the server. `MASTER_KEY_FILE` can override its path.

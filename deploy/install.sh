@@ -41,7 +41,14 @@ sudo -u disco -H env HOME=/opt/disco CI=true pnpm install --frozen-lockfile
 sudo -u disco -H env HOME=/opt/disco pnpm build
 sudo -u disco -H env HOME=/opt/disco CI=true pnpm prune --prod
 install -m 644 deploy/disco.service /etc/systemd/system/disco.service
-systemctl daemon-reload
+if [ -f /etc/openbao/openbao.hcl ] && [ -x /usr/local/bin/bao ]; then
+  install -m 644 deploy/disco-openbao.service /etc/systemd/system/disco-openbao.service
+  systemctl daemon-reload
+  systemctl enable disco-openbao
+  systemctl restart disco-openbao
+else
+  systemctl daemon-reload
+fi
 systemctl enable disco
 systemctl restart disco
 systemctl --no-pager status disco | head -5
