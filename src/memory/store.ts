@@ -360,9 +360,10 @@ export class MemoryStore {
     const placeholders = normalized.map(() => '?').join(', ');
     const rows = this.db
       .prepare(
-        `SELECT namespace, doc_vid, doc_id, chunk_index, text, bm25(chunks_fts) AS rank
+        `SELECT MIN(namespace) AS namespace, doc_vid, doc_id, chunk_index, text, MIN(bm25(chunks_fts)) AS rank
          FROM chunks_fts
          WHERE chunks_fts MATCH ? AND namespace IN (${placeholders})
+         GROUP BY doc_vid, chunk_index
          ORDER BY rank
          LIMIT ?`,
       )
