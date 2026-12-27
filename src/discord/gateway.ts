@@ -855,9 +855,13 @@ export class BotClient {
       });
       chain = resolved.chain ?? undefined;
       const ref = resolved.directRef;
-      if (ref?.webhookId && ref.applicationId === this.client.application?.id) {
+      const mentionsOtherBot = Boolean(
+        m.mentions?.users &&
+          [...m.mentions.users.values()].some((user) => user.bot && user.id !== this.client.user?.id),
+      );
+      if (ref?.webhookId && ref.applicationId === this.client.application?.id && !mentionsOtherBot) {
         persona = personaForUsername(ref.author.username, this.bot.personas ?? []);
-      } else if (this.client.user?.id && ref?.author.id === this.client.user.id) {
+      } else if (this.client.user?.id && ref?.author.id === this.client.user.id && !mentionsOtherBot) {
         repliedToBot = true;
       }
     } catch {

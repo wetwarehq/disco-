@@ -4057,4 +4057,51 @@ describe('Discord.Replies continuity', () => {
     await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
     expect(summarize).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ ephemeral: true }));
   });
+
+  it('does not activate the replied-to bot when another bot is explicitly mentioned', async () => {
+    const onMessage = vi.fn();
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const botMsg = {
+      id: 'm-bot',
+      channelId: 'chan-1',
+      author: { id: 'bot-1', username: 'disco', bot: true },
+      content: 'Original bot answer.',
+      cleanContent: 'Original bot answer.',
+      reference: null,
+      embeds: [],
+      attachments: new Map(),
+      createdTimestamp: 1700000000000,
+    };
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'm-redirect',
+      guildId: 'guild-1',
+      channelId: 'chan-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: '<@bot-2> can you review this instead?',
+      cleanContent: '@other-bot can you review this instead?',
+      system: false,
+      mentions: {
+        has: vi.fn(() => false),
+        users: new Map([['bot-2', { id: 'bot-2', bot: true }]]),
+      },
+      attachments: new Map(),
+      reference: { messageId: 'm-bot', channelId: 'chan-1' },
+      channel: {
+        isSendable: () => true,
+        isThread: () => false,
+        messages: {
+          cache: new Map(),
+          fetch: vi.fn(async (id: string) => (id === 'm-bot' ? botMsg : Promise.reject(new Error('missing')))),
+        },
+      },
+    } as never);
+
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'disco:m-redirect' }), false);
+  });
 });
