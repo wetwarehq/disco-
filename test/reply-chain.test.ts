@@ -190,6 +190,13 @@ describe('reply-chain', () => {
     await summarize(older, { channelId: 'c1', maxBytes: 512, ephemeral: true });
     expect(fetchFn).toHaveBeenCalledTimes(2);
 
+    const edited: ReplyMessage[] = [
+      { ...older[0]!, content: 'Can we compact old replies after edits?' },
+      older[1]!,
+    ];
+    await summarize(edited, { channelId: 'c1', maxBytes: 512 });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+
     const failing = createReplySummarizer({
       apiKey: 'test-key',
       model: 'openrouter/~google/gemini-helium-latest',

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Message } from 'discord.js';
 import { openRouterChat } from '../tools/openrouter-chat.js';
 
@@ -47,12 +48,6 @@ export function createReplySummarizer(opts: ReplyCompactorOptions): ReplySummari
   const model = opts.model.replace(/^openrouter\//, '');
   return async (messages, { channelId, maxBytes, ephemeral }) => {
     if (!messages.length) return null;
-    const newest = messages[messages.length - 1]!;
-    const key = `${channelId}:${newest.id}:${messages.length}`;
-    if (!ephemeral) {
-      const hit = cache.get(key);
-      if (hit !== undefined) return capUtf8(hit, maxBytes);
-    }
     const transcript = messages
       .map((msg) => {
         const role = msg.isBot ? ' (bot)' : '';
@@ -60,6 +55,13 @@ export function createReplySummarizer(opts: ReplyCompactorOptions): ReplySummari
         return `[${msg.author}${role}]: ${body}`;
       })
       .join('\n');
+    const newest = messages[messages.length - 1]!;
+    const digest = createHash('sha256').update(transcript).digest('hex').slice(0, 16);
+    const key = `${channelId}:${newest.id}:${messages.length}:${digest}`;
+    if (!ephemeral) {
+      const hit = cache.get(key);
+      if (hit !== undefined) return capUtf8(hit, maxBytes);
+    }
     try {
       const summary = await openRouterChat(
         [
