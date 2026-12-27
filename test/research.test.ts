@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadRuntime } from '../src/fleet/config.js';
 import { RESEARCH_PROMPT } from '../src/tools/research-prompt.js';
+import { RESEARCH_TOOLS_NOTE } from '../src/tools/research-agent.js';
 import { discoverAlphaxiv, gatherSources, parseAtom, research, researchTerms } from '../src/tools/research.js';
 import type { ParseResult } from '../src/tools/parse.js';
 
@@ -281,19 +282,60 @@ describe('research', () => {
     expect(chatBody).toMatchObject({
       model: '~google/gemini-neon-latest',
       messages: [
-        { role: 'system', content: RESEARCH_PROMPT },
+        { role: 'system', content: `${RESEARCH_PROMPT}\n\n${RESEARCH_TOOLS_NOTE}` },
         {
           role: 'user',
           content:
             'SUBJECT: Quantum error correction\nDATE: 2026-12-26\n\nSOURCES:\n[arXiv 2401.12345] A finding (2024-01-02)\nAn abstract.',
         },
       ],
+      usage: { include: true },
       plugins: [{ id: 'web', max_results: 8 }],
+    });
+    expect(chatBody).toMatchObject({
+      tools: [
+        { type: 'function', function: { name: 'search_papers' } },
+        { type: 'function', function: { name: 'read_paper' } },
+        { type: 'function', function: { name: 'read_url' } },
+      ],
     });
     expect(Buffer.byteLength(RESEARCH_PROMPT)).toBe(1363);
     expect(calls.filter((call) => call.url.includes('openrouter.ai'))).toHaveLength(1);
     expect(calls.filter((call) => call.url === ALPHAXIV_URL)).toHaveLength(0);
     expect(result.text).toBe('### research::quantum-error-correction (2026-12-26)');
+  });
+
+  it('falls back to the unchanged direct research request when the agent fails', async () => {
+    const openrouterBodies: Record<string, unknown>[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      openrouterBodies.push(body);
+      if (openrouterBodies.length === 1) return new Response('', { status: 503 });
+      return jsonResponse({ choices: [{ message: { content: 'Fallback report' } }] });
+    }) as typeof fetch;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(
+        research('Neural systems', { apiKey: 'openrouter-key', model: 'planning', fetchFn }),
+      ).resolves.toMatchObject({ text: 'Fallback report' });
+      expect(errorSpy).toHaveBeenCalledWith('research agent failed, falling back', {
+        error: 'OpenRouter 503',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(openrouterBodies).toHaveLength(2);
+    expect(openrouterBodies[0]).toHaveProperty('tools');
+    expect(openrouterBodies[1]).not.toHaveProperty('tools');
+    const messages = openrouterBodies[1]?.messages as { role: string; content: string }[];
+    expect(messages[0]).toEqual({ role: 'system', content: RESEARCH_PROMPT });
+    expect(openrouterBodies[1]).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
   });
 
   it('loads alphaXiv results concurrently and includes cleaned SSE text ahead of arXiv sources', async () => {

@@ -58,14 +58,18 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
           ...(linearClient ? { linear: linearClient } : {}),
           parse: parseUrl,
         }),
-      check: (target) =>
-        analyzeCheck(target, {
+      check: (target) => {
+        const workDir = join(rt.dataDir, 'tmp');
+        mkdirSync(workDir, { recursive: true });
+        return analyzeCheck(target, {
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.engineering ?? fleet.defaults.model,
           ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
           ...(linearClient ? { linear: linearClient } : {}),
           parse: parseUrl,
-        }),
+          workDir,
+        });
+      },
       confirm: (claim, options) =>
         analyzeConfirm(
           claim,

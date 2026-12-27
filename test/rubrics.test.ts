@@ -232,6 +232,7 @@ describe('resolveTarget', () => {
     expect(result.kind).toBe('pr');
     expect(result.label).toBe('org/repo#27');
     expect(result.text).toContain('diff');
+    expect(result.github).toEqual({ owner: 'org', name: 'repo', pr: 27 });
     expect(calls).toEqual([
       'https://api.github.com/repos/org/repo/pulls/27',
       'https://api.github.com/repos/org/repo/pulls/27',
@@ -288,6 +289,7 @@ describe('resolveTarget', () => {
       kind: 'repo',
       label: 'org/repo',
       text: '# Repository README',
+      github: { owner: 'org', name: 'repo' },
     });
     expect(call?.url).toBe('https://api.github.com/repos/org/repo/readme');
     expect(new Headers(call?.init?.headers).get('accept')).toBe('application/vnd.github.raw');

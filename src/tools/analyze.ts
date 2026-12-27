@@ -1,14 +1,17 @@
 import type { Fetch } from '../context/github.js';
+import { runAgentLoop } from '../agent/loop.js';
 import type { LinearClient } from './linear.js';
 import { ISSUE_ID } from './linear.js';
 import { gatherSources, type ResearchDeps, type ResearchOptions } from './research.js';
 import { cappedTarget, resolveTarget, type RubricTarget } from './rubrics.js';
 import { fetchPublicText } from './fetch-url.js';
 import { fetchXPost, parseXStatusUrl } from './x.js';
-import { CHECK_PROMPT, CONFIRM_PROMPT, EXPLAIN_PROMPT } from './analyze-prompts.js';
+import { CHECK_PROMPT, CHECK_TOOLS_NOTE, CONFIRM_PROMPT, EXPLAIN_PROMPT } from './analyze-prompts.js';
 import { citedPageBlock, hasDedicatedReader, parseFirstUrl, parsedContext, type ParsedContext, type ParsedTextResult } from './parse-run.js';
 import type { ParseResult } from './parse.js';
 import { extractUrl, githubBlobRawUrl, isGitHubTargetUrl } from './url-utils.js';
+import { researchTools, RESEARCH_TOOLS_NOTE } from './research-agent.js';
+import { repoTools, withRepoCheckout } from './repo-tools.js';
 
 export { extractUrl } from './url-utils.js';
 
@@ -21,6 +24,7 @@ export interface AnalyzeDeps extends ResearchDeps {
   githubToken?: string;
   xBearerToken?: string;
   linear?: Pick<LinearClient, 'issue'>;
+  workDir?: string;
 }
 
 export type AnalyzeOptions = ResearchOptions;
@@ -79,6 +83,14 @@ async function chat(system: string, user: string, options: ChatOptions): Promise
 function errorMessage(error: unknown, bearer?: string): string {
   const message = error instanceof Error ? error.message : String(error);
   return bearer ? message.replaceAll(bearer, '[REDACTED]') : message;
+}
+
+function redactedError(error: unknown, secrets: (string | undefined)[]): string {
+  let message = error instanceof Error ? error.message : String(error);
+  for (const secret of secrets) {
+    if (secret) message = message.replaceAll(secret, '[REDACTED]');
+  }
+  return message;
 }
 
 async function resolveExplainUrl(url: string, deps: AnalyzeDeps): Promise<ExplainTarget> {
@@ -177,11 +189,44 @@ export async function check(input: string, deps: AnalyzeDeps): Promise<ParsedTex
     ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
     ...(deps.parse ? { parse: deps.parse } : {}),
   });
-  const text = await chat(
-    CHECK_PROMPT,
-    `TARGET (${target.kind}: ${target.label}):\n${target.text}`,
-    deps,
-  );
+  const user = `TARGET (${target.kind}: ${target.label}):\n${target.text}`;
+  if (
+    deps.workDir &&
+    target.github &&
+    (target.kind === 'pr' || target.kind === 'repo')
+  ) {
+    try {
+      const result = await withRepoCheckout(
+        {
+          owner: target.github.owner,
+          name: target.github.name,
+          ...(target.github.pr !== undefined ? { pr: target.github.pr } : {}),
+        },
+        {
+          workDir: deps.workDir,
+          ...(deps.githubToken ? { token: deps.githubToken } : {}),
+        },
+        (root) =>
+          runAgentLoop({
+            apiKey: deps.apiKey,
+            model: deps.model,
+            instructions: `${CHECK_PROMPT}\n\n${CHECK_TOOLS_NOTE}`,
+            input: user,
+            tools: repoTools(root),
+            maxSteps: 16,
+            maxCostUsd: 0.5,
+            timeoutMs: 240_000,
+            ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+          }),
+      );
+      return { text: result.text, ...(target.context ? { context: target.context } : {}) };
+    } catch (error) {
+      console.error('engineering agent failed, falling back', {
+        error: redactedError(error, [deps.apiKey, deps.githubToken]),
+      });
+    }
+  }
+  const text = await chat(CHECK_PROMPT, user, deps);
   return { text, ...(target.context ? { context: target.context } : {}) };
 }
 
@@ -197,15 +242,32 @@ export async function confirm(
   ]);
   const sources = [parsed ? citedPageBlock(parsed) : '', gathered.sources].filter(Boolean).join('\n\n');
   const date = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
-  const text = await chat(
-    CONFIRM_PROMPT,
-    `CLAIM: ${claim}\nDATE: ${date}\n\nSOURCES:\n${sources}`,
-    {
+  const user = `CLAIM: ${claim}\nDATE: ${date}\n\nSOURCES:\n${sources}`;
+  let text: string;
+  try {
+    const result = await runAgentLoop({
+      apiKey: deps.apiKey,
+      model: deps.model,
+      instructions: `${CONFIRM_PROMPT}\n\n${RESEARCH_TOOLS_NOTE}`,
+      input: user,
+      tools: researchTools(deps),
+      plugins: [{ id: 'web', max_results: 8 }],
+      maxSteps: 12,
+      maxCostUsd: 0.5,
+      timeoutMs: 240_000,
+      ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+    });
+    text = result.text;
+  } catch (error) {
+    console.error('research agent failed, falling back', {
+      error: redactedError(error, [deps.apiKey, deps.alphaxivApiKey]),
+    });
+    text = await chat(CONFIRM_PROMPT, user, {
       apiKey: deps.apiKey,
       model: deps.model,
       ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
       web: true,
-    },
-  );
+    });
+  }
   return { text, ...(parsed ? { context: parsedContext(parsed) } : {}) };
 }

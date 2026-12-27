@@ -33,6 +33,7 @@ export interface RubricTarget {
   label: string;
   text: string;
   context?: ParsedContext;
+  github?: { owner: string; name: string; pr?: number };
 }
 
 export interface RubricScore {
@@ -257,7 +258,10 @@ export async function resolveTarget(
   if (url?.protocol === 'https:' && url.hostname.toLowerCase() === 'github.com') {
     const pull = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/(?:files|commits|checks)(?:\/.*)?)?\/?$/.exec(url.pathname);
     if (pull) {
-      const [, owner, repo, number] = pull;
+      const owner = pull[1]!;
+      const repo = pull[2]!;
+      const number = pull[3]!;
+      const prNumber = Number(number);
       const apiUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/pulls/${number}`;
       const [detailsResponse, diffResponse] = await Promise.all([
         githubFetch(fetchFn, apiUrl, options.githubToken, 'application/vnd.github+json'),
@@ -272,12 +276,14 @@ export async function resolveTarget(
         kind: 'pr',
         label: `${owner}/${repo}#${number}`,
         text: cappedTarget(`# ${title}\n\n${body}\n\n${diff}`, MAX_TARGET_TEXT),
+        github: { owner, name: repo, pr: prNumber },
       };
     }
 
     const repository = /^\/([^/]+)\/([^/]+)\/?$/.exec(url.pathname);
     if (repository) {
-      const [, owner, repo] = repository;
+      const owner = repository[1]!;
+      const repo = repository[2]!;
       const readme = await githubFetch(
         fetchFn,
         `${GITHUB_API_URL}/repos/${owner}/${repo}/readme`,
@@ -288,6 +294,7 @@ export async function resolveTarget(
         kind: 'repo',
         label: `${owner}/${repo}`,
         text: cappedTarget(await readme.text(), MAX_TARGET_TEXT),
+        github: { owner, name: repo },
       };
     }
   }
