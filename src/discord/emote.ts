@@ -102,12 +102,16 @@ export function findGuildEmoji(raw: string, guildEmojis: readonly GuildEmojiInfo
 export function resolveEmoji(
   raw: string,
   guildEmojis: readonly GuildEmojiInfo[] = [],
+  opts: { allowBareId?: boolean } = {},
 ): { identifier: string; id?: string; display: string } {
   const parsed = parseEmojiInput(raw);
   if (parsed.kind === 'custom') {
     const match = guildEmojis.find((e) => e.id === parsed.id);
     if (match) return { identifier: match.format, id: match.id, display: match.format };
     if (!parsed.name) {
+      if (opts.allowBareId) {
+        return { identifier: parsed.id, id: parsed.id, display: parsed.id };
+      }
       throw new Error(`Unknown server emoji ID "${parsed.id}". Provide <:name:id> or a custom emoji from this server.`);
     }
     const display = `<${parsed.animated ? 'a' : ''}:${parsed.name}:${parsed.id}>`;

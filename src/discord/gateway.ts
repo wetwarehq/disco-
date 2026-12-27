@@ -1647,7 +1647,7 @@ export class BotClient {
   ): Promise<{ emoji: string; messageId: string }> {
     const message = await this.fetchChannelMessage(channelId, messageId);
     const guildEmojis = message.guildId ? await this.listGuildEmojis(message.guildId).catch(() => []) : [];
-    const { identifier, id, display } = resolveEmoji(emojiInput, guildEmojis);
+    const { identifier, id, display } = resolveEmoji(emojiInput, guildEmojis, { allowBareId: true });
     const targetUserId = userId ?? this.client.user?.id;
     if (!targetUserId) throw new Error('Bot user is not ready.');
     const lookupKey = id ?? identifier;
@@ -1660,7 +1660,10 @@ export class BotClient {
       throw new Error(`Reaction ${display} was not found on message \`${message.id}\`.`);
     }
     await reaction.users.remove(targetUserId);
-    return { emoji: display, messageId: message.id };
+    const resolvedDisplay = reaction.emoji.id
+      ? `<${reaction.emoji.animated ? 'a' : ''}:${reaction.emoji.name ?? reaction.emoji.id}:${reaction.emoji.id}>`
+      : display;
+    return { emoji: resolvedDisplay, messageId: message.id };
   }
 
   private async handleEmoteCommand(interaction: ChatInputCommandInteraction): Promise<void> {

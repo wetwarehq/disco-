@@ -86,6 +86,11 @@ describe('emote helpers', () => {
     });
     expect(() => resolveEmoji(':missing_emote:', sampleEmojis)).toThrow(/Unknown server emoji/);
     expect(() => resolveEmoji('111111111111111111', sampleEmojis)).toThrow(/Unknown server emoji ID/);
+    expect(resolveEmoji('111111111111111111', sampleEmojis, { allowBareId: true })).toEqual({
+      identifier: '111111111111111111',
+      id: '111111111111111111',
+      display: '111111111111111111',
+    });
   });
 
   it('parses and strips fenced emote directives (capped at 5)', () => {
