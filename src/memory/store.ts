@@ -139,6 +139,7 @@ export class MemoryStore {
         text
       );
     `);
+    this.db.exec("UPDATE memory_dream_queue SET status = 'queued', updated_at = unixepoch() WHERE status = 'running'");
   }
 
   close(): void {
