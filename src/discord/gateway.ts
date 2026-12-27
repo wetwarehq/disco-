@@ -60,6 +60,19 @@ const MAX_VIDEO_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEOS_IN_FLIGHT = 2;
 const linearWriteUsers = new Set<string>();
 
+export async function sendVoiceRollPayload(
+  sendText: () => Promise<unknown>,
+  say: () => Promise<unknown>,
+  onSendError: (error: unknown) => void,
+): Promise<void> {
+  try {
+    await sendText();
+  } catch (error) {
+    onSendError(error);
+  }
+  await say();
+}
+
 type VideoGuardBlock = { kind: 'user'; retryAfter: number } | { kind: 'fleet' };
 type VideoReply = (content: string, ephemeral?: boolean) => Promise<unknown>;
 type ImageGuardBlock = { retryAfter: number };
@@ -652,8 +665,12 @@ export class BotClient {
         if (storyText !== null) {
           const scene = storyText.trim() || undefined;
           const send = async (payload: RollMessagePayload) => {
-            await this.sendRollPayload(channel.id, payload);
-            await session.say(payload.content);
+            await sendVoiceRollPayload(
+              () => this.sendRollPayload(channel.id, payload),
+              () => session.say(payload.content),
+              (error) =>
+                log('roll voice text send failed', { bot: this.bot.name, error: errorMessage(error) }),
+            );
           };
           void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene, 2))
             .then(async (retryAfter) => {

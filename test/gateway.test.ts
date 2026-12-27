@@ -17,6 +17,7 @@ import {
   parseDotCallsign,
   personaForUsername,
   prefixPersonaChunk,
+  sendVoiceRollPayload,
   voiceCommand,
   voiceEnvelope,
 } from '../src/discord/gateway.js';
@@ -63,6 +64,22 @@ describe('voiceCommand', () => {
     expect(voiceCommand('<@123> hello')).toBeNull();
     expect(voiceCommand('<@123>, join')).toBe('join');
     expect(voiceCommand('<@123>: leave voice')).toBe('leave');
+  });
+});
+
+describe('sendVoiceRollPayload', () => {
+  it('still speaks the roll when posting its text payload fails', async () => {
+    const speak = vi.fn(async () => {});
+    const onSendError = vi.fn();
+    await sendVoiceRollPayload(
+      async () => {
+        throw new Error('channel unavailable');
+      },
+      speak,
+      onSendError,
+    );
+    expect(onSendError).toHaveBeenCalledWith(expect.objectContaining({ message: 'channel unavailable' }));
+    expect(speak).toHaveBeenCalledOnce();
   });
 });
 
