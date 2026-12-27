@@ -426,6 +426,7 @@ const bots = new Map(
       analyseRunner,
       ensemble,
       publishEnsembleSurface,
+      walletService,
     );
     return [b.name, bot] as const;
   }),
