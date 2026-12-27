@@ -17,7 +17,9 @@ export function chunk(text: string, limit = DISCORD_LIMIT): string[] {
     let line = raw;
     const closes = fence !== null && /^\s*```\s*$/.test(raw) && cur.length + raw.length + 1 <= limit;
     while (line.length > room - (fence ? fence.length + 1 : 0)) {
-      const take = Math.max(1, room - cur.length - 1);
+      if (room - cur.length - 1 < 2) flush();
+      let take = Math.max(2, room - cur.length - 1);
+      if (/[\uD800-\uDBFF]/.test(line[take - 1]!)) take--;
       cur += (cur ? '\n' : '') + line.slice(0, take);
       line = line.slice(take);
       flush();
