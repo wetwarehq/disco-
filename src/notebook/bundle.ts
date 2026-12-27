@@ -520,8 +520,12 @@ function rewriteReturn(source, exportReturn) {
   }
   if (last === -1) return source + '\\nreturn { __value: undefined, __exports: { ' + exportReturn + ' } };';
   const before = source.slice(0, last);
-  const after = source.slice(last + 6).trim().replace(/;+\\s*$/, '');
-  return before + 'return { __value: (' + (after || 'undefined') + '), __exports: { ' + exportReturn + ' } };';
+  const afterClean = clean.slice(last + 6);
+  const semiMatch = /;+\\s*$/.exec(afterClean);
+  const exprEnd = semiMatch ? last + 6 + semiMatch.index : source.length;
+  const expr = source.slice(last + 6, exprEnd).trim();
+  const trailing = semiMatch ? source.slice(exprEnd + 1) : '';
+  return before + 'const __ret = (\\n' + (expr || 'undefined') + '\\n);\\nreturn { __value: __ret, __exports: { ' + exportReturn + ' } };' + trailing;
 }
 function evaluateNotebook(cells, initialControls) {
   const dag = buildDag(cells);

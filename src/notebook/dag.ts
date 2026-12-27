@@ -580,7 +580,7 @@ export function evaluateNotebook(
  * Rewrites a top-level `return <expr>` at depth 0 into returning `{ __value: (<expr>), __exports: { ... } }`
  * so cells can both declare reactive variables AND return a visual `ui.*` output.
  */
-function rewriteReturnForExports(source: string, exportReturn: string): string {
+export function rewriteReturnForExports(source: string, exportReturn: string): string {
   const clean = stripStringsAndComments(source);
   let depth = 0;
   let lastTopReturn = -1;
@@ -607,7 +607,10 @@ function rewriteReturnForExports(source: string, exportReturn: string): string {
     return `${source}\nreturn { __value: undefined, __exports: { ${exportReturn} } };`;
   }
   const before = source.slice(0, lastTopReturn);
-  const after = source.slice(lastTopReturn + 6).trim().replace(/;+\s*$/, '');
-  const expr = after.length > 0 ? after : 'undefined';
-  return `${before}return { __value: (${expr}), __exports: { ${exportReturn} } };`;
+  const afterClean = clean.slice(lastTopReturn + 6);
+  const semiMatch = /;+\s*$/.exec(afterClean);
+  const exprEnd = semiMatch ? lastTopReturn + 6 + semiMatch.index : source.length;
+  const expr = source.slice(lastTopReturn + 6, exprEnd).trim();
+  const trailing = semiMatch ? source.slice(exprEnd + 1) : '';
+  return `${before}const __ret = (\n${expr.length > 0 ? expr : 'undefined'}\n);\nreturn { __value: __ret, __exports: { ${exportReturn} } };${trailing}`;
 }

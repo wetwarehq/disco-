@@ -6,7 +6,7 @@ import type { Fetch } from '../context/github.js';
 import type { Runtime } from '../fleet/config.js';
 import { appHash, publishApp } from '../apps/publish.js';
 import { writeNotebookBundle } from '../notebook/bundle.js';
-import { buildDag } from '../notebook/dag.js';
+import { buildDag, rewriteReturnForExports } from '../notebook/dag.js';
 import type { NotebookCell, NotebookSpec } from '../notebook/types.js';
 import { ANALYSE_SYSTEM_PROMPT } from './analyse-prompts.js';
 import type { LinearClient } from './linear.js';
@@ -136,11 +136,15 @@ export function validateNotebookSpec(spec: NotebookSpec): string[] {
   if (dag.duplicateDefs.length > 0) {
     errors.push(`duplicate defs: ${dag.duplicateDefs.map((d) => d.variable).join(', ')}`);
   }
-  // Parse-only syntax check (never executes untrusted model-generated JS in the daemon process).
+  // Parse-only syntax check on the exact rewritten cell form (never executes untrusted JS).
   for (const cell of spec.cells) {
     if (cell.kind !== 'code') continue;
     try {
-      new vm.Script(`(function() {\n"use strict";\n${cell.source}\n})`);
+      const exportsList = dag.exportsByCell.get(cell.id) ?? [];
+      const exportReturn = exportsList
+        .map((name) => `${JSON.stringify(name)}: (typeof ${name} !== 'undefined' ? ${name} : undefined)`)
+        .join(', ');
+      new vm.Script(`(function() {\n"use strict";\n${rewriteReturnForExports(cell.source, exportReturn)}\n})`);
     } catch (error) {
       errors.push(`cell ${cell.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
