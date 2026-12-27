@@ -213,11 +213,13 @@ describe('renderImagePrompt', () => {
       jsonResponse({
         choices: [{ message: { images: [{ image_url: { url: imageData() } }] } }],
       });
-    const { calls, fetchFn } = stubFetch([image(), image(), image()]);
+    const { calls, fetchFn } = stubFetch([image(), image(), image(), image(), image()]);
     const prompts = [
       'a terminal showing git log --oneline',
       'cinematic frame of a marble --ar 2:3 --niji 6',
       'a terminal showing git log --oneline --ar 16:9',
+      'a lighthouse at dusk --no text, logos --ar 2:3',
+      'a portrait --sref https://a.example/x.png https://b.example/y.png --v 7',
     ];
 
     for (const prompt of prompts) {
@@ -234,6 +236,8 @@ describe('renderImagePrompt', () => {
       'a terminal showing git log --oneline',
       'cinematic frame of a marble',
       'a terminal showing git log --oneline',
+      'a lighthouse at dusk',
+      'a portrait',
     ]);
   });
 
