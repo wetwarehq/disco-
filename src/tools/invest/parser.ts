@@ -105,16 +105,41 @@ export function parseFromTo(params: {
 
   if (fromIsUsd && !toIsUsd) {
     // e.g. FROM $25 USDC -> TO ETH  ==>  BUY ETH with USDC
+    if (params.side && params.side !== 'buy' && params.side !== 'long') {
+      throw new Error(
+        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (spending ${fromAsset} for ${toAsset} is a buy/long).`,
+      );
+    }
     side = params.side ?? 'buy';
     asset = toAsset;
     quoteAsset = fromAsset;
   } else if (!fromIsUsd && toIsUsd) {
     // e.g. FROM 50% SOL -> TO USDC  ==>  SELL SOL for USDC
+    if (params.side && params.side !== 'sell' && params.side !== 'short' && params.side !== 'close') {
+      throw new Error(
+        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (spending ${fromAsset} for ${toAsset} is a sell/short/close).`,
+      );
+    }
     side = params.side ?? 'sell';
     asset = fromAsset;
     quoteAsset = toAsset;
+  } else if (fromIsUsd && toIsUsd) {
+    // Stablecoin/USD-to-USD conversion (e.g. $25 USDT -> USD) sells fromAsset for toAsset
+    if (params.side && params.side !== 'sell' && params.side !== 'swap') {
+      throw new Error(
+        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (use sell or omit side).`,
+      );
+    }
+    side = 'sell';
+    asset = fromAsset;
+    quoteAsset = toAsset;
   } else {
-    // Crypto-to-crypto or stable-to-stable swap (e.g. 50% ETH -> SOL, $25 USDC -> USDT)
+    // Crypto-to-crypto swap (e.g. 50% ETH -> SOL)
+    if (params.side && params.side !== 'swap' && params.side !== 'sell') {
+      throw new Error(
+        `Conflicting side "${params.side}" for FROM$ ${fromAsset} -> TO$ ${toAsset} (use swap or omit side).`,
+      );
+    }
     side = params.side ?? 'swap';
     asset = fromAsset;
     quoteAsset = toAsset;
