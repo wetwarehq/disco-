@@ -138,6 +138,9 @@ export interface Runtime {
   appsUrl: string;
   appsToken?: string;
   rustpadUrl?: string;
+  boreServer?: string;
+  boreSecret?: string;
+  sshxServer?: string;
   keystoreFile: string;
   setupCodeFile: string;
   secretsFile: string;
@@ -458,6 +461,9 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     appsUrl: env.APPS_URL?.replace(/\/+$/, '') || 'https://apps.getwetware.xyz',
     appsToken: env.APPS_PUBLISH_TOKEN,
     rustpadUrl: env.RUSTPAD_URL?.replace(/\/+$/, ''),
+    boreServer: env.BORE_SERVER?.trim() || undefined,
+    boreSecret: env.BORE_SECRET || undefined,
+    sshxServer: env.SSHX_SERVER?.replace(/\/+$/, ''),
     keystoreFile: env.KEYSTORE_FILE || join(dataDir, 'keystore.sealed'),
     setupCodeFile: env.SETUP_CODE_FILE ?? join(dataDir, 'setup-code'),
     secretsFile: env.SECRETS_FILE ?? join(dataDir, 'secrets.env'),

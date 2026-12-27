@@ -1378,6 +1378,35 @@ export class BotClient {
         });
         return;
       }
+      if (sub === 'tunnel' || sub === 'terminal') {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+          await interaction.reply({
+            content: 'Only server managers (`Manage Server`) can start bore tunnels or sshx terminals.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+      }
+      if (sub === 'tunnel') {
+        await interaction.deferReply();
+        const port = interaction.options.getInteger('port', true);
+        const { tunnel } = await this.ensemble.openTunnel(roomId, port);
+        await interaction.editReply({
+          content: `Opened bore tunnel for \`${roomId}\`: local \`${tunnel.localPort}\` -> ${tunnel.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'terminal') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { session } = await this.ensemble.openTerminal(roomId);
+        await interaction.editReply({
+          content: `Started shared sshx terminal for \`${roomId}\`: ${session.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (interaction.deferred || interaction.replied) {

@@ -2,6 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { RustpadClient, type WebSocketFactory } from './rustpad.js';
 import {
+  BoreTunnelManager,
+  SshxSessionManager,
+  type BoreTunnel,
+  type SshxSession,
+} from './tunnels.js';
+import {
   DEFAULT_ENSEMBLE_MAX_ROOMS,
   DEFAULT_ENSEMBLE_ROOM_TTL_MS,
   ENSEMBLE_ROOM_ID,
@@ -44,6 +50,11 @@ export interface EnsembleManagerOptions {
   config?: EnsembleConfig;
   publicBaseUrl: string;
   rustpadUrl?: string;
+  boreServer?: string;
+  boreSecret?: string;
+  sshxServer?: string;
+  tunnels?: BoreTunnelManager | null;
+  sshx?: SshxSessionManager | null;
   createSocket?: WebSocketFactory;
   now?: () => number;
 }
@@ -54,6 +65,8 @@ export class EnsembleManager {
   private readonly roomTtlMs: number;
   private readonly publicBaseUrl: string;
   private readonly rustpad: RustpadClient | null;
+  private readonly tunnels: BoreTunnelManager | null;
+  private readonly sshx: SshxSessionManager | null;
   private readonly now: () => number;
 
   constructor(options: EnsembleManagerOptions) {
@@ -87,10 +100,26 @@ export class EnsembleManager {
     this.publicBaseUrl = (options.config?.publicBaseUrl ?? options.publicBaseUrl).replace(/\/+$/, '');
     const padUrl = options.rustpadUrl ?? options.config?.rustpadUrl;
     this.rustpad = padUrl ? new RustpadClient(padUrl, { createSocket: options.createSocket }) : null;
+    this.tunnels =
+      options.tunnels !== undefined
+        ? options.tunnels
+        : options.boreServer
+          ? new BoreTunnelManager({ server: options.boreServer, secret: options.boreSecret })
+          : null;
+    this.sshx =
+      options.sshx !== undefined
+        ? options.sshx
+        : new SshxSessionManager({
+            server: options.sshxServer,
+            publicBaseUrl: this.publicBaseUrl,
+            proxyViaApps: Boolean(options.sshxServer),
+          });
     this.now = options.now ?? (() => Date.now());
   }
 
   closeDb(): void {
+    this.tunnels?.closeAll();
+    this.sshx?.closeAll();
     this.db.close();
   }
 
@@ -229,9 +258,27 @@ export class EnsembleManager {
   close(roomId: string): EnsembleRoom | null {
     const room = this.get(roomId);
     if (!room) return null;
+    this.tunnels?.close(roomId);
+    this.sshx?.close(roomId);
     const t = this.now();
     this.db.prepare(`UPDATE ensemble_rooms SET status = 'closed', updated_at = ? WHERE id = ?`).run(t, roomId);
     return this.get(roomId);
+  }
+
+  async openTunnel(roomId: string, localPort: number): Promise<{ room: EnsembleRoom; tunnel: BoreTunnel }> {
+    const room = this.requireActiveRoom(roomId);
+    if (!this.tunnels) throw new Error('bore tunnel relay is not configured (set BORE_SERVER).');
+    const tunnel = await this.tunnels.open(room.id, localPort);
+    const updated = this.updateFields(room.id, { borePort: tunnel.remotePort, boreUrl: tunnel.url })!;
+    return { room: updated, tunnel };
+  }
+
+  async openTerminal(roomId: string, cwd?: string): Promise<{ room: EnsembleRoom; session: SshxSession }> {
+    const room = this.requireActiveRoom(roomId);
+    if (!this.sshx) throw new Error('sshx terminal manager is not configured.');
+    const session = await this.sshx.open(room.id, cwd);
+    const updated = this.updateFields(room.id, { sshxUrl: session.url })!;
+    return { room: updated, session };
   }
 
   async readPad(roomId: string): Promise<RustpadSnapshot> {
