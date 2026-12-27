@@ -155,7 +155,10 @@ export async function waitForOpenBaoReady(config: OpenBaoConfig): Promise<void> 
       lastReason = response.status === 503 ? 'sealed (HTTP 503)' : `unhealthy (HTTP ${response.status})`;
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('openbao is not initialized')) throw error;
-      lastReason = error instanceof Error ? error.message : String(error);
+      const isTimeout = error instanceof Error && error.name === 'TimeoutError';
+      if (!isTimeout || lastReason === 'unreachable') {
+        lastReason = error instanceof Error ? error.message : String(error);
+      }
     }
     const sleepMs = Math.min(pollMs, deadline - Date.now());
     if (sleepMs <= 0) {
