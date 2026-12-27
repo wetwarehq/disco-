@@ -104,7 +104,10 @@ describe('htmlToMarkdown', () => {
     const result = htmlToMarkdown(
       '<h2><a href="#getting-started"></a>Getting Started</h2>' +
         '<h2><a href="#intro">#</a>Intro</h2><h2><a href="#symbol">¶</a>Symbol</h2>' +
-        '<h2><a href="#icon">🔗</a>Icon</h2><h2><a href="#same">same</a>Same</h2>' +
+        '<h2><a href="#section">§</a>Section</h2><h2><a href="#icon">🔗</a>Icon</h2>' +
+        '<h2><a href="#same">same</a>Same</h2>' +
+        '<h2><a href="#intro">Intro</a></h2><h2><a href="#intro">intro</a></h2>' +
+        '<h2><a href="#image"><img src="/icon.png" alt="Icon"></a></h2>' +
         '<blockquote><p>First paragraph</p><p>Second paragraph</p></blockquote>',
       baseUrl,
     );
@@ -112,8 +115,12 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).toContain('## Getting Started');
     expect(result.markdown).toContain('## Intro');
     expect(result.markdown).toContain('## Symbol');
+    expect(result.markdown).toContain('## Section');
     expect(result.markdown).toContain('## Icon');
-    expect(result.markdown).toContain('## Same');
+    expect(result.markdown).toContain('## [same](#same)Same');
+    expect(result.markdown).toContain('## [Intro](#intro)');
+    expect(result.markdown).toContain('## [intro](#intro)');
+    expect(result.markdown).toContain('## [![Icon](https://example.com/icon.png)](#image)');
     expect(result.markdown).not.toContain('#getting-started');
     expect(result.markdown).not.toContain('[#]');
     expect(result.markdown).toContain('> First paragraph\n>\n> Second paragraph');

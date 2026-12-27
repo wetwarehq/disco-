@@ -24,6 +24,7 @@ interface RenderContext {
   title: string;
   firstHeading: string;
   inHeading: boolean;
+  heading?: HtmlElement;
 }
 
 const REMOVED_ELEMENTS = new Set([
@@ -430,12 +431,15 @@ function renderNode(node: HtmlNode, context: RenderContext): string {
   const headingLevel = headingLevelFor(node.tag);
   if (headingLevel) {
     const wasInHeading = context.inHeading;
+    const previousHeading = context.heading;
     context.inHeading = true;
+    context.heading = node;
     let content: string;
     try {
       content = renderChildren(node.children, context).trim();
     } finally {
       context.inHeading = wasInHeading;
+      context.heading = previousHeading;
     }
     return content ? `\n\n${'#'.repeat(headingLevel)} ${content}\n\n` : '';
   }
@@ -484,7 +488,9 @@ function isBlockElement(tag: string): boolean {
 
 function renderLink(node: HtmlElement, context: RenderContext): string {
   const href = node.attributes.get('href');
-  if (context.inHeading && href?.startsWith('#') && isHeadingPermalink(node, href)) return '';
+  if (context.inHeading && context.heading && href?.startsWith('#') && isHeadingPermalink(node, href, context.heading)) {
+    return '';
+  }
   const content = renderChildren(node.children, context).trim();
   if (!href) return content;
 
@@ -495,10 +501,25 @@ function renderLink(node: HtmlElement, context: RenderContext): string {
   return `[${content}](${escapeDestination(destination)})`;
 }
 
-function isHeadingPermalink(node: HtmlElement, href: string): boolean {
+function isHeadingPermalink(node: HtmlElement, href: string, heading: HtmlElement): boolean {
+  if (!href.startsWith('#') || containsImage(node)) return false;
   const text = collapseWhitespace(rawText(node)).trim();
-  const fragment = href.slice(1);
-  return text === '' || text === '#' || text === '¶' || text === '🔗' || text === fragment;
+  const permalinkText = text === '' || text === '#' || text === '¶' || text === '§' || text === '🔗';
+  return permalinkText && textOutside(heading, node).trim() !== '';
+}
+
+function containsImage(node: HtmlNode): boolean {
+  if (node.kind === 'text') return false;
+  if (node.tag === 'img') return true;
+  return node.children.some(containsImage);
+}
+
+function textOutside(node: HtmlNode, excluded: HtmlElement): string {
+  if (node === excluded) return '';
+  if (node.kind === 'text') return decodeEntities(node.value);
+  if (REMOVED_ELEMENTS.has(node.tag) || node.tag === 'head' || node.tag === 'title') return '';
+  if (node.tag === 'img') return node.attributes.get('alt') ?? '';
+  return node.children.map((child) => textOutside(child, excluded)).join('');
 }
 
 function renderImage(node: HtmlElement, context: RenderContext): string {
