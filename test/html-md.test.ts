@@ -160,6 +160,17 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).toContain('1. First\n   - Child');
   });
 
+  it('indents nested lists by the full ordered marker width', () => {
+    const result = htmlToMarkdown(
+      '<ol><li>One<ul><li>Child</li></ul></li></ol>' +
+        '<ol start="10"><li>Ten<ul><li>Child</li></ul></li></ol>',
+      baseUrl,
+    );
+
+    expect(result.markdown).toContain('1. One\n   - Child');
+    expect(result.markdown).toContain('10. Ten\n    - Child');
+  });
+
   it('uses long code fences when code contains backticks and keeps preformatted whitespace', () => {
     const result = htmlToMarkdown(
       '<p><code>one`two</code></p><pre><code class="language-js">  const x = ```;\n  return x;\n</code></pre>' +

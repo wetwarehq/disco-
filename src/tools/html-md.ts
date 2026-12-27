@@ -538,7 +538,7 @@ function renderList(node: HtmlElement, context: RenderContext, indent: string): 
     if (item.kind !== 'element' || item.tag !== 'li') continue;
     const marker = ordered ? `${number}.` : '-';
     number += 1;
-    const continuationIndent = `${indent}${' '.repeat(marker.length + 1)}`;
+    const continuationIndent = listItemIndent(indent, marker);
     const checkbox = findCheckbox(item);
     const taskMarker = checkbox ? ` [${checkbox.attributes.has('checked') ? 'x' : ' '}]` : '';
     const parts: { kind: 'flow' | 'pre' | 'nested'; text: string }[] = [];
@@ -596,6 +596,10 @@ function findCheckbox(item: HtmlElement): HtmlElement | null {
     if (nested) return nested;
   }
   return null;
+}
+
+function listItemIndent(indent: string, marker: string): string {
+  return `${indent}${' '.repeat(marker.length + 1)}`;
 }
 
 function normalizeListFlow(value: string): string {
