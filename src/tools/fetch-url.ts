@@ -83,8 +83,14 @@ const publicLookup: LookupFunction = (hostname, options, callback) => {
   });
 };
 
-function nodeFetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
+/** GETs a public address without following redirects, buffering at most `maxBytes`. */
+export function publicFetch(
+  input: string | URL | Request,
+  init: RequestInit = {},
+  maxBytes = MAX_BODY_BYTES,
+): Promise<Response> {
   const url = input instanceof Request ? new URL(input.url) : input instanceof URL ? input : new URL(input);
+  const tooLarge = `response body exceeds ${maxBytes / (1024 * 1024)} MB`;
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
     const headers: Record<string, string> = {};
@@ -112,8 +118,8 @@ function nodeFetch(input: string | URL | Request, init: RequestInit = {}): Promi
         }
       }
       const contentLength = Number(responseHeaders.get('content-length'));
-      if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
-        const error = new Error('response body exceeds 2 MB');
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        const error = new Error(tooLarge);
         response.destroy(error);
         request.destroy(error);
         fail(error);
@@ -125,8 +131,8 @@ function nodeFetch(input: string | URL | Request, init: RequestInit = {}): Promi
       response.on('data', (chunk: Buffer | string) => {
         const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         size += bytes.length;
-        if (size > MAX_BODY_BYTES) {
-          const error = new Error('response body exceeds 2 MB');
+        if (size > maxBytes) {
+          const error = new Error(tooLarge);
           response.destroy(error);
           request.destroy(error);
           fail(error);
@@ -156,9 +162,9 @@ function nodeFetch(input: string | URL | Request, init: RequestInit = {}): Promi
   });
 }
 
-export const nodeFetchForTest = nodeFetch;
+export const nodeFetchForTest = publicFetch;
 
-function validateUrl(value: string | URL): URL {
+export function validateUrl(value: string | URL): URL {
   let url: URL;
   try {
     url = value instanceof URL ? new URL(value.href) : new URL(value);
@@ -379,7 +385,7 @@ function redirectUrl(response: Response, current: URL): URL | null {
 
 export async function fetchPublicDocument(
   input: string | URL,
-  fetchFn: typeof fetch = nodeFetch,
+  fetchFn: typeof fetch = publicFetch,
 ): Promise<{ url: string; contentType: string; body: string }> {
   let current = validateUrl(input);
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
@@ -418,7 +424,7 @@ export async function fetchPublicText(
   input: string | URL,
   options: { fetchImpl?: typeof fetch } = {},
 ): Promise<{ label: string; text: string }> {
-  const document = await fetchPublicDocument(input, options.fetchImpl ?? nodeFetch);
+  const document = await fetchPublicDocument(input, options.fetchImpl ?? publicFetch);
   const hostname = new URL(document.url).hostname;
   const isHtml = document.contentType === 'text/html' || document.contentType === 'application/xhtml+xml';
   if (isHtml) {

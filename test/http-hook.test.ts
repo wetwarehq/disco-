@@ -115,6 +115,21 @@ afterEach(async () => {
 });
 
 describe('POST /hook', () => {
+  it('asks for approval of a wallet payment in the given channel', async () => {
+    const terms = { url: 'https://shop.example/a', network: 'eip155:8453', asset: '0x', payTo: '0x', amount: 15000, maxTimeoutSeconds: 300 };
+    const requestPayment = vi.fn(async () => ({
+      id: 'p1', terms, requestedBy: '1', status: 'pending' as const, transaction: null, expiresAt: 0,
+    }));
+    const { url } = await listen({ hook: { requestPayment } });
+    const args = { op: 'pay', url: terms.url };
+    const missing = await postHook(url, { cmd: 'wallet', args });
+    expect(missing.status).toBe(400);
+    const response = await postHook(url, { cmd: 'wallet', args, channel: defaultChannel }, { accept: 'application/json' });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ payment: { id: 'p1', status: 'pending' } });
+    expect(requestPayment).toHaveBeenCalledExactlyOnceWith(defaultChannel, terms.url);
+  });
+
   it('hides an unset token, rejects other methods, and authenticates with a bearer token', async () => {
     const unconfigured = await listen({ hook: { token: undefined } });
     await jsonError(await fetch(`${unconfigured.url}/hook`), 404, 'not found');
