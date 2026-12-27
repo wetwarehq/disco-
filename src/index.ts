@@ -83,6 +83,17 @@ const ensemble = new EnsembleManager({
   boreSecret: rt.boreSecret,
   sshxServer: rt.sshxServer,
 });
+const publishEnsembleSurface = rt.appsToken
+  ? async (dir: string, roomId: string, channelId?: string) => {
+      const hash = appHash(dir);
+      if (!hash) throw new Error('ensemble surface missing index.html');
+      const published = await publishApp(rt, `ensemble-${roomId}`, dir, hash);
+      if (channelId && /^\d{17,20}$/.test(channelId)) {
+        await setChannelApp(rt, channelId, published.id);
+      }
+      return { id: published.id, url: published.url };
+    }
+  : null;
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
 const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
@@ -425,6 +436,7 @@ const bots = new Map(
       investService,
       analyseRunner,
       ensemble,
+      publishEnsembleSurface,
     );
     return [b.name, bot] as const;
   }),
@@ -754,6 +766,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       rubric: rubricRunner,
       listRubrics,
       ensemble,
+      publishEnsembleSurface,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),

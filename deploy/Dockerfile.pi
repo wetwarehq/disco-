@@ -14,5 +14,7 @@ RUN arch="$(uname -m)" \
   && chmod +x /usr/local/bin/bore \
   && curl -fsSL "https://s3.amazonaws.com/sshx/sshx-${target}.tar.gz" | tar -xz -C /usr/local/bin sshx \
   && chmod +x /usr/local/bin/sshx
+# Preinstall @jax-js/jax ([Aa] recursion layer) for offline vendoring into ./public-app/
+RUN mkdir -p /opt/ensemble && npm --prefix /opt/ensemble install --no-save --ignore-scripts @jax-js/jax
 WORKDIR /workspace
 ENTRYPOINT ["pi"]

@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RustpadClient, type WebSocketFactory } from './rustpad.js';
+import { writeEnsembleSurface, type PercivalNotebookCell } from './surface.js';
 import {
   BoreTunnelManager,
   SshxSessionManager,
@@ -279,6 +283,23 @@ export class EnsembleManager {
     const session = await this.sshx.open(room.id, cwd);
     const updated = this.updateFields(room.id, { sshxUrl: session.url })!;
     return { room: updated, session };
+  }
+
+  async publishSurface(
+    roomId: string,
+    publish: (dir: string, room: EnsembleRoom) => Promise<{ id: string; url: string }>,
+    options: { title?: string; cells?: PercivalNotebookCell[] } = {},
+  ): Promise<{ room: EnsembleRoom; appId: string; url: string }> {
+    const room = this.requireActiveRoom(roomId);
+    const dir = mkdtempSync(join(tmpdir(), `disco-surface-${room.id}-`));
+    try {
+      writeEnsembleSurface(dir, { room, title: options.title, cells: options.cells });
+      const published = await publish(dir, room);
+      const updated = this.updateFields(room.id, { percivalAppId: published.id })!;
+      return { room: updated, appId: published.id, url: published.url };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   async readPad(roomId: string): Promise<RustpadSnapshot> {
