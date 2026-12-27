@@ -225,10 +225,26 @@ const STOPWORDS = new Set([
   'some', 'such', 'than', 'then', 'them', 'they', 'what', 'were', 'been', 'being', 'both',
 ]);
 
+const CONTRAST_RE = /\b(instead of|rather than|switch(?:ed|ing)? to|replac(?:e|ed|ing)|overrid(?:e|es|ing))\b/i;
+
+function hasDistinctConcreteChoice(leftNom: readonly string[], rightNom: readonly string[]): boolean {
+  const leftSet = new Set(leftNom);
+  const rightSet = new Set(rightNom);
+  const isChoice = (tok: string) =>
+    tok.startsWith('path:') ||
+    tok.startsWith('proto:') ||
+    tok.startsWith('repo:') ||
+    tok.startsWith('sym:') ||
+    tok.startsWith('name:');
+  const leftOnly = [...leftSet].some((t) => isChoice(t) && !rightSet.has(t));
+  const rightOnly = [...rightSet].some((t) => isChoice(t) && !leftSet.has(t));
+  return leftOnly && rightOnly;
+}
+
 /**
  * Computes coboundary tensions `delta_e = F_{u <= e}(x_u) ⊖ F_{v <= e}(x_v)`:
  * flags cross-thread disagreements (opposing polarity on the same topic/nomenclature,
- * or conflicting decisions on the same topic) rather than silently averaging them.
+ * or divergent concrete decision choices on the same topic) rather than silently averaging them.
  */
 export function computeCoboundaryTensions(left: ThreadStalk, right: ThreadStalk): SheafTension[] {
   const tensions: SheafTension[] = [];
@@ -252,9 +268,14 @@ export function computeCoboundaryTensions(left: ThreadStalk, right: ThreadStalk)
 
       const bNeg = hasNegation(b.text);
       const polarityClash = aNeg !== bNeg && (sameTopic || (nom.shared.length > 0 && sharedWordCount >= 2));
-      const decisionClash = a.kind === 'decision' && b.kind === 'decision' && sameTopic && sharedWordCount >= 1;
+      const divergentChoiceClash =
+        a.kind === 'decision' &&
+        b.kind === 'decision' &&
+        sameTopic &&
+        (hasDistinctConcreteChoice(a.nomenclature, b.nomenclature) ||
+          ((CONTRAST_RE.test(a.text) || CONTRAST_RE.test(b.text)) && sharedWordCount >= 1));
 
-      if (!polarityClash && !decisionClash) continue;
+      if (!polarityClash && !divergentChoiceClash) continue;
 
       const key = `${a.topic}:${[a.vidHex, b.vidHex].sort().join(':')}`;
       if (seen.has(key)) continue;
