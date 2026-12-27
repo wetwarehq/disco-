@@ -301,9 +301,6 @@ export class EvmVenue implements Venue {
       if (!ok) throw new WalletError('Allowing the router to take the tokens failed on chain, so nothing was swapped.');
     }
 
-    const balance = () =>
-      reader.readContract({ address: trade.dst as Address, abi: erc20Abi, functionName: 'balanceOf', args: [trade.receiver as Address] });
-    const before = await balance();
     let hash: Hex;
     try {
       hash = await send(router, data, hooks.signing);
@@ -313,8 +310,7 @@ export class EvmVenue implements Venue {
     hooks.sent(hash);
     const receipt = await mined(hash);
     if (receipt.status !== 'success') throw new SwapReverted(hash);
-    if (same(trade.receiver, account.address)) return { transaction: hash, received: (await balance()) - before };
-    // Someone else's wallet can move funds meanwhile, so what it was paid is read from this transaction's own transfers.
+    // Read from this transaction's own transfers: a balance read can lag behind the receipt, or include other movements.
     const paid = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs: receipt.logs })
       .filter((log) => same(log.address, trade.dst) && same(log.args.to, trade.receiver))
       .reduce((sum, log) => sum + log.args.value, 0n);
