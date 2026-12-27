@@ -112,6 +112,21 @@ export function makeAtom(input: {
   };
 }
 
+/** Fast O(n) active-atom filter without rebuilding or BLAKE3-validating the full DAH. */
+export function filterActiveAtoms(atoms: readonly SheafAtom[]): SheafAtom[] {
+  const atomByVid = new Map<string, SheafAtom>();
+  for (const atom of atoms) atomByVid.set(atom.vidHex, atom);
+  const inactive = new Set<string>();
+  for (const atom of atoms) {
+    if (!atom.supersedes?.length) continue;
+    for (const oldHex of atom.supersedes) {
+      const old = atomByVid.get(oldHex);
+      if (old && old.rank < atom.rank) inactive.add(old.vidHex);
+    }
+  }
+  return atoms.filter((a) => a.kind !== 'tombstone' && !inactive.has(a.vidHex));
+}
+
 /**
  * Builds a validated `git/1` join-semilattice DAH for a thread stalk.
  * Rank 0 = thread root vertex; rank >= 1 = atom vertices; strict D1 monotonicity.

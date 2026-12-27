@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { decodeFloat32, encodeFloat32 } from '../tools/openrouter-embeddings.js';
-import { buildThreadGraph } from './kernel.js';
+import { buildThreadGraph, filterActiveAtoms } from './kernel.js';
 import type { SheafAtom, SheafAtomKind, SheafEdge, SheafScope, SheafTension, ThreadStalk } from './types.js';
 
 interface StalkRow {
@@ -231,23 +231,24 @@ export class SheafStore {
       );
   }
 
-  private hydrateStalk(row: StalkRow): ThreadStalk {
+  private hydrateStalk(row: StalkRow, includeGraph = true): ThreadStalk {
     const allAtoms = this.getAtoms(row.thread_id);
-    const { graph, rootHex, activeAtoms } = buildThreadGraph(
-      row.thread_id,
-      row.guild_id,
-      row.parent_channel_id,
-      allAtoms,
-    );
+    const built = includeGraph
+      ? buildThreadGraph(row.thread_id, row.guild_id, row.parent_channel_id, allAtoms)
+      : {
+          graph: { vertices: [], edges: [] },
+          rootHex: row.root_hex,
+          activeAtoms: filterActiveAtoms(allAtoms),
+        };
     return {
       threadId: row.thread_id,
       guildId: row.guild_id,
       parentChannelId: row.parent_channel_id,
       discordThreadId: row.discord_thread_id,
       label: row.label,
-      graph,
-      rootHex,
-      atoms: activeAtoms,
+      graph: built.graph,
+      rootHex: built.rootHex,
+      atoms: built.activeAtoms,
       nomenclature: parseJson<string[]>(row.nomenclature_json, []),
       prose: row.prose,
       proseHash: row.prose_hash,
@@ -256,11 +257,16 @@ export class SheafStore {
     };
   }
 
-  getStalk(threadId: string): ThreadStalk | null {
+  getThreadGraph(threadId: string, guildId: string, parentChannelId: string) {
+    const allAtoms = this.getAtoms(threadId);
+    return buildThreadGraph(threadId, guildId, parentChannelId, allAtoms).graph;
+  }
+
+  getStalk(threadId: string, includeGraph = true): ThreadStalk | null {
     const row = this.db.prepare('SELECT * FROM thread_stalks WHERE thread_id = ?').get(threadId) as
       | StalkRow
       | undefined;
-    return row ? this.hydrateStalk(row) : null;
+    return row ? this.hydrateStalk(row, includeGraph) : null;
   }
 
   listCandidateStalks(params: {
@@ -291,7 +297,7 @@ export class SheafStore {
             `)
             .all(params.guildId, params.excludeThreadId, params.minUpdatedAt, limit)
     ) as unknown as StalkRow[];
-    return rows.map((row) => this.hydrateStalk(row));
+    return rows.map((row) => this.hydrateStalk(row, false));
   }
 
   upsertEdge(edge: SheafEdge): void {

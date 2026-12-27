@@ -226,7 +226,12 @@ export class ThreadSheafService {
       restrictNeighborStalk(combinedNomenclature, combinedProse, neighbor, edge),
     );
     const tensions = top.flatMap(({ edge }) => edge.tensions);
-    const joined = joinThreadGraphs([activeStalk.graph, ...top.map(({ neighbor }) => neighbor.graph)]);
+    const topGraphs = top.map(({ neighbor }) =>
+      neighbor.graph.vertices.length > 0
+        ? neighbor.graph
+        : this.store.getThreadGraph(neighbor.threadId, neighbor.guildId, neighbor.parentChannelId),
+    );
+    const joined = joinThreadGraphs([activeStalk.graph, ...topGraphs]);
     const formatted = formatMutualContext(restricted, tensions, this.config.maxBytes);
 
     return {
