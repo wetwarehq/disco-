@@ -4,6 +4,7 @@ import { openBaoConfigFromEnv, type OpenBaoConfig } from '../keystore/openbao.js
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
 import type { SheafConfig } from '../sheaf/types.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
+import type { MemoryConfig } from '../memory/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 
@@ -95,6 +96,7 @@ export interface FleetConfig {
     linear?: { eventsChannelId?: string; users?: Record<string, string> };
     github?: { eventsChannelId?: string; repos?: string[] };
     ensemble?: EnsembleConfig;
+    memory?: MemoryConfig;
     sheaf?: Partial<SheafConfig>;
     wallet?: WalletIntegrationConfig;
   };
@@ -246,6 +248,20 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.ensemble.workspaceBackend" must be "docker" or "firecracker"');
   }
+  const memoryIntegration = r.integrations?.memory;
+  if (
+    memoryIntegration !== undefined &&
+    (!memoryIntegration || typeof memoryIntegration !== 'object' || Array.isArray(memoryIntegration))
+  ) {
+    throw new Error('fleet: "integrations.memory" must be an object');
+  }
+  if (
+    memoryIntegration?.dreaming !== undefined &&
+    memoryIntegration.dreaming !== 'dynamic' &&
+    memoryIntegration.dreaming !== 'instant'
+  ) {
+    throw new Error('fleet: "integrations.memory.dreaming" must be "dynamic" or "instant"');
+  }
   const sheafIntegration = r.integrations?.sheaf;
   if (
     sheafIntegration !== undefined &&
@@ -336,6 +352,7 @@ export function parseFleet(raw: unknown): FleetConfig {
         }
       : {}),
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
+    ...(memoryIntegration !== undefined ? { memory: memoryIntegration } : {}),
     ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
   };

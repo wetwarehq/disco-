@@ -21,6 +21,7 @@ Usage:
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
   disco wallet pay URL --channel ID
+  disco memory <add|search|profile|forget|merge|root|stats> [namespace] [--text T] [--apply]
   disco emote <list|create|rename|delete|react|unreact|reactions> [--guild ID] [--name N] [--emoji E] [--url U] [--message ID] [--channel ID]
   disco [command] [arguments] [--md FILE]
   disco [command] [--channel ID] [--json]
@@ -77,6 +78,7 @@ source=
 repo=
 target=
 topic=
+memory_apply=0
 emote_guild=
 emote_name=
 emote_emoji=
@@ -121,6 +123,11 @@ while [ "$#" -gt 0 ]; do
       json=1
       shift
       ;;
+    --apply)
+      [ "$command" = memory ] || { printf '%s\n' 'disco: --apply is only valid for memory' >&2; exit 2; }
+      memory_apply=1
+      shift
+      ;;
     --session)
       [ "$command" = ask ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --session requires a value for ask' >&2; exit 2; }
       session=$2
@@ -144,7 +151,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --text)
-      { [ "$command" = issue ] || [ "$command" = linear ] || [ "$command" = ensemble ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --text requires a value for issue, linear, or ensemble' >&2; exit 2; }
+      { [ "$command" = issue ] || [ "$command" = linear ] || [ "$command" = ensemble ] || [ "$command" = memory ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --text requires a value for issue, linear, ensemble, or memory' >&2; exit 2; }
       linear_text=$2
       shift 2
       ;;
@@ -306,6 +313,14 @@ case "$command" in
     esac
     expected_count=$positional_count
     ;;
+  memory)
+    [ "$positional_count" -ge 1 ] && [ "$positional_count" -le 2 ] || { usage >&2; exit 2; }
+    case "$positional_one" in
+      add|search|profile|forget|merge|root|stats) ;;
+      *) printf 'disco: unknown memory operation: %s\n' "$positional_one" >&2; exit 2 ;;
+    esac
+    expected_count=$positional_count
+    ;;
   emote)
     [ "$positional_count" -eq 1 ] || { usage >&2; exit 2; }
     case "$positional_one" in
@@ -425,6 +440,19 @@ case "$command" in
     [ "$positional_count" -lt 2 ] || append_arg room "$positional_two"
     [ -z "$topic" ] || append_arg topic "$topic"
     [ -z "$linear_text" ] || append_arg text "$linear_text"
+    ;;
+  memory)
+    append_arg op "$positional_one"
+    [ "$positional_count" -lt 2 ] || append_arg namespace "$positional_two"
+    case "$positional_one" in
+      add) [ -z "$linear_text" ] || append_arg content "$linear_text" ;;
+      search) [ -z "$linear_text" ] || append_arg query "$linear_text" ;;
+      forget)
+        [ -z "$linear_text" ] || append_arg query "$linear_text"
+        [ "$memory_apply" -eq 0 ] || append_json_arg dryRun false
+        ;;
+      merge) [ -z "$linear_text" ] || append_arg source "$linear_text"; [ "$positional_count" -lt 2 ] || append_arg target "$positional_two" ;;
+    esac
     ;;
   emote)
     append_arg op "$positional_one"
