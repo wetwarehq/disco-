@@ -226,6 +226,24 @@ const STOPWORDS = new Set([
 ]);
 
 const CONTRAST_RE = /\b(instead of|rather than|switch(?:ed|ing)? to|replac(?:e|ed|ing)|overrid(?:e|es|ing))\b/i;
+const DECISION_TARGET_RE =
+  /\b(?:use|using|pick(?:ed|ing)?|choos(?:e|ing)|chose|chosen|go(?:ing)?\s+with|adopt(?:ed|ing)?|keep(?:ing)?|store\s+in|run\s+on|migrat(?:e|ed|ing)\s+to|switch(?:ed|ing)?\s+to|standardiz(?:e|ed|ing)\s+on|default(?:ed|ing)?\s+to)\s+([^,.;:!?]+?)(?=\s+\b(?:for|as|because|since|when|where|which|that|instead|rather)\b|[,.;:!?]|$)/i;
+
+function extractDecisionTargetWords(text: string): Set<string> {
+  const m = DECISION_TARGET_RE.exec(text);
+  if (!m?.[1]) return new Set();
+  return contentWords(m[1]);
+}
+
+function hasDisjointDecisionTarget(leftText: string, rightText: string): boolean {
+  const leftTargets = extractDecisionTargetWords(leftText);
+  const rightTargets = extractDecisionTargetWords(rightText);
+  if (leftTargets.size === 0 || rightTargets.size === 0) return false;
+  for (const w of leftTargets) {
+    if (rightTargets.has(w)) return false;
+  }
+  return true;
+}
 
 function hasDistinctConcreteChoice(leftNom: readonly string[], rightNom: readonly string[]): boolean {
   const leftSet = new Set(leftNom);
@@ -273,6 +291,7 @@ export function computeCoboundaryTensions(left: ThreadStalk, right: ThreadStalk)
         b.kind === 'decision' &&
         sameTopic &&
         (hasDistinctConcreteChoice(a.nomenclature, b.nomenclature) ||
+          hasDisjointDecisionTarget(a.text, b.text) ||
           ((CONTRAST_RE.test(a.text) || CONTRAST_RE.test(b.text)) && sharedWordCount >= 1));
 
       if (!polarityClash && !divergentChoiceClash) continue;

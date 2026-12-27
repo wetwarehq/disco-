@@ -137,4 +137,16 @@ describe('cellular sheaf kernel over git/1 join-semilattice', () => {
     ]);
     expect(computeCoboundaryTensions(left, right)).toEqual([]);
   });
+
+  it('flags affirmative conflicting prose decisions such as SQLite vs Postgres on the same issue', () => {
+    const left = makeStalk('g:t-a', [
+      { kind: 'decision', topic: 'wet-198', text: 'For WET-198 we decided to use SQLite for stalks.' },
+    ]);
+    const right = makeStalk('g:t-b', [
+      { kind: 'decision', topic: 'wet-198', text: 'For WET-198 we decided to use Postgres for stalks.' },
+    ]);
+    const tensions = computeCoboundaryTensions(left, right);
+    expect(tensions).toHaveLength(1);
+    expect(tensions[0]!.topic).toBe('wet-198');
+  });
 });
