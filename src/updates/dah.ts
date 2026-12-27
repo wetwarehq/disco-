@@ -37,7 +37,12 @@ export function triggerDelta(
 }
 
 export function joinUpdates(graph: Graph, deltas: Graph[]): Graph {
-  return deltas.reduce((acc, delta) => joinValidated(acc, delta), graph);
+  if (deltas.length === 0) return graph;
+  // One join, so the whole graph is validated once per batch rather than once per item.
+  return joinValidated(graph, {
+    vertices: deltas.flatMap((delta) => delta.vertices),
+    edges: deltas.flatMap((delta) => delta.edges),
+  });
 }
 
 export function rootHex(graph: Graph): string {
