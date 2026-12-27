@@ -596,7 +596,7 @@ describe('HTTP server', () => {
       expect(await done.json()).toEqual({
         status: 'done',
         index: 0,
-        url: 'https://apps.example/a/clip-app/video.mp4',
+        url: '/a/clip-app/video.mp4',
         model: 'video-model',
         remaining: 0,
       });
@@ -611,7 +611,7 @@ describe('HTTP server', () => {
       expect(releaseVideoSlot).toHaveBeenCalledTimes(2);
       expect(queue.getPromptBook(book.id, bookToken)).toMatchObject({
         status: 'ok',
-        book: { videoStatus: 'done', videoUrl: 'https://apps.example/a/clip-app/video.mp4', videos: 1 },
+        book: { videoStatus: 'done', videoUrl: '/a/clip-app/video.mp4', videos: 1 },
       });
     } finally {
       queue.close();

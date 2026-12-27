@@ -296,9 +296,11 @@ async function handleActivityBook(
       try {
         const result = await activity.video(claim.prompt, claim.book.style);
         const app = await activity.publishVideo(result.bytes);
-        const url = new URL('video.mp4', app.url).toString();
+        const publicUrl = new URL('video.mp4', app.url);
+        // Activities can only load their own origin, so the card plays the clip by path.
+        const url = publicUrl.pathname;
         try {
-          await activity.postVideo(claim.book.bot, claim.book.channelId, result, url);
+          await activity.postVideo(claim.book.bot, claim.book.channelId, result, publicUrl.toString());
         } catch (error) {
           console.error('http activity video post failed:', error instanceof Error ? error.message : String(error));
         }
