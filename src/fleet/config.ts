@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { openBaoConfigFromEnv, type OpenBaoConfig } from '../keystore/openbao.js';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
+import type { MemoryConfig } from '../memory/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 import type { VenueName } from '../tools/invest/types.js';
@@ -99,6 +100,7 @@ export interface FleetConfig {
     github?: { eventsChannelId?: string; repos?: string[] };
     invest?: InvestIntegrationConfig;
     ensemble?: EnsembleConfig;
+    memory?: MemoryConfig;
   };
   defaults: {
     model: string;
@@ -291,6 +293,20 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.ensemble.workspaceBackend" must be "docker" or "firecracker"');
   }
+  const memoryIntegration = r.integrations?.memory;
+  if (
+    memoryIntegration !== undefined &&
+    (!memoryIntegration || typeof memoryIntegration !== 'object' || Array.isArray(memoryIntegration))
+  ) {
+    throw new Error('fleet: "integrations.memory" must be an object');
+  }
+  if (
+    memoryIntegration?.dreaming !== undefined &&
+    memoryIntegration.dreaming !== 'dynamic' &&
+    memoryIntegration.dreaming !== 'instant'
+  ) {
+    throw new Error('fleet: "integrations.memory.dreaming" must be "dynamic" or "instant"');
+  }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
     ...(eventsChannelId !== undefined || linearUsers !== undefined
@@ -311,6 +327,7 @@ export function parseFleet(raw: unknown): FleetConfig {
       : {}),
     ...(investIntegration !== undefined ? { invest: investIntegration } : {}),
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
+    ...(memoryIntegration !== undefined ? { memory: memoryIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {

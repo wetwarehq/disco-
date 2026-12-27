@@ -509,6 +509,74 @@ export const COMMANDS = [
         .setDescription('Close an active ensemble room')
         .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
     ),
+  new SlashCommandBuilder()
+    .setName('memory')
+    .setDescription('Join-semilattice DAH memory graph (add, search, profile, forget, root)')
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('add')
+        .setDescription('Add a document/fact to memory')
+        .addStringOption((option) =>
+          option.setName('content').setDescription('Fact or document content').setRequired(true).setMaxLength(4000),
+        )
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
+        )
+        .addBooleanOption((option) =>
+          option.setName('instant').setDescription('Extract memories immediately instead of dynamic batching'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('search')
+        .setDescription('Search memories and document chunks')
+        .addStringOption((option) =>
+          option.setName('query').setDescription('Search query').setRequired(true).setMaxLength(500),
+        )
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to composite user + channel)'),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('mode')
+            .setDescription('Retrieval mode')
+            .addChoices(
+              { name: 'Hybrid', value: 'hybrid' },
+              { name: 'Memories', value: 'memories' },
+              { name: 'Chunks', value: 'chunks' },
+            ),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('profile')
+        .setDescription('Show projected static + dynamic memory profile')
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('forget')
+        .setDescription('Soft-forget a memory by ID/vid prefix or query')
+        .addStringOption((option) =>
+          option.setName('target').setDescription('Memory vid/id prefix or topic query').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
+        )
+        .addBooleanOption((option) =>
+          option.setName('apply').setDescription('Apply semantic forget (default false = dry-run preview)'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('root')
+        .setDescription('Show join-semilattice DAH root and graph stats')
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
+        ),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {

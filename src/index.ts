@@ -11,6 +11,7 @@ import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
 import { createWorkspaceProvider } from './ensemble/workspace.js';
+import { MemoryService } from './memory/index.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
@@ -104,7 +105,18 @@ const publishEnsembleSurface = rt.appsToken
       return { id: published.id, url: published.url };
     }
   : null;
-const gate = new ContextGate(rt, fleet);
+const memoryService =
+  fleet.integrations?.memory?.enabled === false
+    ? null
+    : new MemoryService({
+        dbPath: join(rt.dataDir, 'memory.db'),
+        config: fleet.integrations?.memory,
+        ...(rt.openrouterApiKey ? { openrouterApiKey: rt.openrouterApiKey } : {}),
+        defaultModel:
+          fleet.integrations?.memory?.model ??
+          (fleet.defaults.models?.conversation ?? fleet.defaults.model).replace(/^openrouter\//, ''),
+      });
+const gate = new ContextGate(rt, fleet, fetch, memoryService);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
 const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
 const researchRunner = rt.openrouterApiKey
@@ -447,6 +459,7 @@ const bots = new Map(
       analyseRunner,
       ensemble,
       publishEnsembleSurface,
+      memoryService,
     );
     return [b.name, bot] as const;
   }),
@@ -646,6 +659,24 @@ async function run(job: Job): Promise<void> {
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
     await deliver(job, text, 0);
+    if (memoryService && !e.ephemeral) {
+      void memoryService
+        .ingestTurn({
+          userId: e.userId,
+          channelId: e.parentChannelId,
+          turnId: e.id,
+          userName: e.userName,
+          userText: e.text,
+          assistantText: visible,
+          ephemeral: e.ephemeral,
+        })
+        .catch((error) => {
+          log('memory ingest failed', {
+            id: e.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
     const activeRoom = e.ephemeral
       ? null
       : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
@@ -792,6 +823,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       rubric: rubricRunner,
       listRubrics,
       ensemble,
+      memory: memoryService,
       publishEnsembleSurface,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
@@ -822,6 +854,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     });
     void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
       investService.close();
+      memoryService?.close();
       queue.close();
       process.exit(0);
     });

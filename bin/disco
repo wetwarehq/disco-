@@ -24,6 +24,7 @@ Usage:
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
   disco ensemble <start|status|list|pad-read|pad-append|stop> [room] [--topic T] [--text T]
+  disco memory <add|search|profile|forget|merge|root|stats> [namespace] [--text T]
   disco [command] [arguments] [--md FILE]
   disco [command] [--channel ID] [--json]
   disco help
@@ -146,7 +147,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --text)
-      { [ "$command" = linear ] || [ "$command" = ensemble ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --text requires a value for linear or ensemble' >&2; exit 2; }
+      { [ "$command" = linear ] || [ "$command" = ensemble ] || [ "$command" = memory ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --text requires a value for linear, ensemble, or memory' >&2; exit 2; }
       linear_text=$2
       shift 2
       ;;
@@ -275,6 +276,14 @@ case "$command" in
     esac
     expected_count=$positional_count
     ;;
+  memory)
+    [ "$positional_count" -ge 1 ] && [ "$positional_count" -le 2 ] || { usage >&2; exit 2; }
+    case "$positional_one" in
+      add|search|profile|forget|merge|root|stats) ;;
+      *) printf 'disco: unknown memory operation: %s\n' "$positional_one" >&2; exit 2 ;;
+    esac
+    expected_count=$positional_count
+    ;;
   *) printf 'disco: unknown command: %s\n' "$command" >&2; usage >&2; exit 2 ;;
 esac
 [ "$positional_count" -eq "$expected_count" ] || { usage >&2; exit 2; }
@@ -354,6 +363,15 @@ case "$command" in
     [ "$positional_count" -lt 2 ] || append_arg room "$positional_two"
     [ -z "$topic" ] || append_arg topic "$topic"
     [ -z "$linear_text" ] || append_arg text "$linear_text"
+    ;;
+  memory)
+    append_arg op "$positional_one"
+    [ "$positional_count" -lt 2 ] || append_arg namespace "$positional_two"
+    case "$positional_one" in
+      add) [ -z "$linear_text" ] || append_arg content "$linear_text" ;;
+      search|forget) [ -z "$linear_text" ] || append_arg query "$linear_text" ;;
+      merge) [ -z "$linear_text" ] || append_arg source "$linear_text"; [ "$positional_count" -lt 2 ] || append_arg target "$positional_two" ;;
+    esac
     ;;
   image|video)
     append_arg prompt "$positional_one"

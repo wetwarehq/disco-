@@ -28,6 +28,7 @@ import {
   formatEnsembleRoomList,
   type EnsembleManager,
 } from '../ensemble/rooms.js';
+import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
@@ -525,6 +526,7 @@ export class BotClient {
     private publishEnsembleSurface:
       | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
       | null = null,
+    private memory: MemoryService | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -1274,6 +1276,94 @@ export class BotClient {
     return null;
   }
 
+  private async handleMemoryCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!this.memory) {
+      await interaction.reply({ content: 'Memory is not configured.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const sub = interaction.options.getSubcommand();
+    const defaultUserNs = `user:${interaction.user.id}`;
+    const parentChannelId =
+      interaction.channel?.isThread() && interaction.channel.parentId
+        ? interaction.channel.parentId
+        : interaction.channelId;
+    const rawNs = interaction.options.getString('namespace')?.trim();
+    const ns = rawNs || defaultUserNs;
+    try {
+      if (sub === 'add') {
+        const content = interaction.options.getString('content', true).trim();
+        const instant = interaction.options.getBoolean('instant') ?? false;
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const result = await this.memory.add(ns, {
+          content,
+          dreaming: instant ? 'instant' : 'dynamic',
+        });
+        await interaction.editReply(
+          `Added to \`${result.namespace}\` (\`${result.docId}\`, root \`${result.root.slice(0, 12)}\`, extracted ${result.extractedCount}).`,
+        );
+        return;
+      }
+      if (sub === 'search') {
+        const query = interaction.options.getString('query', true).trim();
+        const mode = (interaction.options.getString('mode') ?? 'hybrid') as SearchMode;
+        const namespaces = rawNs ? [rawNs] : [defaultUserNs, `channel:${parentChannelId}`];
+        const results = this.memory.search(namespaces, { query, mode, limit: 8, includeRelated: true });
+        const body = results.length
+          ? results.map((r) => `- **[${r.kind}]** \`${r.vid.slice(0, 10)}\` ${r.text}`).join('\n')
+          : 'No matching memories.';
+        await interaction.reply({ content: body.slice(0, 1900), flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (sub === 'profile') {
+        const prof = this.memory.profile(ns);
+        const lines = [
+          `**Profile** \`${prof.namespace}\` (root \`${prof.root.slice(0, 12)}\`)`,
+          ...(prof.static.length ? ['**Static:**', ...prof.static.slice(0, 10).map((m) => `- \`${m.vid.slice(0, 10)}\` ${m.memory}`)] : []),
+          ...(prof.dynamic.length ? ['**Dynamic:**', ...prof.dynamic.slice(0, 10).map((m) => `- \`${m.vid.slice(0, 10)}\` ${m.memory}`)] : []),
+        ];
+        if (lines.length === 1) lines.push('No memories projected yet.');
+        await interaction.reply({ content: lines.join('\n').slice(0, 1900), flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (sub === 'forget') {
+        const target = interaction.options.getString('target', true).trim();
+        const apply = interaction.options.getBoolean('apply') ?? false;
+        const direct = this.memory.forget(ns, [target], 'slash_forget');
+        if (direct.count > 0) {
+          await interaction.reply({
+            content: `Forgot ${direct.count} memory(ies) in \`${direct.namespace}\` (root \`${direct.root.slice(0, 12)}\`).`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const matched = this.memory.forgetMatching(ns, target, { dryRun: !apply });
+        const preview = matched.matches.slice(0, 8).map((m) => `\`${m.vid.slice(0, 10)}\``).join(', ');
+        await interaction.reply({
+          content: apply
+            ? `Forgot ${matched.count} memory(ies) in \`${matched.namespace}\` (root \`${matched.root.slice(0, 12)}\`).`
+            : `Dry-run matched ${matched.count} memory(ies) in \`${matched.namespace}\`${preview ? `: ${preview}` : ''}. Pass \`apply:true\` to commit tombstone.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (sub === 'root') {
+        const stats = this.memory.stats(ns);
+        await interaction.reply({
+          content: `**DAH** \`${ns}\` · root \`${(stats.root ?? '').slice(0, 16)}\` · docs=${stats.documents} · memories=${stats.memories} · edges=${stats.edges} · steps=${stats.steps}`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply(`Memory error: ${msg}`);
+      } else {
+        await interaction.reply({ content: `Memory error: ${msg}`, flags: MessageFlags.Ephemeral });
+      }
+    }
+  }
+
   private async handleEnsembleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     if (!this.ensemble) {
       await interaction.reply({
@@ -1481,6 +1571,11 @@ export class BotClient {
 
     if (interaction.commandName === 'ensemble') {
       await this.handleEnsembleCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'memory') {
+      await this.handleMemoryCommand(interaction);
       return;
     }
 

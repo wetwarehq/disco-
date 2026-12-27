@@ -6,6 +6,7 @@ import {
   formatEnsembleRoomList,
   type EnsembleManager,
 } from '../ensemble/rooms.js';
+import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { FleetConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
@@ -73,6 +74,7 @@ export interface HookDeps {
   rubric: HookRubric | null;
   listRubrics: (() => Promise<RubricDef[]>) | null;
   ensemble?: EnsembleManager | null;
+  memory?: MemoryService | null;
   publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
@@ -947,6 +949,108 @@ async function runCommand(
     throw new HttpError(400, `unknown ensemble op "${op}"`);
   }
 
+  if (cmd === 'memory') {
+    if (!deps.memory) throw new HttpError(503, 'memory is not configured');
+    const op = typeof args.op === 'string' && args.op.trim() ? args.op.trim().toLowerCase() : 'stats';
+    const namespace = typeof args.namespace === 'string' && args.namespace.trim() ? args.namespace.trim() : undefined;
+    try {
+      if (op === 'add') {
+        if (!namespace) throw new HttpError(400, 'memory add requires namespace');
+        const content = typeof args.content === 'string' ? args.content.trim() : '';
+        if (!content) throw new HttpError(400, 'memory add requires content');
+        const dreaming = args.dreaming === 'instant' ? 'instant' : 'dynamic';
+        const result = await deps.memory.add(namespace, {
+          content,
+          ...(typeof args.id === 'string' && args.id.trim() ? { id: args.id.trim() } : {}),
+          ...(typeof args.title === 'string' && args.title.trim() ? { title: args.title.trim() } : {}),
+          dreaming,
+        });
+        const primary = `Added document \`${result.docId}\` to \`${result.namespace}\` (root \`${result.root.slice(0, 12)}\`, extracted ${result.extractedCount}).`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
+      }
+      if (op === 'search') {
+        const query = typeof args.query === 'string' ? args.query.trim() : '';
+        if (!query) throw new HttpError(400, 'memory search requires query');
+        const namespaces = Array.isArray(args.namespaces)
+          ? args.namespaces.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          : namespace
+            ? [namespace]
+            : deps.memory.listNamespaces();
+        const mode: SearchMode =
+          args.mode === 'memories' || args.mode === 'chunks' || args.mode === 'hybrid' ? args.mode : 'hybrid';
+        const limit = typeof args.limit === 'number' && Number.isInteger(args.limit) && args.limit > 0 ? args.limit : 10;
+        const results = deps.memory.search(namespaces, {
+          query,
+          mode,
+          limit,
+          includeRelated: Boolean(args.includeRelated),
+        });
+        const primary = results.length
+          ? results.map((r) => `- [${r.kind}] (${r.vid.slice(0, 10)}) ${r.text}`).join('\n')
+          : 'No matching memories.';
+        return { status: 200, fields: { results, output: primary }, primary };
+      }
+      if (op === 'profile') {
+        if (!namespace) throw new HttpError(400, 'memory profile requires namespace');
+        const prof = deps.memory.profile(namespace);
+        const lines = [
+          `**Profile** \`${prof.namespace}\` (root \`${prof.root.slice(0, 12)}\`)`,
+          ...(prof.static.length ? ['**Static:**', ...prof.static.map((m) => `- ${m.memory}`)] : []),
+          ...(prof.dynamic.length ? ['**Dynamic:**', ...prof.dynamic.map((m) => `- ${m.memory}`)] : []),
+        ];
+        const primary = lines.join('\n');
+        return { status: 200, fields: { profile: prof, output: primary }, primary };
+      }
+      if (op === 'forget') {
+        if (!namespace) throw new HttpError(400, 'memory forget requires namespace');
+        if (Array.isArray(args.ids) && args.ids.length > 0) {
+          const ids = args.ids.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+          const res = deps.memory.forget(namespace, ids, typeof args.reason === 'string' ? args.reason : 'hook_forget');
+          const primary = `Forgot ${res.count} memory(ies) in \`${res.namespace}\` (root \`${res.root.slice(0, 12)}\`).`;
+          return { status: 200, fields: { ...res, output: primary }, primary };
+        }
+        const query = typeof args.query === 'string' ? args.query.trim() : '';
+        if (!query) throw new HttpError(400, 'memory forget requires ids or query');
+        const dryRun = args.dryRun !== false;
+        const res = deps.memory.forgetMatching(namespace, query, { dryRun });
+        const primary = dryRun
+          ? `Dry-run matched ${res.count} memory(ies) in \`${res.namespace}\`.`
+          : `Forgot ${res.count} memory(ies) in \`${res.namespace}\` (root \`${res.root.slice(0, 12)}\`).`;
+        return { status: 200, fields: { ...res, dryRun, output: primary }, primary };
+      }
+      if (op === 'merge') {
+        const target = typeof args.target === 'string' ? args.target.trim() : '';
+        const source = typeof args.source === 'string' ? args.source.trim() : '';
+        if (!target || !source) throw new HttpError(400, 'memory merge requires target and source');
+        const res = deps.memory.merge(target, source);
+        const primary = `Joined \`${source}\` into \`${target}\` (root \`${res.nextRoot.slice(0, 12)}\`).`;
+        return {
+          status: 200,
+          fields: {
+            target,
+            source,
+            previousRoot: res.previousRoot,
+            deltaRoot: res.deltaRoot,
+            root: res.nextRoot,
+            output: primary,
+          },
+          primary,
+        };
+      }
+      if (op === 'stats' || op === 'root') {
+        const stats = deps.memory.stats(namespace);
+        const primary = namespace
+          ? `Namespace \`${namespace}\`: root \`${(stats.root ?? '').slice(0, 16)}\`, docs=${stats.documents}, memories=${stats.memories}, edges=${stats.edges}, steps=${stats.steps}`
+          : `Memory namespaces=${stats.namespaces}, docs=${stats.documents}, memories=${stats.memories}, edges=${stats.edges}, steps=${stats.steps}`;
+        return { status: 200, fields: { stats, output: primary }, primary };
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      return toolFailed(cmd, error);
+    }
+    throw new HttpError(400, `unknown memory op "${op}"`);
+  }
+
   throw new HttpError(400, 'unknown command');
 }
 
@@ -1005,6 +1109,7 @@ export async function handleHookRequest(
       'flip',
       'recurse',
       'ensemble',
+      'memory',
       'image',
       'video',
     ].includes(cmd)
