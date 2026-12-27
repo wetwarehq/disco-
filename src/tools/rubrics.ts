@@ -1,6 +1,9 @@
 import type { LinearClient } from './linear.js';
 import { ISSUE_ID } from './linear.js';
 import { RUBRIC_PROMPT } from './rubric-prompt.js';
+import { parseFirstUrl, parsedContext, type ParsedContext } from './parse-run.js';
+import type { ParseResult } from './parse.js';
+import { extractUrl } from './url-utils.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const GITHUB_API_URL = 'https://api.github.com';
@@ -26,9 +29,11 @@ export interface RubricCriterion {
 export type LoadedRubric = Omit<RubricDef, 'criteria'> & { criteria: RubricCriterion[] };
 
 export interface RubricTarget {
-  kind: 'text' | 'issue' | 'pr' | 'repo';
+  kind: 'text' | 'issue' | 'pr' | 'repo' | 'post' | 'page';
   label: string;
   text: string;
+  context?: ParsedContext;
+  github?: { owner: string; name: string; pr?: number };
 }
 
 export interface RubricScore {
@@ -46,6 +51,7 @@ export interface RubricResult {
   overall: number;
   scores: RubricScore[];
   weakest: RubricScore;
+  context?: ParsedContext;
 }
 
 type RubricLinear = Pick<LinearClient, 'issueComments' | 'issue'>;
@@ -183,7 +189,7 @@ function capped(value: string, max: number): string {
   return value.slice(0, max).toWellFormed();
 }
 
-function cappedTarget(value: string, max: number): string {
+export function cappedTarget(value: string, max: number): string {
   const text = value.toWellFormed();
   if (text.length <= max) return text;
   const shown = text.slice(0, max).toWellFormed();
@@ -203,13 +209,16 @@ async function githubFetch(
   url: string,
   token: string | undefined,
   accept: string,
+  allowNotFound = false,
 ): Promise<Response> {
   const response = await fetchFn(url, {
     method: 'GET',
     headers: githubHeaders(token, accept),
     signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`GitHub ${response.status}`);
+  if (!response.ok && !(allowNotFound && response.status === 404)) {
+    throw new Error(`GitHub ${response.status}`);
+  }
   return response;
 }
 
@@ -219,11 +228,14 @@ export async function resolveTarget(
     githubToken?: string;
     fetchFn?: typeof fetch;
     linear?: IssueLinear;
+    parse?: (url: string) => Promise<ParseResult>;
+    allowMissingReadme?: boolean;
   } = {},
 ): Promise<RubricTarget> {
   const target = input.trim();
   if (!target) throw new Error('empty target');
   const fetchFn = options.fetchFn ?? fetch;
+  const urlInput = extractUrl(target) ?? target;
 
   if (ISSUE_ID.test(target.toUpperCase()) && options.linear) {
     try {
@@ -245,12 +257,15 @@ export async function resolveTarget(
 
   let url: URL | null = null;
   try {
-    url = new URL(target);
+    url = new URL(urlInput);
   } catch {}
   if (url?.protocol === 'https:' && url.hostname.toLowerCase() === 'github.com') {
     const pull = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/(?:files|commits|checks)(?:\/.*)?)?\/?$/.exec(url.pathname);
     if (pull) {
-      const [, owner, repo, number] = pull;
+      const owner = pull[1]!;
+      const repo = pull[2]!;
+      const number = pull[3]!;
+      const prNumber = Number(number);
       const apiUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/pulls/${number}`;
       const [detailsResponse, diffResponse] = await Promise.all([
         githubFetch(fetchFn, apiUrl, options.githubToken, 'application/vnd.github+json'),
@@ -265,24 +280,43 @@ export async function resolveTarget(
         kind: 'pr',
         label: `${owner}/${repo}#${number}`,
         text: cappedTarget(`# ${title}\n\n${body}\n\n${diff}`, MAX_TARGET_TEXT),
+        github: { owner, name: repo, pr: prNumber },
       };
     }
 
     const repository = /^\/([^/]+)\/([^/]+)\/?$/.exec(url.pathname);
     if (repository) {
-      const [, owner, repo] = repository;
+      const owner = repository[1]!;
+      const repo = repository[2]!;
       const readme = await githubFetch(
         fetchFn,
         `${GITHUB_API_URL}/repos/${owner}/${repo}/readme`,
         options.githubToken,
         'application/vnd.github.raw',
+        options.allowMissingReadme === true,
       );
+      const readmeText = await readme.text();
       return {
         kind: 'repo',
         label: `${owner}/${repo}`,
-        text: cappedTarget(await readme.text(), MAX_TARGET_TEXT),
+        text: readme.status === 404 ? '(no README)' : cappedTarget(readmeText, MAX_TARGET_TEXT),
+        github: { owner, name: repo },
       };
     }
+  }
+
+  if (options.parse) {
+    try {
+      const parsed = await parseFirstUrl(target, options.parse);
+      if (parsed) {
+        return {
+          kind: 'page',
+          label: parsed.title,
+          text: cappedTarget(parsed.markdown, MAX_TARGET_TEXT),
+          context: parsedContext(parsed),
+        };
+      }
+    } catch {}
   }
 
   return { kind: 'text', label: capped(target, 60), text: cappedTarget(target, MAX_TARGET_TEXT) };
@@ -389,6 +423,7 @@ export async function scoreRubric(
     overall,
     scores,
     weakest,
+    ...(target.context ? { context: target.context } : {}),
   };
 }
 

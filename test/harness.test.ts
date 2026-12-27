@@ -38,6 +38,23 @@ const run = (over: Partial<AgentRun> = {}): AgentRun => ({
 });
 
 describe('piCommand', () => {
+  it('keeps GitHub, alphaXiv and X credentials out of the child environment', () => {
+    const rt = runtime({
+      githubToken: 'github-secret',
+      alphaxivApiKey: 'alphaxiv-secret',
+      xBearerToken: 'x-bearer-secret',
+    });
+    const commands = [piCommand(rt, run()), agyCommand(rt, run(), 120_000)];
+    for (const command of commands) {
+      expect(command.env).not.toHaveProperty('GITHUB_TOKEN');
+      expect(command.env).not.toHaveProperty('ALPHAXIV_API_KEY');
+      expect(command.env).not.toHaveProperty('X_BEARER_TOKEN');
+      expect(JSON.stringify(command.env)).not.toContain('github-secret');
+      expect(JSON.stringify(command.env)).not.toContain('alphaxiv-secret');
+      expect(JSON.stringify(command.env)).not.toContain('x-bearer-secret');
+    }
+  });
+
   it('passes the selected effort before the user prompt', () => {
     const command = piCommand(runtime(), run({ effort: 'high' }));
     const separator = command.args.indexOf('--');

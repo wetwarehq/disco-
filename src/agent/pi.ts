@@ -7,7 +7,7 @@ export type { AgentRun, Command, PiRun } from './run.js';
 
 /**
  * Builds the Pi command. Pi's tools run shell commands, so the child gets only
- * the model key: Discord, GitHub and Linear tokens never reach it. With
+ * the model key: Discord, GitHub, Linear and X tokens never reach it. With
  * `sandboxImage` set, Pi runs in a container that sees only its working folder
  * and session folder.
  */

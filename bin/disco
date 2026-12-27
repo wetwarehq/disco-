@@ -6,7 +6,7 @@ usage() {
 Usage:
   disco ask "text" [--session S]
   disco research "subject" [--depth quick|deep] [--issue WET-1]
-  disco explain "target"
+  disco explain "question, URL or ID"
   disco check "target"
   disco confirm "claim" [--depth quick|deep]
   disco rubric NAME "target"
@@ -16,6 +16,7 @@ Usage:
   disco build owner/repo "task"
   disco image "prompt" [--style S] [--out FILE]
   disco video "prompt" [--style S] [--out FILE]
+  disco [command] [arguments] [--md FILE]
   disco [command] [--channel ID] [--json]
   disco help
 EOF
@@ -46,6 +47,7 @@ issue=
 description=
 style=
 out=
+md=
 positional_count=0
 positional_one=
 positional_two=
@@ -89,6 +91,11 @@ while [ "$#" -gt 0 ]; do
     --out)
       { [ "$command" = image ] || [ "$command" = video ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --out requires a file for image or video' >&2; exit 2; }
       out=$2
+      shift 2
+      ;;
+    --md)
+      [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --md requires a file' >&2; exit 2; }
+      md=$2
       shift 2
       ;;
     *)
@@ -191,7 +198,7 @@ request_body="{\"cmd\":$(json_str "$command"),\"args\":{${args_json}}"
 request_body="${request_body}}"
 
 accept=text/plain
-if [ "$json" -eq 1 ]; then accept=application/json; fi
+if [ "$json" -eq 1 ] || [ -n "$md" ]; then accept=application/json; fi
 if [ "$command" = image ] || [ "$command" = video ]; then accept=application/octet-stream; fi
 
 response_file=$(mktemp "${TMPDIR:-/tmp}/disco-response.XXXXXX")
@@ -263,6 +270,22 @@ if [ "$command" = image ] || [ "$command" = video ]; then
   fi
   mv "$response_file" "$saved_path"
   printf '%s\n' "$saved_path"
+elif [ -n "$md" ]; then
+  node - "$response_file" "$md" "$json" <<'NODE'
+const fs = require('node:fs');
+const response = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+if (typeof response.context_md !== 'string') {
+  console.error('disco: no parsed context to save');
+} else {
+  fs.writeFileSync(process.argv[3], response.context_md, 'utf8');
+}
+if (process.argv[4] === '1') {
+  process.stdout.write(JSON.stringify(response));
+} else {
+  const primary = response.reply ?? response.report ?? response.output ?? response.markdown ?? '';
+  process.stdout.write(String(primary));
+}
+NODE
 else
   cat "$response_file"
 fi
