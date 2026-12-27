@@ -59,7 +59,8 @@ import {
 import type { GitHubBuilds } from '../tools/build.js';
 import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/wallet/index.js';
 import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
-import type { PaymentRecord } from '../tools/wallet/store.js';
+import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
+import type { InvestRequest } from '../tools/wallet/autoinvest/index.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -231,6 +232,15 @@ function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder().setCustomId(`pay:approve:${id}`).setLabel('Approve and pay').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`pay:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+}
+
+function investButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`invest:approve:${id}`).setLabel('Approve and buy').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`invest:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
     ),
   ];
 }
@@ -874,6 +884,10 @@ export class BotClient {
       if (interaction.isButton()) {
         if (interaction.customId.startsWith('roll:')) {
           void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
+          return;
+        }
+        if (interaction.customId.startsWith('invest:')) {
+          void this.handleInvestButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
         if (interaction.customId.startsWith('pay:')) {
@@ -2252,6 +2266,29 @@ export class BotClient {
         await show(formatPaymentRequest(payment), [], paymentButtons(payment.id));
         return;
       }
+      if (sub === 'autoinvest') {
+        const { autoinvest } = this.wallet;
+        const ticker = interaction.options.getString('ticker');
+        const action = interaction.options.getString('action') ?? (ticker ? 'run' : 'status');
+        if (action === 'pause' || action === 'resume') {
+          autoinvest.setPaused(action === 'pause', interaction.user.id);
+          await show(action === 'pause' ? 'Scheduled buying is paused.' : 'Scheduled buying is on again.');
+          return;
+        }
+        if (action === 'status') {
+          await show(autoinvest.status());
+          return;
+        }
+        const budgetUsd = interaction.options.getNumber('budget_usd');
+        if (!ticker || budgetUsd === null) {
+          await show('Give both `ticker` and `budget_usd` to buy.');
+          return;
+        }
+        const maxHops = interaction.options.getInteger('max_hops') ?? undefined;
+        const run = await autoinvest.request({ ticker, budgetUsd, maxHops }, interaction.user.id);
+        await show(autoinvest.formatRequest(run), [], investButtons(run.id));
+        return;
+      }
       if (sub === 'status') {
         const info = await this.wallet.status(interaction.user.id);
         await show(info ? formatWalletInfo(info) : 'No wallet is linked. Run `/wallet connect`.');
@@ -2293,6 +2330,55 @@ export class BotClient {
       allowedMentions: { parse: [] },
     });
     return payment;
+  }
+
+  /** Posts a ticker purchase this bot wants to make; an allowed person must approve it. */
+  async requestInvest(channelId: string, request: InvestRequest): Promise<InvestRecord> {
+    if (!this.wallet || !this.client.user) throw new Error('/wallet is not enabled on this daemon.');
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable() || channel.isDMBased()) throw new Error('Purchases can only be requested in a server channel.');
+    const run = await this.wallet.autoinvest.request(request, this.client.user.id);
+    await channel.send({
+      content: this.wallet.autoinvest.formatRequest(run),
+      components: investButtons(run.id),
+      allowedMentions: { parse: [] },
+    });
+    return run;
+  }
+
+  private async handleInvestButton(interaction: ButtonInteraction): Promise<void> {
+    const match = /^invest:(approve|cancel):([0-9a-f-]{36})$/.exec(interaction.customId);
+    if (!this.wallet || !match) return;
+    const [, action, id] = match as unknown as [string, 'approve' | 'cancel', string];
+    const { autoinvest } = this.wallet;
+    const refuse = (content: string) =>
+      interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    try {
+      this.wallet.assertAllowed(interaction.user.id);
+    } catch (error) {
+      await refuse(errorMessage(error));
+      return;
+    }
+    if (interaction.guildId === null) {
+      await refuse('Purchases can only be approved in a server channel.');
+      return;
+    }
+    if (action === 'cancel') {
+      if (autoinvest.cancel(id, interaction.user.id)) {
+        await interaction.update({ content: 'Purchase cancelled.', components: [], allowedMentions: { parse: [] } });
+      } else {
+        await refuse('This purchase can no longer be cancelled.');
+      }
+      return;
+    }
+    await interaction.update({ content: 'Buying…', components: [], allowedMentions: { parse: [] } });
+    let content: string;
+    try {
+      content = autoinvest.formatResult(await autoinvest.approve(id, interaction.user.id));
+    } catch (error) {
+      content = errorMessage(error);
+    }
+    await interaction.editReply({ content, allowedMentions: { parse: [] } });
   }
 
   private async handlePaymentButton(interaction: ButtonInteraction): Promise<void> {

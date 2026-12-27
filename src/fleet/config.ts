@@ -8,13 +8,17 @@ import type { MemoryConfig } from '../memory/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 
+import type { AutoInvestConfig } from '../tools/wallet/autoinvest/index.js';
+
 export interface WalletIntegrationConfig {
   /** Discord user IDs that may use /wallet; nobody when empty. Add a bot's ID to let it request payments. */
   allowedUsers?: string[];
-  /** Cap per x402 payment, in USD (default 50). */
+  /** Cap per x402 payment or autoinvest run, in USD (default 50). */
   maxPaymentUsd?: number;
   /** Cap per rolling 24 hours, in USD (default 50). */
   maxDailyUsd?: number;
+  /** Buys allowlisted tickers with USDC through `/wallet autoinvest`; off without targets. */
+  autoinvest?: AutoInvestConfig;
 }
 
 export type TaskModels = Partial<Record<Task, string>>;
@@ -360,6 +364,7 @@ export function parseFleet(raw: unknown): FleetConfig {
       throw new Error(`fleet: "integrations.wallet.${key}" must be a positive number`);
     }
   }
+  validateAutoInvest(walletIntegration?.autoinvest, walletIntegration?.maxPaymentUsd ?? 50);
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
     ...(eventsChannelId !== undefined || linearUsers !== undefined
@@ -561,4 +566,60 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     walletConnectProjectId: env.WALLETCONNECT_PROJECT_ID?.trim() || undefined,
     walletConnectOrigin: env.WALLET_CONNECT_ORIGIN?.replace(/\/+$/, ''),
   };
+}
+
+function validateAutoInvest(config: unknown, maxPaymentUsd: number): void {
+  if (config === undefined) return;
+  const at = 'fleet: "integrations.wallet.autoinvest';
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (!isObject(config)) throw new Error(`${at}" must be an object`);
+  const within = (key: string, min: number, max: number) => {
+    const value = config[key];
+    if (value !== undefined && !(Number.isInteger(value) && (value as number) >= min && (value as number) <= max)) {
+      throw new Error(`${at}.${key}" must be an integer between ${min} and ${max}`);
+    }
+  };
+  within('maxHops', 1, 5);
+  within('maxSlippageBps', 10, 500);
+  within('maxPriceImpactBps', 1, 1000);
+  if (config.channel !== undefined && !(typeof config.channel === 'string' && /^\d+$/.test(config.channel))) {
+    throw new Error(`${at}.channel" must be a Discord channel ID (digits)`);
+  }
+  const chains = ['base', 'polygon', 'solana'];
+  if (config.rpcUrls !== undefined) {
+    if (!isObject(config.rpcUrls)) throw new Error(`${at}.rpcUrls" must be an object`);
+    for (const [chain, url] of Object.entries(config.rpcUrls)) {
+      if (!chains.includes(chain) || typeof url !== 'string' || !/^https:\/\/\S+$/.test(url)) {
+        throw new Error(`${at}.rpcUrls" must map base, polygon or solana to https URLs`);
+      }
+    }
+  }
+  if (config.targets === undefined) return;
+  if (!isObject(config.targets)) throw new Error(`${at}.targets" must be an object`);
+  for (const [ticker, target] of Object.entries(config.targets)) {
+    const here = `${at}.targets.${ticker}`;
+    if (!/^[A-Z0-9]{1,12}$/.test(ticker) || ticker === 'USDC') {
+      throw new Error(`${here}" must be an upper-case ticker other than USDC`);
+    }
+    if (!isObject(target) || typeof target.chain !== 'string' || !chains.includes(target.chain)) {
+      throw new Error(`${here}.chain" must be base, polygon or solana`);
+    }
+    const address = target.chain === 'solana' ? /^[1-9A-HJ-NP-Za-km-z]{32,44}$/ : /^0x[0-9a-fA-F]{40}$/;
+    if (typeof target.address !== 'string' || !address.test(target.address)) {
+      throw new Error(`${here}.address" must be a token address on ${target.chain}`);
+    }
+    if (!(Number.isInteger(target.decimals) && (target.decimals as number) >= 0 && (target.decimals as number) <= 36)) {
+      throw new Error(`${here}.decimals" must be an integer between 0 and 36`);
+    }
+    if (target.auto === undefined) continue;
+    const auto = target.auto;
+    if (
+      !isObject(auto) ||
+      !(typeof auto.budgetUsd === 'number' && auto.budgetUsd > 0 && auto.budgetUsd <= maxPaymentUsd) ||
+      !(typeof auto.everyHours === 'number' && auto.everyHours >= 1 && auto.everyHours <= 24 * 365)
+    ) {
+      throw new Error(`${here}.auto" needs budgetUsd (above 0, at most maxPaymentUsd) and everyHours (at least 1)`);
+    }
+  }
 }

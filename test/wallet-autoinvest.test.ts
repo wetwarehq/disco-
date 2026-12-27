@@ -1,0 +1,328 @@
+import { encodeFunctionData, parseAbi } from 'viem';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseFleet } from '../src/fleet/config.js';
+import { AUTO_USER, AutoInvestService, type AutoInvestConfig } from '../src/tools/wallet/autoinvest/index.js';
+import { checkSwapCalldata } from '../src/tools/wallet/autoinvest/evm.js';
+import {
+  SOLANA_USDC,
+  associatedTokenAddress,
+  base58Decode,
+  checkSimulation,
+  parseSwapTransaction,
+} from '../src/tools/wallet/autoinvest/solana.js';
+import { SwapReverted, type Quote, type Venue } from '../src/tools/wallet/autoinvest/venue.js';
+import { base58Encode } from '../src/tools/wallet/keys.js';
+import { WalletError } from '../src/tools/wallet/policy.js';
+import { WalletStore } from '../src/tools/wallet/store.js';
+
+const USER = '100000000000000001';
+const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+const WETH = '0x4200000000000000000000000000000000000006';
+const MID = '0x00000000000000000000000000000000000000aa';
+const TX = `0x${'ab'.repeat(32)}`;
+const HOUR = 60 * 60 * 1000;
+
+const config: AutoInvestConfig = {
+  targets: {
+    WETH: { chain: 'base', address: WETH, decimals: 18 },
+    DCA: { chain: 'base', address: MID, decimals: 6, auto: { budgetUsd: 10, everyHours: 24 } },
+  },
+};
+
+function venue(over: Partial<Venue> & { out?: () => bigint; hops?: Quote['hops']; impactBps?: number } = {}) {
+  const out = over.out ?? (() => 1000n);
+  const fake = {
+    name: 'Base',
+    usdc: USDC,
+    explorer: (tx: string) => `https://basescan.org/tx/${tx}`,
+    prepare: vi.fn(async () => {}),
+    quote: vi.fn(async (target, _amount, slippageBps): Promise<Quote> => ({
+      expectedOut: out(),
+      minOut: (out() * BigInt(10_000 - slippageBps)) / 10_000n,
+      hops: over.hops ?? [{ from: USDC.toLowerCase(), to: target.address.toLowerCase(), via: 'pool' }],
+      impactBps: over.impactBps ?? 5,
+      raw: null,
+    })),
+    swap: vi.fn(async (_target, _amount, _quote, _floor, hooks) => {
+      hooks.signing();
+      hooks.sent(TX);
+      return { transaction: TX, received: 995n };
+    }),
+    ...over,
+  } satisfies Venue;
+  return fake;
+}
+
+let store: WalletStore;
+beforeEach(() => {
+  store = new WalletStore(':memory:');
+});
+afterEach(() => store.close());
+
+const service = (base: Venue, allowed = [USER], extra: Partial<AutoInvestConfig> = {}) =>
+  new AutoInvestService(store, allowed, { config: { ...config, ...extra }, venues: { base } });
+
+describe('autoinvest requests', () => {
+  it('quotes an allowlisted ticker and buys it once approved', async () => {
+    const base = venue();
+    const invest = service(base);
+    const run = await invest.request({ ticker: '$weth', budgetUsd: 5 }, USER);
+    expect(run).toMatchObject({ status: 'pending', terms: { ticker: 'WETH', amount: 5_000_000, expectedOut: '1000', minOut: '990' } });
+    expect(invest.formatRequest(run)).toContain('**Buy WETH with $5.00 on Base?**');
+    expect(invest.formatRequest(run)).toContain('- USDC → WETH (pool)');
+    expect(base.swap).not.toHaveBeenCalled();
+
+    const result = await invest.approve(run.id, USER);
+    expect(result.record).toMatchObject({ status: 'paid', transaction: TX, received: '995' });
+    expect(vi.mocked(base.swap).mock.calls[0]![3]).toBe(990n);
+    expect(vi.mocked(base.quote).mock.calls.at(-1)![2]).toBe(50);
+    expect(invest.formatResult(result)).toContain(`<https://basescan.org/tx/${TX}>`);
+    await expect(invest.approve(run.id, USER)).rejects.toThrow('already paid');
+    expect(base.swap).toHaveBeenCalledOnce();
+  });
+
+  it('fails closed for unknown tickers, strangers and empty allowlists', async () => {
+    const invest = service(venue());
+    await expect(invest.request({ ticker: 'PEPE', budgetUsd: 5 }, USER)).rejects.toThrow('not on the allowlist');
+    await expect(invest.request({ ticker: 'WETH', budgetUsd: 5 }, '999')).rejects.toThrow('not authorized');
+    await expect(service(venue(), []).request({ ticker: 'WETH', budgetUsd: 5 }, USER)).rejects.toThrow('/wallet is off');
+    const off = new AutoInvestService(store, [USER], { venues: { base: venue() } });
+    await expect(off.request({ ticker: 'WETH', budgetUsd: 5 }, USER)).rejects.toThrow('Autoinvest is off');
+    expect(off.status()).toContain('Autoinvest is off');
+  });
+
+  it('refuses budgets over the cap, long routes and costly routes', async () => {
+    await expect(service(venue()).request({ ticker: 'WETH', budgetUsd: 51 }, USER)).rejects.toThrow('cap per run');
+    await expect(service(venue()).request({ ticker: 'WETH', budgetUsd: 0 }, USER)).rejects.toThrow('above zero');
+    const hops = [
+      { from: USDC, to: MID, via: 'a' },
+      { from: MID, to: WETH, via: 'b' },
+    ];
+    await expect(service(venue({ hops })).request({ ticker: 'WETH', budgetUsd: 5, maxHops: 1 }, USER)).rejects.toThrow('2 hops, over the limit of 1');
+    expect((await service(venue({ hops })).request({ ticker: 'WETH', budgetUsd: 5 }, USER)).terms.hops).toHaveLength(2);
+    await expect(service(venue({ impactBps: 300 })).request({ ticker: 'WETH', budgetUsd: 5 }, USER)).rejects.toThrow('price impact');
+    await expect(
+      service(venue({ hops: [{ from: MID, to: WETH, via: 'a' }] })).request({ ticker: 'WETH', budgetUsd: 5 }, USER),
+    ).rejects.toThrow('does not start from USDC');
+  });
+
+  it('signs nothing when the price moved past the approved minimum', async () => {
+    let out = 1000n;
+    const base = venue({ out: () => out });
+    const invest = service(base);
+    const run = await invest.request({ ticker: 'WETH', budgetUsd: 5 }, USER);
+    out = 985n;
+    const result = await invest.approve(run.id, USER);
+    expect(result.record.status).toBe('failed');
+    expect(result.detail).toContain('price moved');
+    expect(base.swap).not.toHaveBeenCalled();
+    expect(store.spentLastDay()).toBe(0);
+  });
+
+  it('marks a signed but unconfirmed swap uncertain, and a failed one as not bought', async () => {
+    const lost = venue({
+      swap: vi.fn(async (_t, _a, _q, _f, hooks) => {
+        hooks.signing();
+        hooks.sent(TX);
+        throw new Error('timeout');
+      }),
+    });
+    const invest = service(lost);
+    const run = await invest.request({ ticker: 'WETH', budgetUsd: 30 }, USER);
+    const result = await invest.approve(run.id, USER);
+    expect(result.record).toMatchObject({ status: 'uncertain', transaction: TX });
+    expect(invest.formatResult(result)).toContain('signed but not confirmed');
+    expect(store.spentLastDay()).toBe(30_000_000);
+
+    const reverted = service(
+      venue({
+        swap: vi.fn(async (_t, _a, _q, _f, hooks) => {
+          hooks.signing();
+          throw new SwapReverted(TX);
+        }),
+      }),
+    );
+    const second = await reverted.request({ ticker: 'WETH', budgetUsd: 5 }, USER);
+    expect((await reverted.approve(second.id, USER)).record).toMatchObject({ status: 'failed', transaction: TX });
+
+    const unsigned = service(venue({ swap: vi.fn(async () => Promise.reject(new WalletError('refused'))) }));
+    const third = await unsigned.request({ ticker: 'WETH', budgetUsd: 5 }, USER);
+    expect((await unsigned.approve(third.id, USER)).record).toMatchObject({ status: 'failed', transaction: null });
+    expect(store.spentLastDay()).toBe(30_000_000);
+  });
+
+  it('shares the 24-hour cap with x402 payments, and can be cancelled', async () => {
+    const invest = service(venue());
+    const terms = { url: 'https://shop.example/a', network: 'eip155:8453', asset: USDC, payTo: MID, amount: 30_000_000, maxTimeoutSeconds: 300 };
+    store.createPayment('p1', terms, USER, 60_000);
+    expect(typeof store.claimPayment('p1', USER, 50_000_000)).toBe('object');
+    const run = await invest.request({ ticker: 'WETH', budgetUsd: 25 }, USER);
+    await expect(invest.approve(run.id, USER)).rejects.toThrow('24-hour cap');
+    expect(invest.cancel(run.id, USER)).toBe(true);
+    await expect(invest.approve(run.id, USER)).rejects.toThrow('already cancelled');
+  });
+});
+
+describe('scheduled autoinvest', () => {
+  it('buys each due target once per interval, and not while paused', async () => {
+    const base = venue();
+    const invest = service(base);
+    const now = 1_000 * HOUR;
+    const [first] = await invest.tick(now);
+    expect(first!.record).toMatchObject({ status: 'paid', requestedBy: AUTO_USER, terms: { ticker: 'DCA', amount: 10_000_000 } });
+    expect(await invest.tick(now + 23 * HOUR)).toEqual([]);
+    invest.setPaused(true, USER);
+    expect(await invest.tick(now + 25 * HOUR)).toEqual([]);
+    expect(invest.status()).toContain('**paused**');
+    invest.setPaused(false, USER);
+    expect(await invest.tick(now + 25 * HOUR)).toHaveLength(1);
+    expect(base.swap).toHaveBeenCalledTimes(2);
+    expect(() => invest.setPaused(true, '999')).toThrow('not authorized');
+    expect(await service(venue(), []).tick(now + 99 * HOUR)).toEqual([]);
+  });
+
+  it('halts a ticker after an unconfirmed swap until someone resumes it', async () => {
+    const base = venue({
+      swap: vi.fn(async (_t, _a, _q, _f, hooks) => {
+        hooks.signing();
+        throw new Error('timeout');
+      }),
+    });
+    const invest = service(base);
+    const [result] = await invest.tick(HOUR * 1000);
+    expect(result!.record.status).toBe('uncertain');
+    expect(invest.formatResult(result!)).toContain('Scheduled buying of DCA is paused');
+    expect(await invest.tick(HOUR * 2000)).toEqual([]);
+    invest.setPaused(false, USER);
+    expect(await invest.tick(HOUR * 2000)).toHaveLength(1);
+  });
+
+  it('reports a run that could not start and waits for the next interval', async () => {
+    const base = venue({ prepare: vi.fn(async () => Promise.reject(new WalletError('too little USDC'))) });
+    const invest = service(base);
+    const [result] = await invest.tick(HOUR * 1000);
+    expect(result).toMatchObject({ record: { status: 'failed' }, detail: 'too little USDC' });
+    expect(await invest.tick(HOUR * 1001)).toEqual([]);
+  });
+});
+
+describe('router calldata check', () => {
+  const abi = parseAbi([
+    'struct SwapDescriptionV2 { address srcToken; address dstToken; address[] srcReceivers; uint256[] srcAmounts; address[] feeReceivers; uint256[] feeAmounts; address dstReceiver; uint256 amount; uint256 minReturnAmount; uint256 flags; bytes permit; }',
+    'struct SwapExecutionParams { address callTarget; address approveTarget; bytes targetData; SwapDescriptionV2 desc; bytes clientData; }',
+    'function swap(SwapExecutionParams execution) payable returns (uint256 returnAmount, uint256 gasUsed)',
+  ]);
+  const owner = '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A';
+  const data = (over: Record<string, unknown> = {}) =>
+    encodeFunctionData({
+      abi,
+      functionName: 'swap',
+      args: [
+        {
+          callTarget: MID,
+          approveTarget: MID,
+          targetData: '0x',
+          clientData: '0x',
+          desc: {
+            srcToken: USDC,
+            dstToken: WETH,
+            srcReceivers: [],
+            srcAmounts: [],
+            feeReceivers: [],
+            feeAmounts: [],
+            dstReceiver: owner,
+            amount: 5_000_000n,
+            minReturnAmount: 990n,
+            flags: 0n,
+            permit: '0x',
+            ...over,
+          } as never,
+        },
+      ],
+    });
+  const expected = { usdc: USDC, token: WETH, owner, amount: 5_000_000n, floor: 990n };
+
+  it('accepts only the approved swap', () => {
+    expect(() => checkSwapCalldata(data(), expected)).not.toThrow();
+    expect(() => checkSwapCalldata(data({ dstReceiver: MID }), expected)).toThrow("does not pay Disco's wallet");
+    expect(() => checkSwapCalldata(data({ amount: 6_000_000n }), expected)).toThrow('different amount');
+    expect(() => checkSwapCalldata(data({ minReturnAmount: 989n }), expected)).toThrow('price moved');
+    expect(() => checkSwapCalldata(data({ dstToken: MID }), expected)).toThrow('different tokens');
+    expect(() => checkSwapCalldata(data({ permit: '0x01' }), expected)).toThrow('permit');
+    expect(() => checkSwapCalldata('0xa9059cbb', expected)).toThrow('not a plain swap');
+  });
+});
+
+describe('solana swap checks', () => {
+  const owner = 'AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2';
+  const usdcAccount = 'ESDXSfcVfDhPFDNqH7qMXVcC5fEiVpcQcqxuNjKYjx9m';
+  const mint = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN';
+  const target = { mint, account: associatedTokenAddress(owner, mint, 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') };
+
+  it('derives associated token accounts', () => {
+    expect(associatedTokenAddress(owner, SOLANA_USDC, 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')).toBe(usdcAccount);
+    expect(base58Encode(base58Decode(owner))).toBe(owner);
+  });
+
+  it('accepts only transactions that Disco alone pays and signs', () => {
+    const key = base58Decode(owner);
+    const message = (signers: number, payer: Buffer) =>
+      Buffer.concat([Buffer.from([0x80, signers, 0, 1, 2]), payer, Buffer.alloc(32), Buffer.alloc(40)]);
+    const tx = (count: number, body: Buffer) => Buffer.concat([Buffer.from([count]), Buffer.alloc(64 * count), body]).toString('base64');
+    expect(parseSwapTransaction(tx(1, message(1, key)), owner).message[0]).toBe(0x80);
+    expect(() => parseSwapTransaction(tx(1, message(1, Buffer.alloc(32, 7))), owner)).toThrow("Disco's wallet alone");
+    expect(() => parseSwapTransaction(tx(1, message(2, key)), owner)).toThrow("Disco's wallet alone");
+    expect(() => parseSwapTransaction(tx(2, message(1, key)), owner)).toThrow('other signers');
+  });
+
+  it('refuses simulated swaps that do more than the approved trade', () => {
+    const other = { address: 'Other1111111111111111111111111111111111111', mint: 'OtherMint', amount: 50n };
+    const before = { lamports: 1_000_000_000n, tokens: [{ address: usdcAccount, mint: SOLANA_USDC, amount: 9_000_000n }, other] };
+    const account = (tokenMint: string, amount: string, over: Record<string, unknown> = {}) => ({
+      lamports: 2_039_280,
+      data: { parsed: { info: { mint: tokenMint, owner, tokenAmount: { amount }, ...over } } },
+    });
+    const after = (over: Record<string, unknown> = {}, lamports = 997_000_000) => ({
+      wallet: { lamports },
+      tokens: new Map<string, any>([
+        [usdcAccount, account(SOLANA_USDC, '4000000')],
+        [other.address, account('OtherMint', '50')],
+        [target.account, account(mint, '1000')],
+        ...Object.entries(over),
+      ]),
+    });
+    const check = (state: ReturnType<typeof after>, floor = 990n) => checkSimulation(owner, target, before, state, 5_000_000n, floor);
+    expect(() => check(after())).not.toThrow();
+    expect(() => check(after(), 1001n)).toThrow('price moved');
+    expect(() => check(after({ [usdcAccount]: account(SOLANA_USDC, '3999999') }))).toThrow('more USDC');
+    expect(() => check(after({ [other.address]: account('OtherMint', '49') }))).toThrow('other than USDC');
+    expect(() => check(after({ [other.address]: account('OtherMint', '50', { delegate: 'x' }) }))).toThrow('controls');
+    expect(() => check(after({ [usdcAccount]: account(SOLANA_USDC, '4000000', { owner: 'thief' }) }))).toThrow('controls');
+    expect(() => check(after({ [target.account]: account(mint, '1000', { owner: 'thief' }) }))).toThrow('own token account');
+    expect(() => check(after({}, 900_000_000))).toThrow('more SOL');
+  });
+});
+
+describe('integrations.wallet.autoinvest', () => {
+  const bots = [{ name: 'disco', tokenEnv: 'TOKEN' }];
+  const parse = (autoinvest: unknown, wallet: Record<string, unknown> = {}) =>
+    parseFleet({ bots, integrations: { wallet: { ...wallet, autoinvest } } });
+
+  it('accepts targets on the three chains and rejects malformed ones', () => {
+    const targets = {
+      WETH: { chain: 'base', address: WETH, decimals: 18, auto: { budgetUsd: 5, everyHours: 24 } },
+      JUP: { chain: 'solana', address: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', decimals: 6 },
+    };
+    expect(parse({ targets, maxHops: 2, channel: '123' }).integrations?.wallet?.autoinvest?.targets).toEqual(targets);
+    expect(() => parse({ targets: { weth: targets.WETH } })).toThrow('upper-case ticker');
+    expect(() => parse({ targets: { USDC: targets.WETH } })).toThrow('other than USDC');
+    expect(() => parse({ targets: { X: { ...targets.WETH, chain: 'tron' } } })).toThrow('chain');
+    expect(() => parse({ targets: { X: { ...targets.JUP, address: WETH } } })).toThrow('address');
+    expect(() => parse({ targets: { X: { ...targets.WETH, decimals: 1.5 } } })).toThrow('decimals');
+    expect(() => parse({ targets: { X: { ...targets.WETH, auto: { budgetUsd: 51, everyHours: 24 } } } })).toThrow('auto');
+    expect(() => parse({ targets: { X: { ...targets.WETH, auto: { budgetUsd: 5, everyHours: 0 } } } })).toThrow('auto');
+    expect(() => parse({ maxHops: 9 })).toThrow('maxHops');
+    expect(() => parse({ rpcUrls: { base: 'http://plain.example' } })).toThrow('rpcUrls');
+    expect(() => parse([])).toThrow('must be an object');
+  });
+});
