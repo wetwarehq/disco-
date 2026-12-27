@@ -17,6 +17,8 @@ Usage:
     [--title T] [--description D] [--project P] [--cycle N] [--due D] [--estimate N] [--parent ID]
     [--team K] [--label L] [--comment REF] [--text T]
   disco build owner/repo "task"
+  disco invest <wallet|limits|balances|positions|orders|quote|status> [--venue V] [--asset A] [--amount AMT] [--side S] [--quote Q] [--id ID]
+  disco flip <wallet|limits|balances|orders|quote|status> [--venue V] [--asset A] [--amount AMT] [--side S] [--quote Q] [--id ID]
   disco image "prompt" [--style S] [--out FILE]
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
@@ -74,6 +76,12 @@ linear_text=
 md=
 source=
 repo=
+invest_venue=
+invest_asset=
+invest_amount=
+invest_side=
+invest_quote=
+invest_id=
 topic=
 positional_count=0
 positional_one=
@@ -200,6 +208,18 @@ while [ "$#" -gt 0 ]; do
       repo=$2
       shift 2
       ;;
+    --venue|--asset|--amount|--side|--quote|--id)
+      { [ "$command" = invest ] || [ "$command" = flip ]; } && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for invest or flip\n' "$1" >&2; exit 2; }
+      case "$1" in
+        --venue) invest_venue=$2 ;;
+        --asset) invest_asset=$2 ;;
+        --amount) invest_amount=$2 ;;
+        --side) invest_side=$2 ;;
+        --quote) invest_quote=$2 ;;
+        --id) invest_id=$2 ;;
+      esac
+      shift 2
+      ;;
     --topic)
       [ "$command" = ensemble ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --topic requires a value for ensemble' >&2; exit 2; }
       topic=$2
@@ -222,7 +242,7 @@ done
 
 expected_count=1
 case "$command" in
-  ask|research|explain|check|confirm|issue|image|video|recurse) expected_count=1 ;;
+  ask|research|explain|check|confirm|issue|image|video|recurse|invest|flip) expected_count=1 ;;
   rubric|comment|build) expected_count=2 ;;
   rubrics) expected_count=0 ;;
   linear)
@@ -302,6 +322,15 @@ case "$command" in
     append_arg feature "$positional_one"
     append_arg source "$source"
     [ -z "$repo" ] || append_arg repo "$repo"
+    ;;
+  invest|flip)
+    append_arg op "$positional_one"
+    [ -z "$invest_venue" ] || append_arg venue "$invest_venue"
+    [ -z "$invest_asset" ] || append_arg asset "$invest_asset"
+    [ -z "$invest_amount" ] || append_arg amount "$invest_amount"
+    [ -z "$invest_side" ] || append_arg side "$invest_side"
+    [ -z "$invest_quote" ] || append_arg quote "$invest_quote"
+    [ -z "$invest_id" ] || append_arg id "$invest_id"
     ;;
   ensemble)
     append_arg op "$positional_one"

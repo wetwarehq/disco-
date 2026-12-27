@@ -29,7 +29,7 @@ import {
   type EnsembleManager,
 } from '../ensemble/rooms.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
-import type { ImageInput, ImageResult } from '../tools/image.js';
+import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
@@ -43,6 +43,17 @@ import {
 } from '../tools/linear-ops.js';
 import type { LinearIntentOp } from '../tools/linear-intent.js';
 import type { GitHubBuilds } from '../tools/build.js';
+import {
+  InvestService,
+  formatApprovalMarkdown,
+  formatBalancesMarkdown,
+  formatLimitsMarkdown,
+  formatOrdersMarkdown,
+  formatPositionsMarkdown,
+  formatWalletMarkdown,
+} from '../tools/invest/index.js';
+import { assertAuthorizedUser } from '../tools/invest/policy.js';
+import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import {
@@ -492,6 +503,10 @@ export class BotClient {
       'startExploreThread' | 'getExploreThread' | 'touchExploreThread' | 'stopExploreThread'
     > | null = null,
     private routesWithoutMention: (e: Envelope) => boolean = () => false,
+    private createPromptBook: ((
+      input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle },
+    ) => Promise<{ id: string; url: string }>) | null = null,
+    private invest: InvestService | null = null,
     private ensemble: EnsembleManager | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
@@ -570,7 +585,7 @@ export class BotClient {
             return;
           }
           void this.runRollGuard(m.author.id, () =>
-            this.startRollStory(send, m.author.id, scene, 3, image?.url),
+            this.startRollStory(send, m.author.id, scene, 3, image?.url, m.channelId),
           )
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
@@ -592,8 +607,10 @@ export class BotClient {
           const imageUrl = image?.url;
           const onRollError = (error: unknown) =>
             log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) });
-          if ((!text && !imageUrl) || !this.roll) return void this.rollMessage(say, text, imageUrl).catch(onRollError);
-          return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl))
+          if ((!text && !imageUrl) || !this.roll) {
+            return void this.rollMessage(say, text, imageUrl, 8, m.channelId).catch(onRollError);
+          }
+          return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl, 8, m.channelId))
             .then(async (retryAfter) => {
               if (retryAfter !== null) await say(rollBlockedMessage(retryAfter));
             })
@@ -660,7 +677,7 @@ export class BotClient {
             return;
           }
           void this.runRollGuard(m.author.id, () =>
-            this.startRollStory(send, m.author.id, scene, 3, image?.url),
+            this.startRollStory(send, m.author.id, scene, 3, image?.url, m.channelId),
           )
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
@@ -697,6 +714,10 @@ export class BotClient {
       if (interaction.isButton()) {
         if (interaction.customId.startsWith('roll:')) {
           void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
+          return;
+        }
+        if (interaction.customId.startsWith('invest:')) {
+          void this.handleInvestButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
         if (!interaction.customId.startsWith('launch:')) return;
@@ -860,7 +881,7 @@ export class BotClient {
                 log('roll voice text send failed', { bot: this.bot.name, error: errorMessage(error) }),
             );
           };
-          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene, 3))
+          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene, 3, undefined, channel.id))
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
                 await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
@@ -890,6 +911,7 @@ export class BotClient {
     text?: string,
     imageUrl?: string,
     count = 8,
+    channelId?: string,
   ): Promise<void> {
     if (!text && !imageUrl) return void (await say('Give me text or an image to roll.'));
     if (!this.roll) {
@@ -910,6 +932,7 @@ export class BotClient {
       const oneLine = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
       await say(`\`${oneLine}\``);
     }
+    if (channelId) await this.publishPromptActivity(channelId, prompts, 'anime');
   }
 
   private async startRollStory(
@@ -918,6 +941,7 @@ export class BotClient {
     scene: string | undefined,
     count: number,
     imageUrl?: string,
+    channelId?: string,
   ): Promise<void> {
     const say = (content: string) => send({ content, allowedMentions: { parse: [] } });
     if (!scene) {
@@ -926,7 +950,7 @@ export class BotClient {
         return;
       }
       await say(ROLL_IMAGE_FALLBACK);
-      await this.rollMessage(say, undefined, imageUrl, count);
+      await this.rollMessage(say, undefined, imageUrl, count, channelId);
       return;
     }
     if (!this.rollStory) {
@@ -940,11 +964,14 @@ export class BotClient {
     }
     if (result.status === 'no-dynamic-body') {
       await say(ROLL_IMAGE_FALLBACK);
-      await this.rollMessage(say, scene, imageUrl, count);
+      await this.rollMessage(say, scene, imageUrl, count, channelId);
       return;
     }
     await send(rollBeatPayload(result.sessionId, result.beat));
-    if (result.closing) await send(rollClosingPayload(result.closing));
+    if (result.closing) {
+      await send(rollClosingPayload(result.closing));
+      if (channelId) await this.publishPromptActivity(channelId, result.closing.prompts ?? [], 'photoreal');
+    }
   }
 
   private async handleRollButton(interaction: ButtonInteraction): Promise<void> {
@@ -1030,10 +1057,18 @@ export class BotClient {
       }
       if (result.status === 'closed') {
         await send(rollClosingPayload(result.closing));
+        if (interaction.channelId) {
+          await this.publishPromptActivity(interaction.channelId, result.closing.prompts ?? [], 'photoreal');
+        }
         return;
       }
       await send(rollBeatPayload(match[1]!, result.beat));
-      if (result.closing) await send(rollClosingPayload(result.closing));
+      if (result.closing) {
+        await send(rollClosingPayload(result.closing));
+        if (interaction.channelId) {
+          await this.publishPromptActivity(interaction.channelId, result.closing.prompts ?? [], 'photoreal');
+        }
+      }
     } catch (error) {
       log('roll choice failed', { bot: this.bot.name, error: errorMessage(error) });
       await send({ content: 'The roll could not continue. Try again.', allowedMentions: { parse: [] } }).catch(
@@ -1133,7 +1168,12 @@ export class BotClient {
         const payload = rollBeatPayload(sessionId, update.beat);
         payload.components = update.closing ? [] : rollFlightButtons(sessionId);
         currentMessage = (await send(payload)) as Message;
-        if (update.closing) await send(rollClosingPayload(update.closing));
+        if (update.closing) {
+          await send(rollClosingPayload(update.closing));
+          if (interaction.channelId) {
+            await this.publishPromptActivity(interaction.channelId, update.closing.prompts ?? [], 'photoreal');
+          }
+        }
         return;
       }
       if (update.status === 'handback' && latestBeat) {
@@ -1380,6 +1420,10 @@ export class BotClient {
       await this.handleManagedLinearCommand(interaction);
       return;
     }
+    if (interaction.commandName === 'invest' || interaction.commandName === 'flip') {
+      await this.handleInvestCommand(interaction, interaction.commandName);
+      return;
+    }
 
     if (interaction.commandName === 'ask') {
       const thread = interaction.channel?.isThread() ? interaction.channel : null;
@@ -1507,7 +1551,7 @@ export class BotClient {
           }
           return interaction.followUp(payload);
         };
-        await this.startRollStory(send, interaction.user.id, scene, count, attachment?.url);
+        await this.startRollStory(send, interaction.user.id, scene, count, attachment?.url, interaction.channelId);
       });
       if (retryAfter !== null) {
         await interaction.reply({
@@ -2484,13 +2528,11 @@ export class BotClient {
           model: result.model,
           bytes: result.bytes.length,
         });
-        const channel = await this.client.channels.fetch(channelId);
-        if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-        await channel.send({
-          content: `Image prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`,
-          files: [{ attachment: result.bytes, name: `image.${result.extension}` }],
-          allowedMentions: { parse: [] },
-        });
+        await this.postRenderedImage(
+          channelId,
+          `Image prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`,
+          result,
+        );
       } catch (error) {
         log('image failed', { bot: this.bot.name, style: input.style ?? 'auto', error: errorMessage(error) });
         await this.sendChannelMessage(channelId, `image failed: ${errorMessage(error)}`).catch((sendError) =>
@@ -2499,6 +2541,20 @@ export class BotClient {
       }
     });
     if (blocked) await reply(imageBlockedMessage(blocked), true);
+  }
+
+  async postRenderedImage(
+    channelId: string,
+    content: string,
+    result: Pick<ImageResult, 'model' | 'extension' | 'bytes'>,
+  ): Promise<void> {
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+    await channel.send({
+      content,
+      files: [{ attachment: result.bytes, name: `image.${result.extension}` }],
+      allowedMentions: { parse: [] },
+    });
   }
 
   private async canGenerateMedia(channelId: string, reply: VideoReply): Promise<boolean> {
@@ -2589,7 +2645,11 @@ export class BotClient {
     if (ch?.isSendable()) await ch.sendTyping();
   }
 
-  async sendLaunch(channelId: string, app: { id: string; url: string }): Promise<void> {
+  async sendLaunch(
+    channelId: string,
+    app: { id: string; url: string },
+    content = 'Open the published app:',
+  ): Promise<void> {
     const ch = await this.client.channels.fetch(channelId);
     if (!ch?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
     let activities = false;
@@ -2603,7 +2663,24 @@ export class BotClient {
     }
     if (!activities) log('activity launch hidden', { bot: this.bot.name, appId: app.id, reason });
     const row = launchRow(app, activities);
-    await ch.send({ content: 'Open the published app:', components: [row], allowedMentions: { parse: [] } });
+    await ch.send({ content, components: [row], allowedMentions: { parse: [] } });
+  }
+
+  private async publishPromptActivity(channelId: string, prompts: string[], style: ImageStyle): Promise<void> {
+    const uniquePrompts = [...new Set(prompts.map((prompt) => prompt.trim()).filter(Boolean))].slice(0, 40);
+    if (!this.createPromptBook || uniquePrompts.length === 0) return;
+    try {
+      const app = await this.createPromptBook({
+        bot: this.bot.name,
+        channelId,
+        prompts: uniquePrompts,
+        style,
+      });
+      await this.setChannelApp?.(channelId, app.id);
+      await this.sendLaunch(channelId, app, 'Open prompts');
+    } catch (error) {
+      log('prompt book publish failed', { bot: this.bot.name, error: errorMessage(error) });
+    }
   }
 
   /** Sends chunks from `from` on. The nonce makes a retried chunk a no-op on Discord's side. */
@@ -2742,6 +2819,240 @@ export class BotClient {
       }
     } catch (error) {
       await fallback(error);
+    }
+  }
+
+  private async handleInvestCommand(interaction: ChatInputCommandInteraction, mode: InvestMode): Promise<void> {
+    if (!this.invest) {
+      await interaction.reply({
+        content: `/${mode} is not enabled on this daemon.`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    try {
+      assertAuthorizedUser(interaction.user.id, this.invest.policy);
+    } catch (error) {
+      await interaction.reply({
+        content: errorMessage(error),
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const sub = interaction.options.getSubcommand(true);
+    const isWrite = sub === 'start' || sub === 'end' || sub === 'cancel' || sub === 'pause' || sub === 'resume';
+    if ((isWrite || sub === 'status') && interaction.guildId === null) {
+      await interaction.reply({
+        content: `Refusing /${mode} ${sub} in DM / temp mode. Run this command in an authorized guild channel.`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    await interaction.deferReply({ ...(isWrite ? {} : { flags: MessageFlags.Ephemeral }) });
+    try {
+      if (sub === 'wallet') {
+        await interaction.editReply({
+          content: formatWalletMarkdown(this.invest.walletInfo()),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'limits') {
+        await interaction.editReply({
+          content: formatLimitsMarkdown(this.invest.limitsSummary()),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'pause' || sub === 'resume') {
+        this.invest.setPaused(sub === 'pause', interaction.user.id);
+        await interaction.editReply({
+          content: formatLimitsMarkdown(this.invest.limitsSummary()),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'balances') {
+        const venue = (interaction.options.getString('venue') ?? undefined) as VenueName | undefined;
+        const res = await this.invest.balances(mode, venue);
+        await interaction.editReply({
+          content: formatBalancesMarkdown(mode, res.rows, res.errors),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'positions') {
+        const res = await this.invest.positions(mode);
+        await interaction.editReply({
+          content: formatPositionsMarkdown(res.rows, res.errors),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'orders') {
+        const venue = (interaction.options.getString('venue') ?? undefined) as VenueName | undefined;
+        const res = await this.invest.orders(mode, venue);
+        await interaction.editReply({
+          content: formatOrdersMarkdown(res.rows, res.errors),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'status') {
+        const id = interaction.options.getString('id', true).trim();
+        const existing = this.invest.store.getApproval(id);
+        if (!existing || existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
+          await interaction.editReply({
+            content: `Approval "${id}" not found for your user in this channel.`,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        const { record, live } = await this.invest.checkStatus(id);
+        const extra = live ? `\nLive status: **${live.status}**${live.explorerUrl ? ` (${live.explorerUrl})` : ''}` : '';
+        await interaction.editReply({
+          content: `${formatApprovalMarkdown(record)}${extra}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'cancel') {
+        const venue = (interaction.options.getString('venue') ?? (mode === 'flip' ? 'kraken' : 'coinbase')) as VenueName;
+        const orderId = interaction.options.getString('order-id', true).trim();
+        const res = await this.invest.cancelOrder(mode, venue, orderId, interaction.user.id);
+        await interaction.editReply({
+          content: res.message,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'quote' || sub === 'start' || sub === 'end') {
+        const venue = interaction.options.getString('venue', true) as VenueName;
+        const asset = interaction.options.getString('asset', true).trim();
+        const amount = interaction.options.getString('amount', true).trim();
+        const defaultSide: TradeSide = mode === 'flip' ? 'sell' : 'buy';
+        const side = (interaction.options.getString('side') ?? defaultSide) as TradeSide;
+        const quoteAsset = (interaction.options.getString('quote') ?? 'USDC').trim();
+        const limitPrice = interaction.options.getString('limit-price')?.trim();
+        const readOnlyPreview = sub === 'quote';
+        const record = await this.invest.prepareTrade(
+          { mode, venue, side, asset, quoteAsset, amount, ...(limitPrice ? { limitPrice } : {}) },
+          { userId: interaction.user.id, channelId: interaction.channelId, readOnlyPreview },
+        );
+        if (readOnlyPreview) {
+          await interaction.editReply({
+            content: formatApprovalMarkdown(record),
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`invest:approve:${record.id}`)
+            .setLabel('Approve & Execute')
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`invest:reject:${record.id}`)
+            .setLabel('Reject')
+            .setStyle(ButtonStyle.Danger),
+        );
+        await interaction.editReply({
+          content: formatApprovalMarkdown(record),
+          components: [row],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    } catch (error) {
+      await interaction.editReply({
+        content: `/${mode} ${sub} failed: ${errorMessage(error)}`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+    }
+  }
+
+  private async handleInvestButton(interaction: ButtonInteraction): Promise<void> {
+    if (!this.invest) return;
+    const match = /^invest:(approve|reject):([a-f0-9-]{6,36})$/.exec(interaction.customId);
+    if (!match) return;
+    const [, action, id] = match as unknown as [string, 'approve' | 'reject', string];
+    if (interaction.guildId === null) {
+      await interaction.reply({
+        content: 'Refusing trade approval in DM / temp mode.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (action === 'reject') {
+      const res = this.invest.reject(id, interaction.user.id);
+      if (!res.ok) {
+        await interaction.reply({
+          content: res.reason ?? 'Unable to reject.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.update({
+        content: `${formatApprovalMarkdown(res.record!)}\n\nRejected by <@${interaction.user.id}>.`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const existing = this.invest.store.getApproval(id);
+    if (!existing) {
+      await interaction.reply({
+        content: 'Approval request not found.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
+      await interaction.reply({
+        content: 'Only the user who requested this trade in this channel can act on it.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    await interaction.deferUpdate();
+    try {
+      const { record, receipt, error } = await this.invest.approve(id, interaction.user.id);
+      if (error) {
+        await interaction.editReply({
+          content: `${formatApprovalMarkdown(record)}\n\n**Notice:** ${error}`,
+          components: [],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      const details = [
+        `Executed: **${receipt?.status ?? record.status}**`,
+        receipt?.orderId ? `Order/Tx: \`${receipt.orderId}\`` : null,
+        receipt?.explorerUrl ? `Explorer: ${receipt.explorerUrl}` : null,
+        receipt?.message ? receipt.message : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      await interaction.editReply({
+        content: `${formatApprovalMarkdown(record)}\n\n${details}`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+    } catch (error) {
+      await interaction.followUp({
+        content: `Approval failed: ${errorMessage(error)}`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
     }
   }
 

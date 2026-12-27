@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Fetch } from '../src/context/github.js';
 import type { ImageModels } from '../src/fleet/config.js';
 import type { OpenArtRun, OpenArtRunResult } from '../src/tools/openart.js';
-import { makeImage } from '../src/tools/image.js';
+import { makeImage, renderImagePrompt } from '../src/tools/image.js';
 
 const models: ImageModels = {
   photoreal: 'openart/muse-image-2',
@@ -162,5 +162,153 @@ describe('makeImage', () => {
     expect(calls[1]!.args).toContain('muse-image-2');
     expect(result.style).toBe('pseudoreal');
     expect(result.model).toBe('openart/muse-image-2');
+  });
+});
+
+describe('renderImagePrompt', () => {
+  const imageData = (mimeType = 'image/png') =>
+    `data:${mimeType};base64,${Buffer.from('rendered-image').toString('base64')}`;
+
+  it('tries image preferences in order and strips Midjourney flags before rendering', async () => {
+    const { calls: openArtCalls, run } = stubRun([{ code: 1, stdout: '', stderr: 'model busy' }]);
+    const { calls, fetchFn } = stubFetch([
+      jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: imageData() } }] } }],
+      }),
+    ]);
+
+    const result = await renderImagePrompt(
+      'cinematic film still, a marble in flight --ar 239:100 --style raw',
+      ['openart/muse-image-2', 'openrouter/google/gemini-3.1-flash-image'],
+      {
+        apiKey: 'openrouter-test-key',
+        openartToken: 'openart-token',
+        openartCredentialsPath: '/missing/credentials.json',
+        fetchFn,
+        run,
+      },
+    );
+    const request = JSON.parse(String(calls[0]!.init?.body));
+
+    expect(openArtCalls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect(request).toMatchObject({
+      model: 'google/gemini-3.1-flash-image',
+      messages: [{ role: 'user', content: 'cinematic film still, a marble in flight' }],
+      modalities: ['image', 'text'],
+    });
+    expect((calls[0]!.init?.headers as Record<string, string>).authorization).toBe(
+      'Bearer openrouter-test-key',
+    );
+    expect(result).toMatchObject({
+      model: 'openrouter/google/gemini-3.1-flash-image',
+      extension: 'png',
+      mimeType: 'image/png',
+      bytes: Buffer.from('rendered-image'),
+    });
+  });
+
+  it('strips only recognized trailing Midjourney parameters', async () => {
+    const image = () =>
+      jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: imageData() } }] } }],
+      });
+    const { calls, fetchFn } = stubFetch([image(), image(), image(), image(), image()]);
+    const prompts = [
+      'a terminal showing git log --oneline',
+      'cinematic frame of a marble --ar 2:3 --niji 6',
+      'a terminal showing git log --oneline --ar 16:9',
+      'a lighthouse at dusk --no text, logos --ar 2:3',
+      'a portrait --sref https://a.example/x.png https://b.example/y.png --v 7',
+    ];
+
+    for (const prompt of prompts) {
+      await renderImagePrompt(prompt, 'openrouter/google/gemini-3.1-flash-image', {
+        apiKey: 'openrouter-test-key',
+        fetchFn,
+      });
+    }
+
+    const renderedPrompts = calls.map(
+      (call) => JSON.parse(String(call.init?.body)).messages[0].content as string,
+    );
+    expect(renderedPrompts).toEqual([
+      'a terminal showing git log --oneline',
+      'cinematic frame of a marble',
+      'a terminal showing git log --oneline',
+      'a lighthouse at dusk',
+      'a portrait',
+    ]);
+  });
+
+  it('skips OpenArt preferences when credentials are unavailable', async () => {
+    const { calls: openArtCalls, run } = stubRun([]);
+    const { calls, fetchFn } = stubFetch([
+      jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: imageData('image/jpeg') } }] } }],
+      }),
+    ]);
+
+    const result = await renderImagePrompt(
+      'a glass marble',
+      ['openart/muse-image-2', 'openrouter/google/gemini-3-pro-image'],
+      { apiKey: 'openrouter-test-key', openartCredentialsPath: '/missing/credentials.json', fetchFn, run },
+    );
+
+    expect(openArtCalls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(result.extension).toBe('jpg');
+    expect(result.mimeType).toBe('image/jpeg');
+  });
+
+  it('uses the same OpenRouter fallback for makeImage when OpenArt credentials are absent', async () => {
+    const { calls: openArtCalls, run } = stubRun([]);
+    const { calls, fetchFn } = stubFetch([
+      jsonResponse({
+        choices: [{ message: { content: '{"style":"pseudoreal","prompt":"A marble in flight."}' } }],
+      }),
+      jsonResponse({
+        choices: [{ message: { images: [{ image_url: { url: imageData() } }] } }],
+      }),
+    ]);
+
+    const result = await makeImage(
+      { text: 'a marble in flight', style: 'pseudoreal' },
+      {
+        apiKey: 'openrouter-test-key',
+        producerModel: 'openrouter/~anthropic/claude-opus-latest',
+        models: {
+          ...models,
+          pseudoreal: ['openart/wan2-7-image', 'openrouter/google/gemini-3.1-flash-image'],
+        },
+        openartCredentialsPath: '/missing/credentials.json',
+        fetchFn,
+        run,
+      },
+    );
+
+    expect(result.model).toBe('openrouter/google/gemini-3.1-flash-image');
+    expect(result.bytes).toEqual(Buffer.from('rendered-image'));
+    expect(calls).toHaveLength(2);
+    expect(openArtCalls).toHaveLength(0);
+  });
+
+  it('throws the last provider error when every preference fails', async () => {
+    const { run } = stubRun([{ code: 1, stdout: '', stderr: 'OpenArt unavailable' }]);
+    const { fetchFn } = stubFetch([new Response('unavailable', { status: 502 })]);
+
+    await expect(
+      renderImagePrompt(
+        'a marble in flight',
+        ['openart/muse-image-2', 'openrouter/google/gemini-3.1-flash-image'],
+        {
+          apiKey: 'openrouter-test-key',
+          openartToken: 'openart-token',
+          openartCredentialsPath: '/missing/credentials.json',
+          fetchFn,
+          run,
+        },
+      ),
+    ).rejects.toThrow('OpenRouter image render HTTP 502');
   });
 });
