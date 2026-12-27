@@ -4153,8 +4153,6 @@ describe('Discord.Replies continuity', () => {
       null,
       null,
       null,
-      null,
-      null,
       summarize,
     );
     Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });

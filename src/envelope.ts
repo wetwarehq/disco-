@@ -16,6 +16,8 @@ export interface Envelope {
   /** Parent channel when the message is in a thread, else the channel itself. */
   parentChannelId: string;
   threadId: string | null;
+  /** Originating Discord message ID when triggered by a message. */
+  messageId?: string;
   userId: string;
   userName: string;
   text: string;

@@ -74,6 +74,7 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `recurse` | `feature`, `source` (`antigravity` or `prime-intellect`), optional allowed `repo` |
 | `image` | `prompt`, optional `style` |
 | `video` | `prompt`, optional `style` |
+| `emote` | `op` (`list`, `create`, `rename`, `delete`, `react`, `unreact`, `reactions`), `guild`, `name`, `emoji`, `url`, `message`, `channel` |
 
 Requests use `{"cmd":"ask","args":{"text":"..."}}` and `Authorization: Bearer $DISCO_HOOK_TOKEN`. Add an optional top-level `channel` to echo successful non-build results into Discord. Text replies default to JSON; `Accept: text/plain` returns the primary reply, report, or link. Image and video requests can use `Accept: application/octet-stream` to receive the attachment bytes with a filename and content type. Echo delivery failures are reported as `echo: "failed"` without failing the command. `HOOK_TOKEN` is host-only and is not passed to Pi, agy, or their sandboxes.
 
