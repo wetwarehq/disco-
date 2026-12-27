@@ -167,6 +167,9 @@ describe('PaymentService', () => {
     await pay.approve(first.id, USER);
     await expect(pay.approve(second.id, USER)).rejects.toThrow('24-hour cap');
     expect(payments).toHaveLength(1);
+    const day = 24 * 60 * 60 * 1000;
+    expect(store.spentLastDay(Date.now() + day)).toBe(15000);
+    expect(store.spentLastDay(Date.now() + day + 11 * 60 * 1000)).toBe(0);
   });
 
   it('refuses expired, cancelled and unauthorized approvals', async () => {

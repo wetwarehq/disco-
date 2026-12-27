@@ -48,7 +48,8 @@ function toPayment(row: PaymentRow): PaymentRecord {
   };
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** A day, plus the 10 minutes a signed payment can take to settle after approval. */
+const SPEND_WINDOW_MS = (24 * 60 + 10) * 60 * 1000;
 
 interface LinkRow {
   user_id: string;
@@ -141,7 +142,7 @@ export class WalletStore {
         `SELECT COALESCE(SUM(amount), 0) AS total FROM wallet_payments
          WHERE status IN ('paying', 'paid', 'uncertain') AND approved_at >= ?`,
       )
-      .get(now - DAY_MS) as { total: number };
+      .get(now - SPEND_WINDOW_MS) as { total: number };
     return row.total;
   }
 
