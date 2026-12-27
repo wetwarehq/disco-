@@ -69,6 +69,7 @@ function makeEnv(): Env {
   return {
     BUCKET: new MemoryBucket(),
     PUBLISH_TOKEN: token,
+    DISCO_URL: 'https://disco.getwetware.xyz',
     DISCORD_CLIENT_ID: clientId,
     ASSETS: {
       fetch: async () => new Response(shellHtml, { headers: { 'content-type': 'text/html' } }),
@@ -87,7 +88,10 @@ function authHeaders(contentType?: string): HeadersInit {
   };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe('disco-apps worker', () => {
   it('serves the default Activity shell with its client id', async () => {
@@ -263,6 +267,84 @@ describe('disco-apps worker', () => {
     expect(response.status).toBe(200);
     expect(await (env.BUCKET as MemoryBucket).text('apps/demo/index.html')).toBe('<h1>hello</h1>');
     expect((env.BUCKET as MemoryBucket).contentType('apps/demo/index.html')).toBe('text/html; charset=utf-8');
+  });
+
+  it('proxies prompt-book GET and render POST with the publishing and book tokens', async () => {
+    const env = makeEnv();
+    const upstreamFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"prompts":["a fox"],"style":"anime","renders":0,"remaining":8}', {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-upstream': 'kept' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response('{"image":"data:image/png;base64,YQ==","model":"image-model","remaining":7}', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', upstreamFetch);
+    const id = 'abcdef0123456789abcd';
+    const get = await handle(
+      req(`/api/books/${id}`, { headers: { 'x-book-token': 'private-book-token' } }),
+      env,
+    );
+    const postBody = '{"index":0}';
+    const post = await handle(
+      req(`/api/books/${id}/render`, {
+        method: 'POST',
+        headers: { 'x-book-token': 'private-book-token', 'content-type': 'application/json' },
+        body: postBody,
+      }),
+      env,
+    );
+
+    expect(get.status).toBe(200);
+    expect(get.headers.get('x-upstream')).toBe('kept');
+    expect(await get.text()).toBe('{"prompts":["a fox"],"style":"anime","renders":0,"remaining":8}');
+    expect(post.status).toBe(200);
+    expect(await post.text()).toBe('{"image":"data:image/png;base64,YQ==","model":"image-model","remaining":7}');
+    expect(upstreamFetch).toHaveBeenCalledTimes(2);
+    const [getUrl, getInit] = upstreamFetch.mock.calls[0]!;
+    expect(String(getUrl)).toBe(`https://disco.getwetware.xyz/activity/books/${id}`);
+    expect(new Headers(getInit?.headers).get('authorization')).toBe(`Bearer ${token}`);
+    expect(new Headers(getInit?.headers).get('x-book-token')).toBe('private-book-token');
+    const [postUrl, postInit] = upstreamFetch.mock.calls[1]!;
+    expect(String(postUrl)).toBe(`https://disco.getwetware.xyz/activity/books/${id}/render`);
+    expect(postInit?.method).toBe('POST');
+    expect(new Headers(postInit?.headers).get('authorization')).toBe(`Bearer ${token}`);
+    expect(new Headers(postInit?.headers).get('x-book-token')).toBe('private-book-token');
+    expect(new TextDecoder().decode(postInit?.body as Uint8Array)).toBe(postBody);
+  });
+
+  it('rejects invalid prompt-book ids, oversized POST bodies, and wrong methods', async () => {
+    const env = makeEnv();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const invalidId = await handle(req('/api/books/INVALID'), env);
+    const wrongGetMethod = await handle(
+      req('/api/books/abcdef0123456789abcd', { method: 'POST', body: '{}' }),
+      env,
+    );
+    const wrongRenderMethod = await handle(
+      req('/api/books/abcdef0123456789abcd/render'),
+      env,
+    );
+    const oversized = await handle(
+      req('/api/books/abcdef0123456789abcd/render', {
+        method: 'POST',
+        body: 'x'.repeat(1025),
+      }),
+      env,
+    );
+
+    expect(invalidId.status).toBe(400);
+    expect(wrongGetMethod.status).toBe(405);
+    expect(wrongRenderMethod.status).toBe(405);
+    expect(oversized.status).toBe(413);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('stores uploaded app bytes unchanged', async () => {

@@ -17,6 +17,7 @@
     }
   ],
   "vars": {
+    "DISCO_URL": "https://disco.getwetware.xyz",
     "DISCORD_CLIENT_ID": "1585972355900121212"
   },
   "secrets": {
