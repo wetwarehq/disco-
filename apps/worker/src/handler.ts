@@ -24,6 +24,15 @@ export interface Fetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
+export interface NotebookRoomStubLike {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface NotebookRoomNamespaceLike {
+  idFromName(name: string): unknown;
+  get(id: unknown): NotebookRoomStubLike;
+}
+
 export interface Env {
   BUCKET: R2Like;
   PUBLISH_TOKEN: string;
@@ -31,6 +40,7 @@ export interface Env {
   DISCORD_CLIENT_ID: string;
   ENSEMBLE_UPSTREAM_URL?: string;
   ASSETS?: Fetcher;
+  NOTEBOOK_ROOMS?: NotebookRoomNamespaceLike;
   UPSTREAM_FETCH?: typeof fetch;
 }
 
@@ -410,6 +420,38 @@ export async function handle(request: Request, env: Env): Promise<Response> {
         request.method === 'PUT'
           ? await putApp(request, env, pathname)
           : methodNotAllowed('PUT');
+    } else if (pathname.startsWith('/api/notebooks/')) {
+      const parts = pathname.slice('/api/notebooks/'.length).split('/');
+      const rawId = parts[0] ?? '';
+      const action = parts[1] ?? '';
+      let id: string;
+      try {
+        id = decodeURIComponent(rawId);
+      } catch {
+        id = '';
+      }
+      if (parts.length !== 2 || !validId(id) || (action !== 'ws' && action !== 'state')) {
+        response = json({ error: 'not found' }, 404);
+      } else if (request.method !== 'GET') {
+        response = methodNotAllowed('GET');
+      } else if (!env.NOTEBOOK_ROOMS) {
+        if (action === 'state') {
+          const obj = await env.BUCKET.get(`apps/${id}/notebook.json`);
+          if (!obj?.body) {
+            response = json({ error: 'not found' }, 404);
+          } else {
+            const spec = await new Response(obj.body).json();
+            response = json({ revision: 0, spec, peers: [] });
+          }
+        } else {
+          response = json({ error: 'collaborative rooms unavailable' }, 503);
+        }
+      } else {
+        const stub = env.NOTEBOOK_ROOMS.get(env.NOTEBOOK_ROOMS.idFromName(id));
+        const forwardUrl = new URL(request.url);
+        forwardUrl.searchParams.set('appId', id);
+        response = await stub.fetch(new Request(forwardUrl.toString(), request));
+      }
     } else if (pathname.startsWith('/api/books/')) {
       response = await proxyBook(request, env, pathname);
     } else if (pathname.startsWith('/api/channels/')) {

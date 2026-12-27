@@ -196,6 +196,18 @@ export const COMMANDS = [
     )
     .addStringOption((option) => option.setName('repo').setDescription('Allowed target repository, owner/repo')),
   new SlashCommandBuilder()
+    .setName('analyse')
+    .setDescription('Germinate an interactive collaborative notebook Activity (Tables, Graphs, Diagrams)')
+    .addStringOption((option) =>
+      option.setName('subject').setDescription('Question, topic, or analysis prompt').setRequired(true).setMaxLength(4000),
+    )
+    .addStringOption((option) =>
+      option.setName('target').setDescription('Optional URL, Linear issue ID, or GitHub repo/PR').setMaxLength(1000),
+    )
+    .addAttachmentOption((option) =>
+      option.setName('data').setDescription('Optional CSV, JSON, or text data attachment'),
+    ),
+  new SlashCommandBuilder()
     .setName('explore')
     .setDescription('Start an automatic conversation in a new thread')
     .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
