@@ -789,6 +789,7 @@ export async function handleHookRequest(
       'explain',
       'check',
       'confirm',
+      'analyse',
       'rubric',
       'rubrics',
       'issue',
