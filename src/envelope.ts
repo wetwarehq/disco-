@@ -16,6 +16,8 @@ export interface Envelope {
   /** Parent channel when the message is in a thread, else the channel itself. */
   parentChannelId: string;
   threadId: string | null;
+  /** Originating Discord message ID when triggered by a message. */
+  messageId?: string;
   userId: string;
   userName: string;
   text: string;
@@ -27,6 +29,8 @@ export interface Envelope {
   voice?: boolean;
   /** This turn exists only in memory and is discarded after the reply. */
   ephemeral?: boolean;
+  /** True when the message originates from a Discord private thread. */
+  privateThread?: boolean;
   /** Automatic /explore turn; queued instances can be cancelled by /stop. */
   explore?: boolean;
   /** Shared [agent]ensemble room ID propagated across delegated personas. */

@@ -4,6 +4,7 @@ import {
   ApplicationFlagsBitField,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   Client,
   ComponentType,
   EmbedBuilder,
@@ -14,6 +15,7 @@ import {
   ModalBuilder,
   PermissionFlagsBits,
   Partials,
+  ReactionType,
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
@@ -25,6 +27,7 @@ import {
 } from 'discord.js';
 import QRCode from 'qrcode';
 import type { Envelope } from '../envelope.js';
+import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { RollInput, RollMedium, RollStyle } from '../tools/roll.js';
@@ -87,6 +90,17 @@ import {
   videoCommand,
 } from './commands.js';
 import { researchFileName } from './research-file.js';
+import {
+  fetchEmojiImage,
+  findGuildEmoji,
+  formatGuildEmojiTable,
+  formatReactionsTable,
+  resolveEmoji,
+  toEmojiDataUri,
+  validateEmojiName,
+  type GuildEmojiInfo,
+  type ReactionInfo,
+} from './emote.js';
 import { collectReplyChain, type ReplySummarizer } from './reply-chain.js';
 import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
@@ -460,6 +474,7 @@ export function personaForUsername(username: string, personas: PersonaConfig[]):
 export function toEnvelope(bot: string, m: Message): Envelope {
   const thread = m.channel.isThread() ? m.channel : null;
   const isDm = m.guildId === null;
+  const isPrivateThread = thread?.type === ChannelType.PrivateThread;
   return {
     id: `${bot}:${m.id}`,
     bot,
@@ -467,11 +482,13 @@ export function toEnvelope(bot: string, m: Message): Envelope {
     channelId: m.channelId,
     parentChannelId: thread?.parentId ?? m.channelId,
     threadId: thread?.id ?? null,
+    messageId: m.id,
     userId: m.author.id,
     userName: m.author.username,
     text: isDm ? stripDotPrefix(m.cleanContent) : m.cleanContent,
     attachments: [...m.attachments.values()].map((a) => ({ name: a.name, url: a.url, contentType: a.contentType ?? undefined })),
     ...(isDm ? { ephemeral: true } : {}),
+    ...(isPrivateThread ? { privateThread: true } : {}),
     hops: 0,
   };
 }
@@ -625,6 +642,7 @@ export class BotClient {
     private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
     private wallet: WalletService | null = null,
     private replySummarizer: ReplySummarizer | null = null,
+    private memory: MemoryService | null = null,
     private luma: LumaClient | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
@@ -633,12 +651,15 @@ export class BotClient {
     this.client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildExpressions,
         GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.DirectMessages,
+        GatewayIntentBits.DirectMessageReactions,
         GatewayIntentBits.GuildVoiceStates,
       ],
-      partials: [Partials.Channel],
+      partials: [Partials.Channel, Partials.Message, Partials.Reaction],
     });
     prettifyOutgoing(this.client.rest);
     this.client.once(Events.ClientReady, (ready) => {
@@ -1763,6 +1784,443 @@ export class BotClient {
   }
 
 
+  private async handleMemoryCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!this.memory) {
+      await interaction.reply({ content: 'Memory is not configured.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const sub = interaction.options.getSubcommand();
+    const defaultUserNs = `user:${interaction.user.id}`;
+    const currentChannelNs = `channel:${interaction.channelId}`;
+    const parentChannelId =
+      interaction.channel?.isThread() && interaction.channel.parentId
+        ? interaction.channel.parentId
+        : interaction.channelId;
+    const parentChannelNs = `channel:${parentChannelId}`;
+    const rawNs = interaction.options.getString('namespace')?.trim().toLowerCase();
+    const ns = rawNs || defaultUserNs;
+    const isAdmin =
+      interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ||
+      interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+      false;
+    const allowedNamespaces = new Set([defaultUserNs, currentChannelNs, parentChannelNs]);
+    if (rawNs && !isAdmin && !allowedNamespaces.has(rawNs)) {
+      await interaction.reply({
+        content: `Namespace \`${rawNs}\` is restricted. You can only access \`${defaultUserNs}\` or the current channel namespace.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    try {
+      if (sub === 'add') {
+        const content = interaction.options.getString('content', true).trim();
+        const instant = interaction.options.getBoolean('instant');
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const result = await this.memory.add(ns, {
+          content,
+          ...(instant !== null ? { dreaming: instant ? 'instant' : 'dynamic' } : {}),
+        });
+        await interaction.editReply(
+          `Added to \`${result.namespace}\` (\`${result.docId}\`, root \`${result.root.slice(0, 12)}\`, extracted ${result.extractedCount}).`,
+        );
+        return;
+      }
+      if (sub === 'search') {
+        const query = interaction.options.getString('query', true).trim();
+        const mode = (interaction.options.getString('mode') ?? 'hybrid') as SearchMode;
+        const namespaces = rawNs ? [rawNs] : [defaultUserNs, currentChannelNs];
+        const results = this.memory.search(namespaces, { query, mode, limit: 8, includeRelated: true });
+        const body = results.length
+          ? results.map((r) => `- **[${r.kind}]** \`${r.vid.slice(0, 10)}\` ${r.text}`).join('\n')
+          : 'No matching memories.';
+        await interaction.reply({ content: body.slice(0, 1900), flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (sub === 'profile') {
+        const prof = this.memory.profile(ns);
+        const lines = [
+          `**Profile** \`${prof.namespace}\` (root \`${prof.root.slice(0, 12)}\`)`,
+          ...(prof.static.length ? ['**Static:**', ...prof.static.slice(0, 10).map((m) => `- \`${m.vid.slice(0, 10)}\` ${m.memory}`)] : []),
+          ...(prof.dynamic.length ? ['**Dynamic:**', ...prof.dynamic.slice(0, 10).map((m) => `- \`${m.vid.slice(0, 10)}\` ${m.memory}`)] : []),
+        ];
+        if (lines.length === 1) lines.push('No memories projected yet.');
+        await interaction.reply({ content: lines.join('\n').slice(0, 1900), flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (sub === 'forget') {
+        const target = interaction.options.getString('target', true).trim();
+        const apply = interaction.options.getBoolean('apply') ?? false;
+        const direct = this.memory.forget(ns, [target], 'slash_forget');
+        if (direct.count > 0) {
+          await interaction.reply({
+            content: `Forgot ${direct.count} memory(ies) in \`${direct.namespace}\` (root \`${direct.root.slice(0, 12)}\`).`,
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const matched = this.memory.forgetMatching(ns, target, { dryRun: !apply });
+        const preview = matched.matches.slice(0, 8).map((m) => `\`${m.vid.slice(0, 10)}\``).join(', ');
+        await interaction.reply({
+          content: apply
+            ? `Forgot ${matched.count} memory(ies) in \`${matched.namespace}\` (root \`${matched.root.slice(0, 12)}\`).`
+            : `Dry-run matched ${matched.count} memory(ies) in \`${matched.namespace}\`${preview ? `: ${preview}` : ''}. Pass \`apply:true\` to commit tombstone.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      if (sub === 'root') {
+        const stats = this.memory.stats(ns);
+        await interaction.reply({
+          content: `**DAH** \`${ns}\` · root \`${(stats.root ?? '').slice(0, 16)}\` · docs=${stats.documents} · memories=${stats.memories} · edges=${stats.edges} · steps=${stats.steps}`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply(`Memory error: ${msg}`);
+      } else {
+        await interaction.reply({ content: `Memory error: ${msg}`, flags: MessageFlags.Ephemeral });
+      }
+    }
+  }
+
+  private toGuildEmojiInfo(emoji: {
+    id: string;
+    name: string | null;
+    animated: boolean | null;
+    available?: boolean | null;
+    managed?: boolean | null;
+    imageURL?: () => string;
+    toString(): string;
+  }): GuildEmojiInfo {
+    const name = emoji.name ?? emoji.id;
+    const animated = emoji.animated === true;
+    const format = `<${animated ? 'a' : ''}:${name}:${emoji.id}>`;
+    const url =
+      typeof emoji.imageURL === 'function'
+        ? emoji.imageURL()
+        : `https://cdn.discordapp.com/emojis/${emoji.id}.${animated ? 'gif' : 'webp'}`;
+    return {
+      id: emoji.id,
+      name,
+      animated,
+      format,
+      url,
+      available: emoji.available !== false,
+      managed: emoji.managed === true,
+    };
+  }
+
+  async listGuildEmojis(guildId: string): Promise<GuildEmojiInfo[]> {
+    const guild = await this.client.guilds.fetch(guildId);
+    const fetched = await guild.emojis.fetch();
+    return [...fetched.values()].map((emoji) => this.toGuildEmojiInfo(emoji));
+  }
+
+  async createGuildEmoji(
+    guildId: string,
+    opts: { name: string; image: Buffer | string; reason?: string },
+  ): Promise<GuildEmojiInfo> {
+    const name = validateEmojiName(opts.name);
+    const guild = await this.client.guilds.fetch(guildId);
+    const attachment =
+      typeof opts.image === 'string'
+        ? (() => fetchEmojiImage(opts.image).then(({ bytes, contentType }) => toEmojiDataUri(bytes, contentType)))()
+        : toEmojiDataUri(opts.image);
+    const created = await guild.emojis.create({
+      attachment: await attachment,
+      name,
+      ...(opts.reason ? { reason: opts.reason } : {}),
+    });
+    return this.toGuildEmojiInfo(created);
+  }
+
+  async renameGuildEmoji(
+    guildId: string,
+    emojiRef: string,
+    newName: string,
+    reason?: string,
+  ): Promise<GuildEmojiInfo> {
+    const name = validateEmojiName(newName);
+    const guild = await this.client.guilds.fetch(guildId);
+    const fetched = await guild.emojis.fetch();
+    const infos = [...fetched.values()].map((emoji) => this.toGuildEmojiInfo(emoji));
+    const match = findGuildEmoji(emojiRef, infos);
+    if (!match) throw new Error(`Custom emoji "${emojiRef}" not found in this server.`);
+    const target = fetched.get(match.id);
+    if (!target) throw new Error(`Custom emoji "${emojiRef}" not found in this server.`);
+    const updated = await target.edit({ name, ...(reason ? { reason } : {}) });
+    return this.toGuildEmojiInfo(updated);
+  }
+
+  async deleteGuildEmoji(guildId: string, emojiRef: string, reason?: string): Promise<GuildEmojiInfo> {
+    const guild = await this.client.guilds.fetch(guildId);
+    const fetched = await guild.emojis.fetch();
+    const infos = [...fetched.values()].map((emoji) => this.toGuildEmojiInfo(emoji));
+    const match = findGuildEmoji(emojiRef, infos);
+    if (!match) throw new Error(`Custom emoji "${emojiRef}" not found in this server.`);
+    const target = fetched.get(match.id);
+    if (!target) throw new Error(`Custom emoji "${emojiRef}" not found in this server.`);
+    const snapshot = this.toGuildEmojiInfo(target);
+    await target.delete(reason);
+    return snapshot;
+  }
+
+  private async fetchChannelMessage(channelId: string, messageId?: string): Promise<Message> {
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel || !channel.isTextBased() || !('messages' in channel)) {
+      throw new Error('Channel does not support messages.');
+    }
+    if (messageId) {
+      const trimmed = messageId.trim();
+      if (!/^\d{17,22}$/.test(trimmed)) throw new Error('Invalid message ID.');
+      return channel.messages.fetch(trimmed);
+    }
+    const recent = await channel.messages.fetch({ limit: 1 });
+    const latest = recent.first();
+    if (!latest) throw new Error('No messages found in this channel.');
+    return latest;
+  }
+
+  async getMessageReactions(channelId: string, messageId?: string, includeUsers = false): Promise<ReactionInfo[]> {
+    const message = await this.fetchChannelMessage(channelId, messageId);
+    const reactions = [...message.reactions.cache.values()];
+    const results: ReactionInfo[] = [];
+    for (const reaction of reactions) {
+      const emoji = reaction.emoji;
+      const display = emoji.id
+        ? `<${emoji.animated ? 'a' : ''}:${emoji.name ?? emoji.id}:${emoji.id}>`
+        : (emoji.name ?? emoji.toString());
+      let users: string[] | undefined;
+      if (includeUsers) {
+        const byId = new Map<string, string>();
+        const hasNormal = reaction.countDetails ? reaction.countDetails.normal > 0 : true;
+        const hasBurst = (reaction.countDetails?.burst ?? 0) > 0;
+        let fetchedAny = false;
+        if (hasNormal) {
+          const normalUsers = await reaction.users
+            .fetch({ type: ReactionType.Normal, limit: 25 })
+            .catch(() => null);
+          if (normalUsers) {
+            fetchedAny = true;
+            for (const [id, u] of normalUsers.entries()) byId.set(u.id ?? id, u.username);
+          }
+        }
+        if (hasBurst) {
+          const burstUsers = await reaction.users
+            .fetch({ type: ReactionType.Burst, limit: 25 })
+            .catch(() => null);
+          if (burstUsers) {
+            fetchedAny = true;
+            for (const [id, u] of burstUsers.entries()) byId.set(u.id ?? id, u.username);
+          }
+        }
+        if (fetchedAny) {
+          users = [...byId.values()];
+        }
+      }
+      results.push({
+        emoji: display,
+        id: emoji.id ?? null,
+        name: emoji.name ?? null,
+        animated: emoji.animated === true,
+        count: reaction.count,
+        me: reaction.me,
+        ...(users ? { users } : {}),
+      });
+    }
+    return results;
+  }
+
+  async reactToMessage(
+    channelId: string,
+    messageId: string | undefined,
+    emojiInput: string,
+  ): Promise<{ emoji: string; messageId: string }> {
+    const message = await this.fetchChannelMessage(channelId, messageId);
+    const guildEmojis = message.guildId ? await this.listGuildEmojis(message.guildId).catch(() => []) : [];
+    const { identifier, display } = resolveEmoji(emojiInput, guildEmojis);
+    await message.react(identifier);
+    return { emoji: display, messageId: message.id };
+  }
+
+  async unreactFromMessage(
+    channelId: string,
+    messageId: string | undefined,
+    emojiInput: string,
+    userId?: string,
+  ): Promise<{ emoji: string; messageId: string }> {
+    const message = await this.fetchChannelMessage(channelId, messageId);
+    const guildEmojis = message.guildId ? await this.listGuildEmojis(message.guildId).catch(() => []) : [];
+    const { identifier, id, display } = resolveEmoji(emojiInput, guildEmojis, { allowBareId: true });
+    const targetUserId = userId ?? this.client.user?.id;
+    if (!targetUserId) throw new Error('Bot user is not ready.');
+    const lookupKey = id ?? identifier;
+    const reaction =
+      message.reactions.resolve(lookupKey) ??
+      [...message.reactions.cache.values()].find((r) =>
+        id ? r.emoji.id === id : r.emoji.name === identifier || r.emoji.toString() === display,
+      );
+    if (!reaction) {
+      throw new Error(`Reaction ${display} was not found on message \`${message.id}\`.`);
+    }
+    await reaction.users.remove(targetUserId);
+    const resolvedDisplay = reaction.emoji.id
+      ? `<${reaction.emoji.animated ? 'a' : ''}:${reaction.emoji.name ?? reaction.emoji.id}:${reaction.emoji.id}>`
+      : display;
+    return { emoji: resolvedDisplay, messageId: message.id };
+  }
+
+  private async handleEmoteCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const sub = interaction.options.getSubcommand(true);
+    const guildWrite = sub === 'create' || sub === 'rename' || sub === 'delete';
+    const messageOp = sub === 'react' || sub === 'unreact' || sub === 'reactions';
+    if (messageOp && interaction.guildId) {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.ReadMessageHistory)) {
+        await interaction.reply({
+          content: 'You need the **Read Message History** permission to access message reactions here.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    }
+    if (sub === 'list' || guildWrite) {
+      if (!interaction.guildId) {
+        await interaction.reply({
+          content: 'Server emoji commands only work inside a server.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (guildWrite) {
+        const requiredPerm =
+          sub === 'create'
+            ? PermissionFlagsBits.CreateGuildExpressions
+            : PermissionFlagsBits.ManageGuildExpressions;
+        const permLabel = sub === 'create' ? 'Create Expressions' : 'Manage Expressions';
+        if (!interaction.memberPermissions?.has(requiredPerm)) {
+          await interaction.reply({
+            content: `You need the **${permLabel}** permission to ${sub === 'create' ? 'create' : 'modify'} server emojis.`,
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        if (!interaction.appPermissions?.has(requiredPerm)) {
+          await interaction.reply({
+            content: `I need the **${permLabel}** permission to ${sub === 'create' ? 'create' : 'modify'} server emojis.`,
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+      }
+    }
+
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      if (sub === 'list') {
+        const emojis = await this.listGuildEmojis(interaction.guildId!);
+        const parts = chunk(formatGuildEmojiTable(emojis), DISCORD_LIMIT);
+        await interaction.editReply({ content: parts[0]!, allowedMentions: { parse: [] } });
+        for (const part of parts.slice(1)) {
+          await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        }
+        return;
+      }
+      if (sub === 'create') {
+        const name = interaction.options.getString('name', true);
+        const attachment = interaction.options.getAttachment('image');
+        const url = interaction.options.getString('url');
+        const source = attachment?.url ?? url;
+        if (!source) {
+          await interaction.editReply({
+            content: 'Provide either an `image` attachment or a public HTTPS `url`.',
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        const created = await this.createGuildEmoji(interaction.guildId!, {
+          name,
+          image: source,
+          reason: `Created via /emote by ${interaction.user.username}`,
+        });
+        await interaction.editReply({
+          content: `Created emoji ${created.format} (\`:${created.name}:\`, ID \`${created.id}\`).`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'rename') {
+        const emojiRef = interaction.options.getString('emoji', true);
+        const newName = interaction.options.getString('name', true);
+        const updated = await this.renameGuildEmoji(
+          interaction.guildId!,
+          emojiRef,
+          newName,
+          `Renamed via /emote by ${interaction.user.username}`,
+        );
+        await interaction.editReply({
+          content: `Renamed emoji to ${updated.format} (\`:${updated.name}:\`, ID \`${updated.id}\`).`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'delete') {
+        const emojiRef = interaction.options.getString('emoji', true);
+        const deleted = await this.deleteGuildEmoji(
+          interaction.guildId!,
+          emojiRef,
+          `Deleted via /emote by ${interaction.user.username}`,
+        );
+        await interaction.editReply({
+          content: `Deleted emoji \`:${deleted.name}:\` (ID \`${deleted.id}\`).`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'react') {
+        const emoji = interaction.options.getString('emoji', true);
+        const messageId = interaction.options.getString('message') ?? undefined;
+        const result = await this.reactToMessage(interaction.channelId, messageId, emoji);
+        await interaction.editReply({
+          content: `Reacted with ${result.emoji} on message \`${result.messageId}\`.`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'unreact') {
+        const emoji = interaction.options.getString('emoji', true);
+        const messageId = interaction.options.getString('message') ?? undefined;
+        const result = await this.unreactFromMessage(interaction.channelId, messageId, emoji);
+        await interaction.editReply({
+          content: `Removed reaction ${result.emoji} from message \`${result.messageId}\`.`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'reactions') {
+        const messageId = interaction.options.getString('message') ?? undefined;
+        const reactions = await this.getMessageReactions(interaction.channelId, messageId, true);
+        const parts = chunk(formatReactionsTable(reactions), DISCORD_LIMIT);
+        await interaction.editReply({ content: parts[0]!, allowedMentions: { parse: [] } });
+        for (const part of parts.slice(1)) {
+          await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        }
+        return;
+      }
+    } catch (error) {
+      await interaction.editReply({
+        content: errorMessage(error),
+        allowedMentions: { parse: [] },
+      });
+    }
+  }
+
   private async handleWalletCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const sub = interaction.options.getSubcommand(true);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -1894,6 +2352,11 @@ export class BotClient {
   }
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (interaction.commandName === 'emote') {
+      await this.handleEmoteCommand(interaction);
+      return;
+    }
+
     if (interaction.commandName === 'explore') {
       await this.handleExploreCommand(interaction);
       return;
@@ -1911,6 +2374,11 @@ export class BotClient {
 
     if (interaction.commandName === 'event') {
       await this.handleEventCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'memory') {
+      await this.handleMemoryCommand(interaction);
       return;
     }
 

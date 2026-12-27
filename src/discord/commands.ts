@@ -412,6 +412,149 @@ export const COMMANDS = [
         .addStringOption((o) => o.setName('message').setDescription('Optional note emailed to guest').setMaxLength(500)),
     )
     .addSubcommand((sub) => sub.setName('calendar').setDescription('Show connected Luma calendar info')),
+  new SlashCommandBuilder()
+    .setName('memory')
+    .setDescription('Join-semilattice DAH memory graph (add, search, profile, forget, root)')
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('add')
+        .setDescription('Add a document/fact to memory')
+        .addStringOption((option) =>
+          option.setName('content').setDescription('Fact or document content').setRequired(true).setMaxLength(4000),
+        )
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
+        )
+        .addBooleanOption((option) =>
+          option.setName('instant').setDescription('Extract memories immediately instead of dynamic batching'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('search')
+        .setDescription('Search memories and document chunks')
+        .addStringOption((option) =>
+          option.setName('query').setDescription('Search query').setRequired(true).setMaxLength(500),
+        )
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to composite user + channel)'),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('mode')
+            .setDescription('Retrieval mode')
+            .addChoices(
+              { name: 'Hybrid', value: 'hybrid' },
+              { name: 'Memories', value: 'memories' },
+              { name: 'Chunks', value: 'chunks' },
+            ),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('profile')
+        .setDescription('Show projected static + dynamic memory profile')
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('forget')
+        .setDescription('Soft-forget a memory by ID/vid prefix or query')
+        .addStringOption((option) =>
+          option.setName('target').setDescription('Memory vid/id prefix or topic query').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
+        )
+        .addBooleanOption((option) =>
+          option.setName('apply').setDescription('Apply semantic forget (default false = dry-run preview)'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('root')
+        .setDescription('Show join-semilattice DAH root and graph stats')
+        .addStringOption((option) =>
+          option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
+        ),
+    ),
+  new SlashCommandBuilder()
+    .setName('emote')
+    .setDescription('Read and write server emojis and message reactions')
+    .addSubcommand((subcommand) =>
+      subcommand.setName('list').setDescription('List custom emojis in this server'),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('create')
+        .setDescription('Create a custom server emoji from an attachment or HTTPS image URL')
+        .addStringOption((option) =>
+          option
+            .setName('name')
+            .setDescription('Emoji name (2–32 letters, digits, or underscores)')
+            .setRequired(true)
+            .setMinLength(2)
+            .setMaxLength(32),
+        )
+        .addAttachmentOption((option) => option.setName('image').setDescription('Image file (PNG, JPEG, GIF, or WebP, max 256 KB)'))
+        .addStringOption((option) => option.setName('url').setDescription('Public HTTPS image URL (max 256 KB)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('rename')
+        .setDescription('Rename a custom server emoji')
+        .addStringOption((option) =>
+          option.setName('emoji').setDescription('Existing emoji name, :name:, <:name:id>, or ID').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('name')
+            .setDescription('New emoji name (2–32 letters, digits, or underscores)')
+            .setRequired(true)
+            .setMinLength(2)
+            .setMaxLength(32),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('delete')
+        .setDescription('Delete a custom server emoji')
+        .addStringOption((option) =>
+          option.setName('emoji').setDescription('Emoji name, :name:, <:name:id>, or ID').setRequired(true),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('react')
+        .setDescription('Add an emoji reaction to a message')
+        .addStringOption((option) =>
+          option.setName('emoji').setDescription('Unicode emoji, :name:, <:name:id>, or emoji ID').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option.setName('message').setDescription('Target message ID (defaults to the latest message in this channel)'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('unreact')
+        .setDescription("Remove the bot's emoji reaction from a message")
+        .addStringOption((option) =>
+          option.setName('emoji').setDescription('Unicode emoji, :name:, <:name:id>, or emoji ID').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option.setName('message').setDescription('Target message ID (defaults to the latest message in this channel)'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('reactions')
+        .setDescription('List emoji reactions on a message')
+        .addStringOption((option) =>
+          option.setName('message').setDescription('Target message ID (defaults to the latest message in this channel)'),
+        ),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {

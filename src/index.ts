@@ -9,13 +9,17 @@ import { ephemeralFrontendResponse, isFrontend, saveSnapshot, withFrontendSandbo
 import { publishPromptBook as publishPromptBookApp } from './apps/prompt-book.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
+import { formatGuildEmojisContext, parseEmoteDirectives } from './discord/emote.js';
 import { createReplySummarizer } from './discord/reply-chain.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
 import { createWorkspaceProvider } from './ensemble/workspace.js';
+import { MemoryService } from './memory/index.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
+import { ThreadSheafService } from './sheaf/index.js';
+import { SheafStore } from './sheaf/store.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
 import { applyKeystore } from './keystore/store.js';
@@ -97,7 +101,23 @@ const publishEnsembleSurface = rt.appsToken
       return { id: published.id, url: published.url };
     }
   : null;
-const gate = new ContextGate(rt, fleet);
+const sheafService = new ThreadSheafService({
+  store: new SheafStore(join(rt.dataDir, 'sheaf.db')),
+  config: fleet.integrations?.sheaf,
+  openrouterApiKey: rt.openrouterApiKey,
+});
+const memoryService =
+  fleet.integrations?.memory?.enabled === false
+    ? null
+    : new MemoryService({
+        dbPath: join(rt.dataDir, 'memory.db'),
+        config: fleet.integrations?.memory,
+        ...(rt.openrouterApiKey ? { openrouterApiKey: rt.openrouterApiKey } : {}),
+        defaultModel:
+          fleet.integrations?.memory?.model ??
+          (fleet.defaults.models?.conversation ?? fleet.defaults.model).replace(/^openrouter\//, ''),
+      });
+const gate = new ContextGate(rt, fleet, fetch, sheafService, memoryService);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
 const lumaConfig = fleet.integrations?.luma;
 const lumaClient = rt.lumaApiKey
@@ -453,6 +473,7 @@ const bots = new Map(
       analyseRunner,
       walletService,
       replySummarizer,
+      memoryService,
       lumaClient,
     );
     return [b.name, bot] as const;
@@ -473,14 +494,34 @@ async function deliverText(job: Job, text: string, from: number, onSent: (n: num
 async function deliver(job: Job, text: string, from: number): Promise<void> {
   await deliverText(job, text, from, (n) => queue.markSent(job.rowid, n));
   queue.done(job.rowid);
+  const e = job.envelope;
+  if (!e.ephemeral && !e.privateThread && !e.voice && e.guildId) {
+    void sheafService.updateThread(e, text).catch((err) => {
+      log('sheaf update failed', {
+        thread: e.threadId ?? e.channelId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
 }
 
 async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model, effort: r.effort });
+  const emojiBot = bots.get(e.bot);
+  const emoteContext =
+    e.guildId && emojiBot
+      ? await emojiBot
+          .listGuildEmojis(e.guildId)
+          .then((emojis) => [formatGuildEmojisContext(emojis)])
+          .catch(() => [])
+      : [];
   if (e.ephemeral) {
     const frontendResponse = ephemeralFrontendResponse(r.task);
     if (frontendResponse) return { text: frontendResponse };
-    const prompt = await gate.prompt(e, r, { delegate: false });
+    const prompt = await gate.prompt(e, r, {
+      delegate: false,
+      ...(emoteContext.length ? { turnContext: emoteContext } : {}),
+    });
     const text = await withFallback(
       (model) =>
         runHarness(rt, r.harness, {
@@ -537,6 +578,7 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
         turnContext: [
           'This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.',
           ...roomContext,
+          ...emoteContext,
         ],
       });
       const text = await withFallback(
@@ -608,9 +650,10 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
+  const turnContext = [...roomContext, ...emoteContext];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
-    ...(roomContext.length ? { turnContext: roomContext } : {}),
+    ...(turnContext.length ? { turnContext } : {}),
   });
   const text = await withFallback(
     (model) =>
@@ -661,12 +704,59 @@ async function run(job: Job): Promise<void> {
     const parsed = !e.ephemeral && e.persona === undefined && r.bot.personas?.length
       ? parseDelegations(result.text, r.bot.personas)
       : { visible: result.text, delegations: [] };
-    const visible = parsed.visible;
+    const emoted = parseEmoteDirectives(parsed.visible);
+    const visible = emoted.visible;
     const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
-    if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
-    await deliver(job, text, 0);
+    if (e.voice && visible) void bot.say(e.channelId, visible, e.ephemeral);
+    let appliedDirectives = 0;
+    if (emoted.directives.length && e.messageId) {
+      for (const directive of emoted.directives) {
+        try {
+          if (directive.kind === 'react') {
+            await bot.reactToMessage(e.channelId, e.messageId, directive.emoji);
+          } else {
+            await bot.unreactFromMessage(e.channelId, e.messageId, directive.emoji);
+          }
+          appliedDirectives += 1;
+        } catch (error) {
+          log('emote directive failed', {
+            bot: e.bot,
+            kind: directive.kind,
+            emoji: directive.emoji,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+    if (text.trim() || emoted.directives.length === 0) {
+      await deliver(job, text, 0);
+    } else if (appliedDirectives > 0) {
+      queue.done(job.rowid);
+    } else {
+      const fallback = 'Could not apply the requested emoji reaction to this message.';
+      queue.setResponse(job.rowid, fallback);
+      await deliver(job, fallback, 0);
+    }
+    if (memoryService && !e.ephemeral) {
+      void memoryService
+        .ingestTurn({
+          userId: e.userId,
+          channelId: e.channelId,
+          turnId: e.id,
+          userName: e.userName,
+          userText: e.text,
+          assistantText: visible,
+          ephemeral: e.ephemeral,
+        })
+        .catch((error) => {
+          log('memory ingest failed', {
+            id: e.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
     let activeRoom = e.ephemeral
       ? null
       : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
@@ -858,8 +948,11 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       rubric: rubricRunner,
       listRubrics,
       ensemble,
+      memory: memoryService,
+      sheaf: sheafService,
       publishEnsembleSurface,
       luma: lumaClient,
+      emote: bots.get(firstBotName)!,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),
@@ -899,7 +992,9 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       if (!httpServer) return resolve();
       httpServer.close(() => resolve());
     });
-    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
+    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp, sheafService.flush())).finally(() => {
+      sheafService.close();
+      memoryService?.close();
       ensemble.closeDb();
       queue.close();
       walletService.close();

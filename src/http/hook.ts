@@ -6,7 +6,9 @@ import {
   formatEnsembleRoomList,
   type EnsembleManager,
 } from '../ensemble/rooms.js';
+import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { FleetConfig } from '../fleet/config.js';
+import type { ThreadSheafService } from '../sheaf/index.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -44,6 +46,12 @@ import type { PaymentRecord } from '../tools/wallet/store.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
+import {
+  formatGuildEmojiTable,
+  formatReactionsTable,
+  type GuildEmojiInfo,
+  type ReactionInfo,
+} from '../discord/emote.js';
 import { runHttpAsk, type HttpAskDeps } from './ask.js';
 import { authorized, HttpError, MAX_BODY, readJson, sendJson } from './shared.js';
 
@@ -62,6 +70,16 @@ type HookResearch = (subject: string, options?: ResearchOptions) => Promise<Pars
 type HookRubric = (name: string, target: string) => Promise<RubricResult | null>;
 type HookFile = { attachment: Buffer; name: string };
 
+export interface HookEmote {
+  listGuildEmojis(guildId: string): Promise<GuildEmojiInfo[]>;
+  createGuildEmoji(guildId: string, opts: { name: string; image: Buffer | string; reason?: string }): Promise<GuildEmojiInfo>;
+  renameGuildEmoji(guildId: string, emojiRef: string, newName: string, reason?: string): Promise<GuildEmojiInfo>;
+  deleteGuildEmoji(guildId: string, emojiRef: string, reason?: string): Promise<GuildEmojiInfo>;
+  getMessageReactions(channelId: string, messageId?: string, includeUsers?: boolean): Promise<ReactionInfo[]>;
+  reactToMessage(channelId: string, messageId: string | undefined, emojiInput: string): Promise<{ emoji: string; messageId: string }>;
+  unreactFromMessage(channelId: string, messageId: string | undefined, emojiInput: string, userId?: string): Promise<{ emoji: string; messageId: string }>;
+}
+
 export interface HookDeps {
   token?: string;
   research: HookResearch | null;
@@ -79,8 +97,11 @@ export interface HookDeps {
   rubric: HookRubric | null;
   listRubrics: (() => Promise<RubricDef[]>) | null;
   ensemble?: EnsembleManager | null;
+  memory?: MemoryService | null;
+  sheaf?: ThreadSheafService | null;
   publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   luma?: LumaClient | null;
+  emote?: HookEmote | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
 }
@@ -1141,6 +1162,242 @@ async function runCommand(
     throw new HttpError(400, `unknown ensemble op "${op}"`);
   }
 
+  if (cmd === 'memory') {
+    if (!deps.memory) throw new HttpError(503, 'memory is not configured');
+    const op = typeof args.op === 'string' && args.op.trim() ? args.op.trim().toLowerCase() : 'stats';
+    const namespace = typeof args.namespace === 'string' && args.namespace.trim() ? args.namespace.trim() : undefined;
+    try {
+      if (op === 'add') {
+        if (!namespace) throw new HttpError(400, 'memory add requires namespace');
+        const content = typeof args.content === 'string' ? args.content.trim() : '';
+        if (!content) throw new HttpError(400, 'memory add requires content');
+        const dreaming =
+          args.dreaming === 'instant' || args.dreaming === 'dynamic' ? args.dreaming : undefined;
+        const result = await deps.memory.add(namespace, {
+          content,
+          ...(typeof args.id === 'string' && args.id.trim() ? { id: args.id.trim() } : {}),
+          ...(typeof args.title === 'string' && args.title.trim() ? { title: args.title.trim() } : {}),
+          ...(dreaming ? { dreaming } : {}),
+        });
+        const primary = `Added document \`${result.docId}\` to \`${result.namespace}\` (root \`${result.root.slice(0, 12)}\`, extracted ${result.extractedCount}).`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
+      }
+      if (op === 'search') {
+        const query = typeof args.query === 'string' ? args.query.trim() : '';
+        if (!query) throw new HttpError(400, 'memory search requires query');
+        const namespaces = Array.isArray(args.namespaces)
+          ? args.namespaces.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          : namespace
+            ? [namespace]
+            : deps.memory.listNamespaces();
+        const mode: SearchMode =
+          args.mode === 'memories' || args.mode === 'chunks' || args.mode === 'hybrid' ? args.mode : 'hybrid';
+        const limit = typeof args.limit === 'number' && Number.isInteger(args.limit) && args.limit > 0 ? args.limit : 10;
+        const results = deps.memory.search(namespaces, {
+          query,
+          mode,
+          limit,
+          includeRelated: Boolean(args.includeRelated),
+        });
+        const primary = results.length
+          ? results.map((r) => `- [${r.kind}] (${r.vid.slice(0, 10)}) ${r.text}`).join('\n')
+          : 'No matching memories.';
+        return { status: 200, fields: { results, output: primary }, primary };
+      }
+      if (op === 'profile') {
+        if (!namespace) throw new HttpError(400, 'memory profile requires namespace');
+        const prof = deps.memory.profile(namespace);
+        const lines = [
+          `**Profile** \`${prof.namespace}\` (root \`${prof.root.slice(0, 12)}\`)`,
+          ...(prof.static.length ? ['**Static:**', ...prof.static.map((m) => `- ${m.memory}`)] : []),
+          ...(prof.dynamic.length ? ['**Dynamic:**', ...prof.dynamic.map((m) => `- ${m.memory}`)] : []),
+        ];
+        const primary = lines.join('\n');
+        return { status: 200, fields: { profile: prof, output: primary }, primary };
+      }
+      if (op === 'forget') {
+        if (!namespace) throw new HttpError(400, 'memory forget requires namespace');
+        if (Array.isArray(args.ids) && args.ids.length > 0) {
+          const ids = args.ids.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+          const res = deps.memory.forget(namespace, ids, typeof args.reason === 'string' ? args.reason : 'hook_forget');
+          const primary = `Forgot ${res.count} memory(ies) in \`${res.namespace}\` (root \`${res.root.slice(0, 12)}\`).`;
+          return { status: 200, fields: { ...res, output: primary }, primary };
+        }
+        const query = typeof args.query === 'string' ? args.query.trim() : '';
+        if (!query) throw new HttpError(400, 'memory forget requires ids or query');
+        const dryRun = args.dryRun !== false;
+        const res = deps.memory.forgetMatching(namespace, query, { dryRun });
+        const primary = dryRun
+          ? `Dry-run matched ${res.count} memory(ies) in \`${res.namespace}\`.`
+          : `Forgot ${res.count} memory(ies) in \`${res.namespace}\` (root \`${res.root.slice(0, 12)}\`).`;
+        return { status: 200, fields: { ...res, dryRun, output: primary }, primary };
+      }
+      if (op === 'merge') {
+        const target = typeof args.target === 'string' ? args.target.trim() : '';
+        const source = typeof args.source === 'string' ? args.source.trim() : '';
+        if (!target || !source) throw new HttpError(400, 'memory merge requires target and source');
+        const res = deps.memory.merge(target, source);
+        const primary = `Joined \`${source}\` into \`${target}\` (root \`${res.nextRoot.slice(0, 12)}\`).`;
+        return {
+          status: 200,
+          fields: {
+            target,
+            source,
+            previousRoot: res.previousRoot,
+            deltaRoot: res.deltaRoot,
+            root: res.nextRoot,
+            output: primary,
+          },
+          primary,
+        };
+      }
+      if (op === 'stats' || op === 'root') {
+        const stats = deps.memory.stats(namespace);
+        const primary = namespace
+          ? `Namespace \`${namespace}\`: root \`${(stats.root ?? '').slice(0, 16)}\`, docs=${stats.documents}, memories=${stats.memories}, edges=${stats.edges}, steps=${stats.steps}`
+          : `Memory namespaces=${stats.namespaces}, docs=${stats.documents}, memories=${stats.memories}, edges=${stats.edges}, steps=${stats.steps}`;
+        return { status: 200, fields: { stats, output: primary }, primary };
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      return toolFailed(cmd, error);
+    }
+    throw new HttpError(400, `unknown memory op "${op}"`);
+  }
+
+  if (cmd === 'threads') {
+    if (!deps.sheaf) throw new HttpError(503, 'thread context is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    if (op === 'inspect') {
+      const thread = requiredString(args, 'thread', 128).trim();
+      const guild = optionalString(args, 'guild', 32);
+      const stalk = deps.sheaf.inspect(thread, guild);
+      if (!stalk) throw new HttpError(404, `thread "${thread}" not found`);
+      const summary = {
+        threadKey: stalk.threadKey,
+        threadId: stalk.threadId,
+        guildId: stalk.guildId,
+        parentChannelId: stalk.parentChannelId,
+        rootHex: stalk.rootHex,
+        atoms: stalk.atoms.length,
+        nomenclature: stalk.nomenclature,
+        updatedAt: stalk.updatedAt,
+      };
+      const primary = `Thread ${stalk.threadId}: ${stalk.atoms.length} atoms, ${stalk.nomenclature.length} symbols, root=${stalk.rootHex.slice(0, 12)}`;
+      return { status: 200, fields: { thread: summary, output: primary }, primary };
+    }
+    if (op === 'unlink') {
+      const a = requiredString(args, 'a', 128).trim();
+      const b = requiredString(args, 'b', 128).trim();
+      const guild = optionalString(args, 'guild', 32);
+      const ok = deps.sheaf.unlink(a, b, guild);
+      if (!ok) {
+        throw new HttpError(400, 'cannot unlink threads (provide guild when unlinking unindexed thread IDs)');
+      }
+      const primary = `Unlinked threads ${a} and ${b}.`;
+      return { status: 200, fields: { unlinked: true, output: primary }, primary };
+    }
+    if (op === 'prune') {
+      const pruned = deps.sheaf.prune();
+      const primary = `Pruned ${pruned} expired thread entries.`;
+      return { status: 200, fields: { pruned, output: primary }, primary };
+    }
+    throw new HttpError(400, `unknown threads op "${op}" (allowed: inspect, unlink, prune)`);
+  }
+
+  if (cmd === 'emote') {
+    if (!deps.emote) throw new HttpError(503, 'emote is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    const snowflake = (value: string | undefined, label: string): string => {
+      if (!value || !/^\d{17,22}$/.test(value.trim())) {
+        throw new HttpError(400, `${label} must be a Discord snowflake ID`);
+      }
+      return value.trim();
+    };
+    if (op === 'list') {
+      const guildId = snowflake(optionalString(args, 'guild', 32), 'guild');
+      try {
+        const emojis = await deps.emote.listGuildEmojis(guildId);
+        const primary = formatGuildEmojiTable(emojis);
+        return { status: 200, fields: { emojis, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'create') {
+      const guildId = snowflake(optionalString(args, 'guild', 32), 'guild');
+      const name = requiredString(args, 'name', 64);
+      const url = requiredString(args, 'url', 2048);
+      try {
+        const emoji = await deps.emote.createGuildEmoji(guildId, { name, image: url, reason: 'Created via /hook emote' });
+        const primary = `Created emoji ${emoji.format} (\`:${emoji.name}:\`, ID \`${emoji.id}\`).`;
+        return { status: 200, fields: { emoji, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'rename') {
+      const guildId = snowflake(optionalString(args, 'guild', 32), 'guild');
+      const emojiRef = requiredString(args, 'emoji', 128);
+      const name = requiredString(args, 'name', 64);
+      try {
+        const emoji = await deps.emote.renameGuildEmoji(guildId, emojiRef, name, 'Renamed via /hook emote');
+        const primary = `Renamed emoji to ${emoji.format} (\`:${emoji.name}:\`, ID \`${emoji.id}\`).`;
+        return { status: 200, fields: { emoji, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'delete') {
+      const guildId = snowflake(optionalString(args, 'guild', 32), 'guild');
+      const emojiRef = requiredString(args, 'emoji', 128);
+      try {
+        const emoji = await deps.emote.deleteGuildEmoji(guildId, emojiRef, 'Deleted via /hook emote');
+        const primary = `Deleted emoji \`:${emoji.name}:\` (ID \`${emoji.id}\`).`;
+        return { status: 200, fields: { emoji, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'react') {
+      const channelId = snowflake(optionalString(args, 'channel', 32) ?? channel, 'channel');
+      const emojiInput = requiredString(args, 'emoji', 128);
+      const messageId = optionalString(args, 'message', 32);
+      try {
+        const result = await deps.emote.reactToMessage(channelId, messageId, emojiInput);
+        const primary = `Reacted with ${result.emoji} on message \`${result.messageId}\`.`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'unreact') {
+      const channelId = snowflake(optionalString(args, 'channel', 32) ?? channel, 'channel');
+      const emojiInput = requiredString(args, 'emoji', 128);
+      const messageId = optionalString(args, 'message', 32);
+      const userId = optionalString(args, 'user', 32);
+      try {
+        const result = await deps.emote.unreactFromMessage(channelId, messageId, emojiInput, userId);
+        const primary = `Removed reaction ${result.emoji} from message \`${result.messageId}\`.`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'reactions') {
+      const channelId = snowflake(optionalString(args, 'channel', 32) ?? channel, 'channel');
+      const messageId = optionalString(args, 'message', 32);
+      try {
+        const reactions = await deps.emote.getMessageReactions(channelId, messageId, true);
+        const primary = formatReactionsTable(reactions);
+        return { status: 200, fields: { reactions, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    throw new HttpError(400, `unknown emote op "${op}"`);
+  }
+
   throw new HttpError(400, 'unknown command');
 }
 
@@ -1198,6 +1455,9 @@ export async function handleHookRequest(
       'event',
       'recurse',
       'ensemble',
+      'memory',
+      'threads',
+      'emote',
       'wallet',
       'image',
       'video',
