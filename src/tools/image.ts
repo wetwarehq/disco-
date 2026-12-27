@@ -1,5 +1,5 @@
 import type { VideoStyle } from './video.js';
-import { midjourneyFlags, stripMidjourneyFlags } from './midjourney.js';
+import { midjourneyFlags } from './midjourney.js';
 
 export { midjourneyFlags, stripMidjourneyFlags } from './midjourney.js';
 
@@ -107,7 +107,9 @@ async function produce(
       ? produced.aspect_ratio
       : '16:9';
   const prompt = boundedPrompt(
-    typeof produced.prompt === 'string' ? stripMidjourneyFlags(produced.prompt.trim()) : produced.prompt,
+    typeof produced.prompt === 'string'
+      ? produced.prompt.trim().replace(/\s--[a-z][\s\S]*$/i, '')
+      : produced.prompt,
   ).replace(/`/g, 'ˋ');
   return { style, prompt: `${prompt} ${midjourneyFlags(style, aspectRatio)}` };
 }

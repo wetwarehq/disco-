@@ -54,6 +54,32 @@ describe('Midjourney image prompts', () => {
     });
   });
 
+  it('drops Midjourney flags that appear in the middle of the producer prompt', async () => {
+    const fetchFn = mockFetch(
+      producerResponse({
+        style: 'photoreal',
+        prompt: 'neon street --v 6, rain, crowds',
+      }),
+    );
+
+    await expect(
+      makeImage({ text: 'neon street' }, { apiKey: 'test-key', producerModel: 'producer', fetchFn }),
+    ).resolves.toEqual({ style: 'photoreal', prompt: 'neon street --ar 16:9 --raw' });
+  });
+
+  it('preserves double hyphens that are not preceded by whitespace', async () => {
+    const fetchFn = mockFetch(
+      producerResponse({
+        style: 'photoreal',
+        prompt: 'a sword--sharp edge, dusk',
+      }),
+    );
+
+    await expect(
+      makeImage({ text: 'a sharp sword' }, { apiKey: 'test-key', producerModel: 'producer', fetchFn }),
+    ).resolves.toEqual({ style: 'photoreal', prompt: 'a sword--sharp edge, dusk --ar 16:9 --raw' });
+  });
+
   it('strips producer flags before bounding a long prompt', async () => {
     const body = `${'word '.repeat(118)}words`;
     const fetchFn = mockFetch(
