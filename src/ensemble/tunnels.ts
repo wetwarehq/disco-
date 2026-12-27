@@ -30,11 +30,28 @@ export interface BoreManagerOptions {
   spawn?: SpawnFn;
 }
 
+const ANSI_ESCAPE = /\x1b\[[0-9;]*[a-zA-Z]/g;
 const BORE_LISTENING = /listening at ([a-zA-Z0-9._-]+):(\d{1,5})/;
+
+function stripAnsi(value: string): string {
+  return value.replace(ANSI_ESCAPE, '');
+}
+
+function minimalChildEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    HOME: process.env.HOME ?? '/tmp',
+    TERM: process.env.TERM ?? 'xterm-256color',
+  };
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== undefined) env[k] = v;
+  }
+  return env;
+}
 
 /** Parse `bore local` output for the allocated remote host and port. */
 export function parseBoreListening(output: string): { host: string; port: number } | null {
-  const match = BORE_LISTENING.exec(output);
+  const match = BORE_LISTENING.exec(stripAnsi(output));
   if (!match) return null;
   const port = Number(match[2]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
@@ -67,8 +84,7 @@ export class BoreTunnelManager {
     }
     this.close(roomId);
     const args = ['local', String(localPort), '--to', this.options.server];
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    if (this.options.secret) env.BORE_SECRET = this.options.secret;
+    const env = minimalChildEnv(this.options.secret ? { BORE_SECRET: this.options.secret } : {});
 
     const proc = this.spawnFn(this.binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     return await new Promise<BoreTunnel>((resolve, reject) => {
@@ -148,9 +164,9 @@ export interface SshxManagerOptions {
 
 const SSHX_URL = /https?:\/\/[^\s]+\/s\/[A-Za-z0-9_-]+(?:#[^\s]+)?/;
 
-/** Parse `sshx` stdout for the live collaborative terminal URL. */
+/** Parse `sshx` stdout for the live collaborative terminal URL (stripping ANSI styling). */
 export function parseSshxUrl(output: string): string | null {
-  const match = SSHX_URL.exec(output);
+  const match = SSHX_URL.exec(stripAnsi(output));
   return match ? match[0] : null;
 }
 
@@ -188,7 +204,7 @@ export class SshxSessionManager {
 
     const proc = this.spawnFn(this.binary, args, {
       ...(cwd ? { cwd } : {}),
-      env: process.env,
+      env: minimalChildEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return await new Promise<SshxSession>((resolve, reject) => {

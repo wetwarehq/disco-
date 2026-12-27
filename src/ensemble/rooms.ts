@@ -112,7 +112,7 @@ export class EnsembleManager {
         : new SshxSessionManager({
             server: options.sshxServer,
             publicBaseUrl: this.publicBaseUrl,
-            proxyViaApps: true,
+            proxyViaApps: Boolean(options.sshxServer),
           });
     this.now = options.now ?? (() => Date.now());
   }

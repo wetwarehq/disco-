@@ -58,23 +58,34 @@ describe('bore & sshx ensemble managers', () => {
     expect(fake.killed).toEqual(['SIGTERM']);
   });
 
-  it('parses sshx URL and rewrites to Activity Worker proxy URL', async () => {
+  it('parses sshx URL (stripping ANSI color codes) and rewrites only when self-hosted proxy is enabled', async () => {
     const raw = 'https://sshx.io/s/AbCd1234#secretKey';
-    expect(parseSshxUrl(`  ➜  Link: ${raw}\n`)).toBe(raw);
+    expect(parseSshxUrl(`  ➜  Link: \x1b[1;36m${raw}\x1b[0m\n`)).toBe(raw);
     expect(rewriteSshxProxyUrl(raw, 'https://apps.getwetware.xyz')).toBe(
       'https://apps.getwetware.xyz/ensemble/sshx/s/AbCd1234#secretKey',
     );
 
-    const fake = fakeSpawn(`  ➜  Link: ${raw}\n`);
+    const fake = fakeSpawn(`  ➜  Link: \x1b[1;36m${raw}\x1b[0m\n`);
     const sshx = new SshxSessionManager({
       server: 'https://disco.getwetware.xyz/ensemble/sshx',
       publicBaseUrl: 'https://apps.getwetware.xyz',
+      proxyViaApps: true,
       spawn: fake.spawn,
     });
     const session = await sshx.open('ens-t1');
     expect(session.rawUrl).toBe(raw);
     expect(session.url).toBe('https://apps.getwetware.xyz/ensemble/sshx/s/AbCd1234#secretKey');
     expect(sshx.close('ens-t1')).toBe(true);
+
+    const hostedFake = fakeSpawn(`  ➜  Link: ${raw}\n`);
+    const hostedSshx = new SshxSessionManager({
+      publicBaseUrl: 'https://apps.getwetware.xyz',
+      proxyViaApps: false,
+      spawn: hostedFake.spawn,
+    });
+    const hostedSession = await hostedSshx.open('ens-t2');
+    expect(hostedSession.url).toBe(raw);
+    hostedSshx.close('ens-t2');
   });
 
   it('persists tunnel and terminal fields on EnsembleManager and cleans up on close', async () => {
