@@ -1025,11 +1025,14 @@ describe('/issue and /comment', () => {
       linear,
     );
 
-  const makeInteraction = (commandName: string, values: Record<string, string | null>) => ({
+  const makeInteraction = (subcommand: string, values: Record<string, string | null>) => ({
     interaction: {
-      commandName,
+      commandName: 'issue',
       user: { username: 'alice' },
-      options: { getString: (name: string) => values[name] ?? null },
+      options: {
+        getSubcommand: () => subcommand,
+        getString: (name: string) => values[name] ?? null,
+      },
       reply: vi.fn(async (_options: unknown) => {}),
       deferReply: vi.fn(async () => {}),
       editReply: vi.fn(async (_options: unknown) => {}),
@@ -1047,7 +1050,7 @@ describe('/issue and /comment', () => {
     const createIssue = vi.fn(async () => ({ identifier: 'WET-123', url: 'https://linear.app/issue/WET-123' }));
     const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
     client = makeClient({ client: { createIssue, comment }, teamKey: 'WET' });
-    const { interaction } = makeInteraction('issue', { title: 'A title', description: 'A description' });
+    const { interaction } = makeInteraction('create', { title: 'A title', description: 'A description' });
 
     await handle(client, interaction);
 
@@ -1094,7 +1097,7 @@ describe('/issue and /comment', () => {
 
     await client.destroy();
     client = makeClient(null);
-    const unconfigured = makeInteraction('issue', { title: 'A title', description: null });
+    const unconfigured = makeInteraction('create', { title: 'A title', description: null });
     await handle(client, unconfigured.interaction);
     expect(unconfigured.interaction.reply).toHaveBeenCalledWith({
       content: "Linear isn't configured.",
@@ -1112,7 +1115,7 @@ describe('/issue and /comment', () => {
       comment: vi.fn(async () => ({ url: 'https://linear.app/comment/1' })),
     };
     client = makeClient({ client: api, teamKey: 'WET' });
-    const { interaction } = makeInteraction('issue', { title: 'A title', description: null });
+    const { interaction } = makeInteraction('create', { title: 'A title', description: null });
 
     await handle(client, interaction);
 
@@ -1747,32 +1750,68 @@ describe('/roll story gateway', () => {
       interaction as never,
     );
 
-  it('sends one initial frame with option and Stop buttons for /roll', async () => {
+  const selectorIdFrom = (replyPayload: unknown): string => {
+    const payload = replyPayload as { components?: ActionRowBuilder<ButtonBuilder>[] } | undefined;
+    const ids = (payload?.components ?? []).flatMap((row) =>
+      row.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : '')),
+    );
+    const goId = ids.find((id) => id.endsWith(':go'));
+    const match = goId ? /^roll:sel:([^:]+):go$/.exec(goId) : null;
+    if (!match) throw new Error(`Expected selector go button, saw: ${ids.join(', ')}`);
+    return match[1]!;
+  };
+
+  const clickSelector = async (
+    target: BotClient,
+    selectorId: string,
+    action: string,
+    userId = 'reader-1',
+    channelId = 'channel-1',
+  ) => {
+    const update = vi.fn(async (_payload: unknown) => {});
+    const followUp = vi.fn(async (_payload: unknown) => {});
+    const reply = vi.fn(async (_payload: unknown) => {});
+    await handleRollButton(target, {
+      customId: `roll:sel:${selectorId}:${action}`,
+      user: { id: userId },
+      channelId,
+      message: { components: [], flags: { has: () => false } },
+      update,
+      followUp,
+      reply,
+    });
+    return { update, followUp, reply };
+  };
+
+  it('sends Discord button selector for /roll and starts the initial frame on Roll', async () => {
     const start = vi.fn(async () => ({ status: 'started' as const, sessionId: 'session-1', beat }));
     client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
     (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
       start,
       choose: vi.fn(),
     } as unknown as RollStoryService;
-    const editReply = vi.fn(async (_payload: unknown) => {});
-    const followUp = vi.fn(async () => {});
+    const reply = vi.fn(async (_payload: unknown) => {});
     const interaction = {
       commandName: 'roll',
+      channelId: 'channel-1',
       user: { id: 'reader-1' },
       options: {
         getString: (name: string) => (name === 'scene' ? 'A ball is thrown.' : null),
         getAttachment: () => null,
         getInteger: () => null,
       },
-      deferReply: vi.fn(async () => {}),
-      editReply,
-      followUp,
+      reply,
     } as unknown as ChatInputCommandInteraction;
 
     await handleChatInput(client, interaction);
 
-    expect(start).toHaveBeenCalledWith('reader-1', 'A ball is thrown.', 3);
-    const payload = editReply.mock.calls[0]?.[0] as
+    expect(start).not.toHaveBeenCalled();
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+    const { update, followUp } = await clickSelector(client, selectorId, 'go');
+
+    expect(update).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith('reader-1', 'A ball is thrown.', 3, { style: 'photoreal', medium: 'image' });
+    const payload = followUp.mock.calls[0]?.[0] as
       | {
           components?: ActionRowBuilder<ButtonBuilder>[];
           content?: string;
@@ -1807,7 +1846,92 @@ describe('/roll story gateway', () => {
       { name: 'Bits', value: '0 / 0 bits', inline: true },
       { name: 'Universe', value: '0123456789ab', inline: true },
     ]);
-    expect(followUp).not.toHaveBeenCalled();
+    expect(followUp).toHaveBeenCalledOnce();
+  });
+
+  it('toggles Anime/Film (Photoreal/Pseudoreal) and Image/Video buttons and passes selections to roll', async () => {
+    const start = vi.fn(async () => ({ status: 'started' as const, sessionId: 'session-1', beat }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+      choose: vi.fn(),
+    } as unknown as RollStoryService;
+    const reply = vi.fn(async (_payload: unknown) => {});
+    await handleChatInput(client, {
+      commandName: 'roll',
+      channelId: 'channel-1',
+      user: { id: 'reader-1' },
+      options: {
+        getString: (name: string) => (name === 'scene' ? 'A neon train departs.' : null),
+        getAttachment: () => null,
+        getInteger: () => 4,
+      },
+      reply,
+    } as unknown as ChatInputCommandInteraction);
+
+    const initialPayload = reply.mock.calls[0]?.[0] as { components: ActionRowBuilder<ButtonBuilder>[] };
+    expect(initialPayload.components).toHaveLength(4);
+    const selectorId = selectorIdFrom(initialPayload);
+
+    const animeClick = await clickSelector(client, selectorId, 'style:anime');
+    const animePayload = animeClick.update.mock.calls[0]?.[0] as { components: ActionRowBuilder<ButtonBuilder>[] };
+    expect(animePayload.components).toHaveLength(3);
+
+    const filmClick = await clickSelector(client, selectorId, 'style:film');
+    const filmPayload = filmClick.update.mock.calls[0]?.[0] as { components: ActionRowBuilder<ButtonBuilder>[] };
+    expect(filmPayload.components).toHaveLength(4);
+
+    await clickSelector(client, selectorId, 'film:pseudoreal');
+    await clickSelector(client, selectorId, 'medium:video');
+    await clickSelector(client, selectorId, 'go');
+
+    expect(start).toHaveBeenCalledWith('reader-1', 'A neon train departs.', 4, {
+      style: 'pseudoreal',
+      medium: 'video',
+    });
+  });
+
+  it('enforces Reader ownership, Cancel, and expiry on /roll selector buttons', async () => {
+    const start = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      start,
+    } as unknown as RollStoryService;
+    const reply = vi.fn(async (_payload: unknown) => {});
+    await handleChatInput(client, {
+      commandName: 'roll',
+      channelId: 'channel-1',
+      user: { id: 'reader-1' },
+      options: {
+        getString: (name: string) => (name === 'scene' ? 'A comet falls.' : null),
+        getAttachment: () => null,
+        getInteger: () => null,
+      },
+      reply,
+    } as unknown as ChatInputCommandInteraction);
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+
+    const intruder = await clickSelector(client, selectorId, 'style:anime', 'other-user');
+    expect(intruder.reply).toHaveBeenCalledWith({
+      content: 'Only the Reader can choose.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+
+    const cancelled = await clickSelector(client, selectorId, 'cancel');
+    expect(cancelled.update).toHaveBeenCalledWith({
+      content: 'Roll cancelled.',
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+    expect(start).not.toHaveBeenCalled();
+
+    const afterCancel = await clickSelector(client, selectorId, 'go');
+    expect(afterCancel.reply).toHaveBeenCalledWith({
+      content: 'This roll selector has expired.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
   });
 
   it('shows a staged concept with numbered loglines and stage-only buttons', () => {
@@ -1903,23 +2027,24 @@ describe('/roll story gateway', () => {
     (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
       start,
     } as unknown as RollStoryService;
-    const editReply = vi.fn(async (_payload: unknown) => {});
+    const reply = vi.fn(async (_payload: unknown) => {});
     const interaction = {
       commandName: 'roll',
+      channelId: 'channel-1',
       user: { id: 'reader-1' },
       options: {
         getString: (name: string) => (name === 'scene' ? 'a heist on the Moon' : null),
         getAttachment: () => null,
         getInteger: () => null,
       },
-      deferReply: vi.fn(async () => {}),
-      editReply,
-      followUp: vi.fn(async () => {}),
+      reply,
     } as unknown as ChatInputCommandInteraction;
 
     await handleChatInput(client, interaction);
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+    const { followUp } = await clickSelector(client, selectorId, 'go');
 
-    const payload = editReply.mock.calls[0]?.[0] as {
+    const payload = followUp.mock.calls[0]?.[0] as {
       content: string;
       components: ActionRowBuilder<ButtonBuilder>[];
     };
@@ -2268,27 +2393,35 @@ describe('/roll story gateway', () => {
       start,
       choose: vi.fn(),
     } as unknown as RollStoryService;
+    const reply = vi.fn(async (_payload: unknown) => {});
     const interaction = {
       commandName: 'roll',
+      channelId: 'channel-1',
       user: { id: 'reader-1' },
       options: {
         getString: (name: string) => (name === 'scene' ? 'A still scene.' : null),
         getAttachment: () => null,
         getInteger: () => 4,
       },
-      deferReply: vi.fn(async () => {}),
-      editReply: vi.fn(async () => {}),
-      followUp: vi.fn(async () => {}),
+      reply,
     } as unknown as ChatInputCommandInteraction;
 
     await handleChatInput(client, interaction);
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+    const { followUp } = await clickSelector(client, selectorId, 'go');
 
-    expect(roll).toHaveBeenCalledWith({ text: 'A still scene.', imageUrl: undefined, count: 4 });
-    expect(interaction.editReply).toHaveBeenCalledWith({
+    expect(roll).toHaveBeenCalledWith({
+      text: 'A still scene.',
+      imageUrl: undefined,
+      count: 4,
+      style: 'photoreal',
+      medium: 'image',
+    });
+    expect(followUp).toHaveBeenCalledWith({
       content: 'water could not read a moving body; rolled images only.',
       allowedMentions: { parse: [] },
     });
-    expect(interaction.followUp).toHaveBeenCalledWith(
+    expect(followUp).toHaveBeenCalledWith(
       expect.objectContaining({ content: 'Rolled 1 Midjourney prompts:' }),
     );
   });
@@ -2308,28 +2441,32 @@ describe('/roll story gateway', () => {
       start,
       choose: vi.fn(),
     } as unknown as RollStoryService;
+    const reply = vi.fn(async (_payload: unknown) => {});
     const interaction = {
       commandName: 'roll',
+      channelId: 'channel-1',
       user: { id: 'reader-1' },
       options: {
         getString: () => null,
         getAttachment: () => ({ url: 'https://example.test/scene.png' }),
         getInteger: () => null,
       },
-      deferReply: vi.fn(async () => {}),
-      editReply: vi.fn(async () => {}),
-      followUp: vi.fn(async () => {}),
+      reply,
     } as unknown as ChatInputCommandInteraction;
 
     await handleChatInput(client, interaction);
+    const selectorId = selectorIdFrom(reply.mock.calls[0]?.[0]);
+    const { followUp } = await clickSelector(client, selectorId, 'go');
 
     expect(start).not.toHaveBeenCalled();
     expect(roll).toHaveBeenCalledWith({
       text: undefined,
       imageUrl: 'https://example.test/scene.png',
       count: 3,
+      style: 'anime',
+      medium: 'image',
     });
-    expect(interaction.editReply).toHaveBeenCalledWith({
+    expect(followUp).toHaveBeenCalledWith({
       content: 'water could not read a moving body; rolled images only.',
       allowedMentions: { parse: [] },
     });
@@ -2818,6 +2955,7 @@ describe('prompt book Activities', () => {
       channelId: 'channel-1',
       prompts: ['A fox running through snow.', 'A fox jumping over a log.'],
       style: 'anime',
+      medium: 'image',
     });
     expect(internals.setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
     expect(events.map((event) => Object.keys(event as object)[0])).toEqual(['publish', 'set', 'content']);
@@ -2880,6 +3018,7 @@ describe('prompt book Activities', () => {
       channelId: 'channel-1',
       prompts: ['A marble rolling.', 'A marble lands.'],
       style: 'photoreal',
+      medium: 'image',
     });
     expect(internals.setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
   });
@@ -3476,12 +3615,13 @@ describe('/linear and natural-language Linear writes', () => {
 
   function interaction(subcommand: string, values: Record<string, string | null>) {
     return {
-      commandName: 'linear',
+      commandName: 'issue',
       user: { id: 'discord-user', username: 'alice', globalName: 'Alice' },
       options: {
         getSubcommand: () => subcommand,
         getString: (name: string) => values[name] ?? null,
       },
+      reply: vi.fn(async () => {}),
       deferReply: vi.fn(async () => {}),
       editReply: vi.fn(async () => {}),
       followUp: vi.fn(async () => {}),
@@ -3782,5 +3922,326 @@ describe('/linear and natural-language Linear writes', () => {
     expect(plan.mock.calls[0]?.[0]).toBe('assign WET-1 to @WET-5');
     expect(plan.mock.calls[0]?.[2]).toBe('assign WET-1 to');
     expect(ops.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('Discord.Replies continuity', () => {
+  it('routes unmentioned replies to the bot with replyChain attached', async () => {
+    const onMessage = vi.fn();
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const botMsg = {
+      id: 'm-bot',
+      channelId: 'chan-1',
+      author: { id: 'bot-1', username: 'disco', bot: true },
+      content: 'Original bot answer.',
+      cleanContent: 'Original bot answer.',
+      reference: null,
+      embeds: [],
+      attachments: new Map(),
+      createdTimestamp: 1700000000000,
+    };
+    const userReply = {
+      id: 'm-user',
+      guildId: 'guild-1',
+      channelId: 'chan-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: 'Expand on that please',
+      cleanContent: 'Expand on that please',
+      system: false,
+      mentions: { has: vi.fn(() => false) },
+      attachments: new Map(),
+      reference: { messageId: 'm-bot', channelId: 'chan-1' },
+      channel: {
+        isSendable: () => true,
+        isThread: () => false,
+        messages: {
+          cache: new Map(),
+          fetch: vi.fn(async (id: string) => (id === 'm-bot' ? botMsg : Promise.reject(new Error('missing')))),
+        },
+      },
+    };
+
+    client.client.emit(Events.MessageCreate, userReply as never);
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'Expand on that please',
+        replyChain: expect.objectContaining({
+          messages: [expect.objectContaining({ id: 'm-bot', author: 'disco', isBot: true, content: 'Original bot answer.' })],
+        }),
+      }),
+      true,
+    );
+  });
+
+  it('attaches replyChain on mentioned replies and temp-mode dot replies', async () => {
+    const onMessage = vi.fn();
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const targetMsg = {
+      id: 'm-ref',
+      channelId: 'chan-1',
+      author: { id: 'user-2', username: 'bob', bot: false },
+      content: 'Check this spec',
+      cleanContent: 'Check this spec',
+      reference: null,
+      embeds: [],
+      attachments: new Map(),
+      createdTimestamp: 1700000000000,
+    };
+    const fetch = vi.fn(async (id: string) => (id === 'm-ref' ? targetMsg : Promise.reject(new Error('missing'))));
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'm-mentioned',
+      guildId: 'guild-1',
+      channelId: 'chan-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: '<@bot-1> summarize this',
+      cleanContent: '@disco summarize this',
+      system: false,
+      mentions: { has: vi.fn(() => true) },
+      attachments: new Map(),
+      reference: { messageId: 'm-ref', channelId: 'chan-1' },
+      channel: { isSendable: () => true, isThread: () => false, messages: { cache: new Map(), fetch } },
+    } as never);
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(1));
+    expect(onMessage.mock.calls[0]?.[0]).toMatchObject({
+      replyChain: { messages: [expect.objectContaining({ id: 'm-ref', content: 'Check this spec' })] },
+    });
+    expect(onMessage.mock.calls[0]?.[1]).toBe(true);
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'm-dot',
+      guildId: 'guild-1',
+      channelId: 'chan-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: '. quick take',
+      cleanContent: '. quick take',
+      system: false,
+      mentions: { has: vi.fn(() => false) },
+      attachments: new Map(),
+      reference: { messageId: 'm-ref', channelId: 'chan-1' },
+      channel: { isSendable: () => true, isThread: () => false, messages: { cache: new Map(), fetch } },
+    } as never);
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(2));
+    expect(onMessage.mock.calls[1]?.[0]).toMatchObject({
+      text: 'quick take',
+      ephemeral: true,
+      replyChain: { messages: [expect.objectContaining({ id: 'm-ref', content: 'Check this spec' })] },
+    });
+  });
+
+  it('preserves explore: true and replyChain on unmentioned replies inside an explore thread', async () => {
+    const onMessage = vi.fn();
+    const exploreStore = {
+      startExploreThread: vi.fn(),
+      getExploreThread: vi.fn(() => ({
+        threadId: 'thread-1',
+        bot: 'disco',
+        guildId: 'guild-1',
+        startedBy: 'user-1',
+        lastActivity: Date.now(),
+      })),
+      touchExploreThread: vi.fn(),
+      stopExploreThread: vi.fn(),
+    };
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+      null,
+      () => {},
+      'https://apps.getwetware.xyz',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      null,
+      null,
+      null,
+      exploreStore,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const prevMsg = {
+      id: 'm-prev',
+      channelId: 'thread-1',
+      author: { id: 'user-2', username: 'bob', bot: false },
+      content: 'Earlier thread idea',
+      cleanContent: 'Earlier thread idea',
+      reference: null,
+      embeds: [],
+      attachments: new Map(),
+      createdTimestamp: 1700000000000,
+    };
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'm-explore-reply',
+      guildId: 'guild-1',
+      channelId: 'thread-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: 'Build on that',
+      cleanContent: 'Build on that',
+      system: false,
+      mentions: { has: vi.fn(() => false) },
+      attachments: new Map(),
+      reference: { messageId: 'm-prev', channelId: 'thread-1' },
+      channel: {
+        id: 'thread-1',
+        parentId: 'chan-1',
+        isSendable: () => true,
+        isThread: () => true,
+        messages: {
+          cache: new Map(),
+          fetch: vi.fn(async (id: string) => (id === 'm-prev' ? prevMsg : Promise.reject(new Error('missing')))),
+        },
+      },
+    } as never);
+
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        explore: true,
+        threadId: 'thread-1',
+        replyChain: expect.objectContaining({
+          messages: [expect.objectContaining({ id: 'm-prev', content: 'Earlier thread idea' })],
+        }),
+      }),
+      true,
+    );
+  });
+
+  it('marks DM reply compaction as ephemeral so summaries do not enter the shared cache', async () => {
+    const onMessage = vi.fn();
+    const summarize = vi.fn(async () => '- compacted DM summary');
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+      null,
+      () => {},
+      'https://apps.getwetware.xyz',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      null,
+      null,
+      null,
+      null,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      summarize,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const byId = new Map<string, Record<string, unknown>>();
+    for (let i = 1; i <= 7; i++) {
+      byId.set(`dm-${i}`, {
+        id: `dm-${i}`,
+        channelId: 'dm-chan',
+        author: { id: i % 2 === 0 ? 'bot-1' : 'user-1', username: i % 2 === 0 ? 'disco' : 'alice', bot: i % 2 === 0 },
+        content: `DM turn ${i}: ${'word '.repeat(700)}`,
+        cleanContent: `DM turn ${i}: ${'word '.repeat(700)}`,
+        reference: i > 1 ? { messageId: `dm-${i - 1}`, channelId: 'dm-chan' } : null,
+        embeds: [],
+        attachments: new Map(),
+        createdTimestamp: 1700000000000,
+      });
+    }
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'dm-reply',
+      guildId: null,
+      channelId: 'dm-chan',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: 'Follow up in DM',
+      cleanContent: 'Follow up in DM',
+      system: false,
+      mentions: { has: vi.fn(() => true) },
+      attachments: new Map(),
+      reference: { messageId: 'dm-7', channelId: 'dm-chan' },
+      channel: {
+        isSendable: () => true,
+        isThread: () => false,
+        messages: {
+          cache: new Map(),
+          fetch: vi.fn(async (id: string) => byId.get(id) ?? Promise.reject(new Error('missing'))),
+        },
+      },
+    } as never);
+
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    expect(summarize).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ ephemeral: true }));
+  });
+
+  it('does not activate the replied-to bot when another bot is explicitly mentioned', async () => {
+    const onMessage = vi.fn();
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const botMsg = {
+      id: 'm-bot',
+      channelId: 'chan-1',
+      author: { id: 'bot-1', username: 'disco', bot: true },
+      content: 'Original bot answer.',
+      cleanContent: 'Original bot answer.',
+      reference: null,
+      embeds: [],
+      attachments: new Map(),
+      createdTimestamp: 1700000000000,
+    };
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'm-redirect',
+      guildId: 'guild-1',
+      channelId: 'chan-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: '<@bot-2> can you review this instead?',
+      cleanContent: '@other-bot can you review this instead?',
+      system: false,
+      mentions: {
+        has: vi.fn(() => false),
+        users: new Map([['bot-2', { id: 'bot-2', bot: true }]]),
+      },
+      attachments: new Map(),
+      reference: { messageId: 'm-bot', channelId: 'chan-1' },
+      channel: {
+        isSendable: () => true,
+        isThread: () => false,
+        messages: {
+          cache: new Map(),
+          fetch: vi.fn(async (id: string) => (id === 'm-bot' ? botMsg : Promise.reject(new Error('missing')))),
+        },
+      },
+    } as never);
+
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'disco:m-redirect' }), false);
   });
 });
