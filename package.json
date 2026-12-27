@@ -14,6 +14,7 @@
     "dev": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "keystore": "node dist/keystore/cli.js",
+    "invest-key": "node dist/invest-key.js",
     "test": "vitest run"
   },
   "dependencies": {

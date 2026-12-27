@@ -212,6 +212,224 @@ export const COMMANDS = [
     .setDescription('Start an automatic conversation in a new thread')
     .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop automatic replies in this explore thread'),
+  new SlashCommandBuilder()
+    .setName('invest')
+    .setDescription('Invest via Coinbase, Rainbow, or Hyperliquid (supports % sizing)')
+    .addSubcommand((sub) =>
+      sub
+        .setName('start')
+        .setDescription('Preview and approve an investment order (fixed or % amount)')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue to route to')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Rainbow', value: 'rainbow' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        )
+        .addStringOption((o) => o.setName('asset').setDescription('Base asset (e.g. BTC, ETH, SOL)').setRequired(true))
+        .addStringOption((o) =>
+          o.setName('amount').setDescription('Amount or percentage (e.g. 25, 0.01, 50%)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('side')
+            .setDescription('Order side (default: buy)')
+            .addChoices(
+              { name: 'buy', value: 'buy' },
+              { name: 'sell', value: 'sell' },
+              { name: 'swap', value: 'swap' },
+              { name: 'long', value: 'long' },
+              { name: 'short', value: 'short' },
+              { name: 'close', value: 'close' },
+            ),
+        )
+        .addStringOption((o) => o.setName('quote').setDescription('Quote asset (default: USDC)'))
+        .addStringOption((o) => o.setName('limit-price').setDescription('Optional limit price')),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('quote')
+        .setDescription('Get a read-only quote without executing')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Rainbow', value: 'rainbow' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        )
+        .addStringOption((o) => o.setName('asset').setDescription('Base asset').setRequired(true))
+        .addStringOption((o) => o.setName('amount').setDescription('Fixed amount or % (e.g. 25, 50%)').setRequired(true))
+        .addStringOption((o) =>
+          o
+            .setName('side')
+            .setDescription('Side (default: buy)')
+            .addChoices(
+              { name: 'buy', value: 'buy' },
+              { name: 'sell', value: 'sell' },
+              { name: 'swap', value: 'swap' },
+              { name: 'long', value: 'long' },
+              { name: 'short', value: 'short' },
+            ),
+        )
+        .addStringOption((o) => o.setName('quote').setDescription('Quote asset (default: USDC)')),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('balances')
+        .setDescription('Show invest venue balances')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Optional venue filter')
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Rainbow', value: 'rainbow' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) => sub.setName('positions').setDescription('Show open Hyperliquid positions'))
+    .addSubcommand((sub) =>
+      sub
+        .setName('orders')
+        .setDescription('Show open orders')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Optional venue filter')
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('status')
+        .setDescription('Check status of an approval or order')
+        .addStringOption((o) => o.setName('id').setDescription('Approval ID').setRequired(true)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('cancel')
+        .setDescription('Cancel an open order')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Coinbase', value: 'coinbase' },
+              { name: 'Hyperliquid', value: 'hyperliquid' },
+            ),
+        )
+        .addStringOption((o) => o.setName('order-id').setDescription('Venue order ID').setRequired(true)),
+    )
+    .addSubcommand((sub) => sub.setName('wallet').setDescription('Show Disco agent wallet addresses and venue status'))
+    .addSubcommand((sub) => sub.setName('limits').setDescription('Show spend caps, 24h usage, and pause state'))
+    .addSubcommand((sub) => sub.setName('pause').setDescription('Pause all trading writes'))
+    .addSubcommand((sub) => sub.setName('resume').setDescription('Resume trading writes')),
+  new SlashCommandBuilder()
+    .setName('flip')
+    .setDescription('Flip or exit via Kraken or Phantom (supports % sizing)')
+    .addSubcommand((sub) =>
+      sub
+        .setName('end')
+        .setDescription('Preview and approve a flip/exit order (fixed or % amount)')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue to route to')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Kraken', value: 'kraken' },
+              { name: 'Phantom', value: 'phantom' },
+            ),
+        )
+        .addStringOption((o) => o.setName('asset').setDescription('Base asset (e.g. SOL, BTC, BONK)').setRequired(true))
+        .addStringOption((o) =>
+          o.setName('amount').setDescription('Amount or percentage (e.g. 25, 100%, 50%)').setRequired(true),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('side')
+            .setDescription('Order side (default: sell)')
+            .addChoices(
+              { name: 'sell', value: 'sell' },
+              { name: 'buy', value: 'buy' },
+              { name: 'swap', value: 'swap' },
+            ),
+        )
+        .addStringOption((o) => o.setName('quote').setDescription('Quote asset (default: USDC)'))
+        .addStringOption((o) => o.setName('limit-price').setDescription('Optional limit price (Kraken)')),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('quote')
+        .setDescription('Get a read-only flip quote without executing')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Venue')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Kraken', value: 'kraken' },
+              { name: 'Phantom', value: 'phantom' },
+            ),
+        )
+        .addStringOption((o) => o.setName('asset').setDescription('Base asset').setRequired(true))
+        .addStringOption((o) => o.setName('amount').setDescription('Fixed amount or % (e.g. 50%, 25)').setRequired(true))
+        .addStringOption((o) =>
+          o
+            .setName('side')
+            .setDescription('Side (default: sell)')
+            .addChoices(
+              { name: 'sell', value: 'sell' },
+              { name: 'buy', value: 'buy' },
+              { name: 'swap', value: 'swap' },
+            ),
+        )
+        .addStringOption((o) => o.setName('quote').setDescription('Quote asset (default: USDC)')),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('balances')
+        .setDescription('Show flip venue balances')
+        .addStringOption((o) =>
+          o
+            .setName('venue')
+            .setDescription('Optional venue filter')
+            .addChoices(
+              { name: 'Kraken', value: 'kraken' },
+              { name: 'Phantom', value: 'phantom' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) => sub.setName('orders').setDescription('Show open Kraken orders'))
+    .addSubcommand((sub) =>
+      sub
+        .setName('status')
+        .setDescription('Check status of a flip approval or order')
+        .addStringOption((o) => o.setName('id').setDescription('Approval ID').setRequired(true)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('cancel')
+        .setDescription('Cancel an open Kraken order')
+        .addStringOption((o) => o.setName('order-id').setDescription('Kraken order txid').setRequired(true)),
+    )
+    .addSubcommand((sub) => sub.setName('wallet').setDescription('Show Disco agent wallet addresses and venue status'))
+    .addSubcommand((sub) => sub.setName('limits').setDescription('Show spend caps, 24h usage, and pause state'))
+    .addSubcommand((sub) => sub.setName('pause').setDescription('Pause all trading writes'))
+    .addSubcommand((sub) => sub.setName('resume').setDescription('Resume trading writes')),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
