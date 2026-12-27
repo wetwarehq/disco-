@@ -9,6 +9,7 @@ import {
 import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { FleetConfig } from '../fleet/config.js';
 import type { ThreadSheafService } from '../sheaf/index.js';
+import type { UpdateLoopService } from '../updates/index.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -99,6 +100,7 @@ export interface HookDeps {
   ensemble?: EnsembleManager | null;
   memory?: MemoryService | null;
   sheaf?: ThreadSheafService | null;
+  updates?: UpdateLoopService | null;
   publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   luma?: LumaClient | null;
   emote?: HookEmote | null;
@@ -1242,6 +1244,43 @@ async function runCommand(
     throw new HttpError(400, `unknown memory op "${op}"`);
   }
 
+  if (cmd === 'news') {
+    if (!deps.updates) throw new HttpError(503, 'news is not configured');
+    const op = (optionalString(args, 'op', 32) ?? 'report').trim().toLowerCase();
+    if (op === 'report') {
+      const limit = args.limit;
+      if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 25)) {
+        throw new HttpError(400, 'limit must be an integer between 1 and 25');
+      }
+      const report = await deps.updates.news(limit === undefined ? {} : { limit });
+      return {
+        status: 200,
+        fields: { items: report.items, summary: report.summary, root: report.root, output: report.markdown },
+        primary: report.markdown,
+      };
+    }
+    if (op === 'poll') {
+      const result = await deps.updates.tick(true);
+      const primary = `Polled ${result.polled} feed(s), ${result.added} new update(s).`;
+      return { status: 200, fields: { ...result, output: primary }, primary };
+    }
+    if (op === 'status') {
+      const status = deps.updates.status();
+      const primary = [
+        '| Feed | Last read | Failures | Last error |',
+        '| --- | --- | --- | --- |',
+        ...status.feeds.map(
+          (feed) =>
+            `| ${feed.id} | ${feed.cursor?.lastOkAt ? new Date(feed.cursor.lastOkAt).toISOString() : 'never'} | ${feed.cursor?.failures ?? 0} | ${(feed.cursor?.lastError ?? '').replace(/[|\r\n]/g, ' ')} |`,
+        ),
+        '',
+        `root=${status.root.slice(0, 12)}`,
+      ].join('\n');
+      return { status: 200, fields: { ...status, output: primary }, primary };
+    }
+    throw new HttpError(400, `unknown news op "${op}" (allowed: report, poll, status)`);
+  }
+
   if (cmd === 'threads') {
     if (!deps.sheaf) throw new HttpError(503, 'thread context is not configured');
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
@@ -1434,6 +1473,7 @@ export async function handleHookRequest(
       'ensemble',
       'memory',
       'threads',
+      'news',
       'emote',
       'wallet',
       'image',

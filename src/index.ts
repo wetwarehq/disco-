@@ -20,6 +20,8 @@ import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
 import { ThreadSheafService } from './sheaf/index.js';
 import { SheafStore } from './sheaf/store.js';
+import { resolveFeeds, UpdateLoopService } from './updates/index.js';
+import { UpdatesStore } from './updates/store.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
 import { applyKeystore } from './keystore/store.js';
@@ -116,6 +118,20 @@ const memoryService =
         defaultModel:
           fleet.integrations?.memory?.model ??
           (fleet.defaults.models?.conversation ?? fleet.defaults.model).replace(/^openrouter\//, ''),
+      });
+const updatesConfig = fleet.integrations?.updates;
+const updatesService =
+  updatesConfig?.enabled === false
+    ? null
+    : new UpdateLoopService({
+        store: new UpdatesStore(join(rt.dataDir, 'updates.db')),
+        feeds: resolveFeeds(updatesConfig, fleet.integrations?.github?.repos),
+        config: updatesConfig,
+        ...(rt.openrouterApiKey ? { openrouterApiKey: rt.openrouterApiKey } : {}),
+        model:
+          updatesConfig?.model ??
+          (fleet.defaults.models?.conversation ?? fleet.defaults.model).replace(/^openrouter\//, ''),
+        log: (message, fields) => log(message, fields),
       });
 const gate = new ContextGate(rt, fleet, fetch, sheafService, memoryService);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
@@ -471,6 +487,7 @@ const bots = new Map(
       replySummarizer,
       memoryService,
       lumaClient,
+      updatesService,
     );
     return [b.name, bot] as const;
   }),
@@ -931,6 +948,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       ensemble,
       memory: memoryService,
       sheaf: sheafService,
+      updates: updatesService,
       publishEnsembleSurface,
       luma: lumaClient,
       emote: bots.get(firstBotName)!,
@@ -963,6 +981,7 @@ const ensembleSweep = setInterval(() => {
   }
 }, 60_000);
 ensembleSweep.unref();
+updatesService?.start();
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
@@ -973,7 +992,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       if (!httpServer) return resolve();
       httpServer.close(() => resolve());
     });
-    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp, sheafService.flush())).finally(() => {
+    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp, sheafService.flush(), updatesService?.close() ?? Promise.resolve())).finally(() => {
       sheafService.close();
       memoryService?.close();
       ensemble.closeDb();

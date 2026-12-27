@@ -24,6 +24,13 @@
     "luma": {
       "eventsChannelId": "000000000000000000",
       "defaultTimezone": "Australia/Sydney"
+    },
+    "updates": {
+      "pollMinutes": 30,
+      "feeds": [
+        { "id": "wetwareorg/helix", "url": "https://github.com/wetwareorg/helix/releases.atom" },
+        { "id": "discord.js", "url": "https://github.com/discordjs/discord.js/releases.atom", "topics": ["discord.js", "voice", "slash commands"] }
+      ]
     }
   },
   "bots": [

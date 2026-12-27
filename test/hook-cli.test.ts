@@ -172,6 +172,19 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(requests[1]?.body).toEqual({ cmd: 'rubrics', args: {} });
   });
 
+  it('sends news with an optional operation', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-news-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    expect((await runCli(url, tempDir, ['news'])).code).toBe(0);
+    expect(requests[0]?.body).toEqual({ cmd: 'news', args: {} });
+    expect((await runCli(url, tempDir, ['news', 'poll'])).code).toBe(0);
+    expect(requests[1]?.body).toEqual({ cmd: 'news', args: { op: 'poll' } });
+    const rejected = await runCli(url, tempDir, ['news', 'delete']);
+    expect(rejected.code).toBe(2);
+    expect(rejected.stderr).toContain('unknown news operation');
+  });
+
   it('sends explain, check and confirm arguments to the hook', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-analyze-'));
     tempDirs.push(tempDir);

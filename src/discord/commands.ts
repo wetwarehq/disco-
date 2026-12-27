@@ -327,6 +327,12 @@ export const COMMANDS = [
           o.setName('message').setDescription('Optional personal invite note (max 200 chars)').setMaxLength(200),
         ),
     ),
+  new SlashCommandBuilder()
+    .setName('news')
+    .setDescription('🗞️ Privately report and summarise the latest updates from followed feeds')
+    .addIntegerOption((option) =>
+      option.setName('limit').setDescription('Maximum updates to show (1-25, default 10)').setMinValue(1).setMaxValue(25),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
