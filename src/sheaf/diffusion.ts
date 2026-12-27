@@ -224,8 +224,21 @@ export function diffuseSheaf(
 
   // Compute per-edge coboundary disagreement energy against the original stalks
   const tensions: EdgeTension[] = currentEdges.map((edge) => {
-    const uOrig = normalize(stalks[edge.sourceIdx]!.subarray(0, d));
-    const vOrig = normalize(stalks[edge.targetIdx]!.subarray(0, d));
+    const uRaw = stalks[edge.sourceIdx]!.subarray(0, d);
+    const vRaw = stalks[edge.targetIdx]!.subarray(0, d);
+    const hasStance = norm(uRaw) > 1e-6 && norm(vRaw) > 1e-6;
+    if (!hasStance) {
+      return {
+        sourceKey: edge.sourceKey,
+        targetKey: edge.targetKey,
+        weight: edge.weight,
+        energy: 0,
+        sharedSymbols: edge.sharedSymbols,
+        conflict: false,
+      };
+    }
+    const uOrig = normalize(uRaw);
+    const vOrig = normalize(vRaw);
     const energy = edgeCoboundaryEnergy(edge, uOrig, vOrig, d, mapType);
     // Normalize energy by w^2 so threshold is scale-invariant in [0, 4]
     const normalizedEnergy = edge.weight > 1e-6 ? energy / (edge.weight * edge.weight) : 0;
