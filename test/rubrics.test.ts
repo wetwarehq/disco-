@@ -296,6 +296,23 @@ describe('resolveTarget', () => {
     expect(new Headers(call?.init?.headers).get('user-agent')).toBe('disco');
     expect(new Headers(call?.init?.headers).has('authorization')).toBe(false);
   });
+
+  it('keeps a repository target when GitHub has no README', async () => {
+    const fetchFn = (async () => new Response('not found', { status: 404 })) as typeof fetch;
+
+    await expect(resolveTarget('https://github.com/org/repo/', { fetchFn })).resolves.toEqual({
+      kind: 'repo',
+      label: 'org/repo',
+      text: '(no README)',
+      github: { owner: 'org', name: 'repo' },
+    });
+  });
+
+  it('still rejects non-404 GitHub README errors', async () => {
+    const fetchFn = (async () => new Response('unavailable', { status: 500 })) as typeof fetch;
+
+    await expect(resolveTarget('https://github.com/org/repo/', { fetchFn })).rejects.toThrow('GitHub 500');
+  });
 });
 
 function router(content: string, calls: RequestInit[] = []): typeof fetch {

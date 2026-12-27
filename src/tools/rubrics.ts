@@ -209,13 +209,16 @@ async function githubFetch(
   url: string,
   token: string | undefined,
   accept: string,
+  allowNotFound = false,
 ): Promise<Response> {
   const response = await fetchFn(url, {
     method: 'GET',
     headers: githubHeaders(token, accept),
     signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`GitHub ${response.status}`);
+  if (!response.ok && !(allowNotFound && response.status === 404)) {
+    throw new Error(`GitHub ${response.status}`);
+  }
   return response;
 }
 
@@ -289,11 +292,13 @@ export async function resolveTarget(
         `${GITHUB_API_URL}/repos/${owner}/${repo}/readme`,
         options.githubToken,
         'application/vnd.github.raw',
+        true,
       );
+      const readmeText = await readme.text();
       return {
         kind: 'repo',
         label: `${owner}/${repo}`,
-        text: cappedTarget(await readme.text(), MAX_TARGET_TEXT),
+        text: readme.status === 404 ? '(no README)' : cappedTarget(readmeText, MAX_TARGET_TEXT),
         github: { owner, name: repo },
       };
     }
