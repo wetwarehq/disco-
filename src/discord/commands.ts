@@ -215,6 +215,12 @@ export const COMMANDS = [
     .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop automatic replies in this explore thread'),
   new SlashCommandBuilder()
+    .setName('wallet')
+    .setDescription('Link your own wallet to Disco')
+    .addSubcommand((sub) => sub.setName('connect').setDescription('Link a wallet with a private WalletConnect QR code'))
+    .addSubcommand((sub) => sub.setName('status').setDescription('Show your linked wallet'))
+    .addSubcommand((sub) => sub.setName('disconnect').setDescription('Unlink your wallet')),
+  new SlashCommandBuilder()
     .setName('ensemble')
     .setDescription('Manage collaborative [agent]ensemble rooms')
     .addSubcommand((subcommand) =>

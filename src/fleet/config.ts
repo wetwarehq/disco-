@@ -6,6 +6,11 @@ import type { EnsembleConfig } from '../ensemble/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 
+export interface WalletIntegrationConfig {
+  /** Discord user IDs that may link a wallet; nobody when empty. */
+  allowedUsers?: string[];
+}
+
 export type TaskModels = Partial<Record<Task, string>>;
 export const DEFAULT_SPEC_OWNERS = ['wetwarehq', 'wetwareorg'] as const;
 type LegacyTaskModels = TaskModels & { research?: string };
@@ -85,6 +90,7 @@ export interface FleetConfig {
     linear?: { eventsChannelId?: string; users?: Record<string, string> };
     github?: { eventsChannelId?: string; repos?: string[] };
     ensemble?: EnsembleConfig;
+    wallet?: WalletIntegrationConfig;
   };
   defaults: {
     model: string;
@@ -151,6 +157,7 @@ export interface Runtime {
   ttsUrlVoice: string;
   discoWalletEvmKey?: string;
   discoWalletSolanaKey?: string;
+  walletConnectProjectId?: string;
   walletConnectOrigin?: string;
 }
 
@@ -233,6 +240,20 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.ensemble.workspaceBackend" must be "docker" or "firecracker"');
   }
+  const walletIntegration = r.integrations?.wallet;
+  if (
+    walletIntegration !== undefined &&
+    (!walletIntegration || typeof walletIntegration !== 'object' || Array.isArray(walletIntegration))
+  ) {
+    throw new Error('fleet: "integrations.wallet" must be an object');
+  }
+  if (
+    walletIntegration?.allowedUsers !== undefined &&
+    (!Array.isArray(walletIntegration.allowedUsers) ||
+      walletIntegration.allowedUsers.some((id) => typeof id !== 'string' || !/^\d+$/.test(id)))
+  ) {
+    throw new Error('fleet: "integrations.wallet.allowedUsers" must contain Discord user IDs (digits)');
+  }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
     ...(eventsChannelId !== undefined || linearUsers !== undefined
@@ -252,6 +273,7 @@ export function parseFleet(raw: unknown): FleetConfig {
         }
       : {}),
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
+    ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
@@ -433,6 +455,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     ttsUrlVoice: env.TTS_URL_VOICE ?? 'conversational_a',
     discoWalletEvmKey: env.DISCO_WALLET_EVM_KEY,
     discoWalletSolanaKey: env.DISCO_WALLET_SOLANA_KEY,
+    walletConnectProjectId: env.WALLETCONNECT_PROJECT_ID?.trim() || undefined,
     walletConnectOrigin: env.WALLET_CONNECT_ORIGIN?.replace(/\/+$/, ''),
   };
 }

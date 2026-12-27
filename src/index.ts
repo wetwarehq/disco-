@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { WalletService } from './tools/wallet/index.js';
+import { createWalletConnectClient } from './tools/wallet/walletconnect.js';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { cleanEphemeralDirs, runHarness, withFallback } from './agent/harness.js';
@@ -47,6 +49,17 @@ const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
 cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
+const walletService = new WalletService({
+  dbPath: join(rt.dataDir, 'wallet.db'),
+  allowedUsers: fleet.integrations?.wallet?.allowedUsers,
+  createClient: createWalletConnectClient({
+    projectId: rt.walletConnectProjectId,
+    origin: rt.walletConnectOrigin ?? 'https://getwetware.xyz',
+  }),
+});
+void walletService
+  .restore()
+  .catch((error) => log('wallet restore failed', { error: error instanceof Error ? error.message : String(error) }));
 const workspaceProvider = createWorkspaceProvider({
   preferredBackend: fleet.integrations?.ensemble?.workspaceBackend,
   sshHypervisorHost: rt.sshHypervisorHost,
@@ -413,6 +426,7 @@ const bots = new Map(
       analyseRunner,
       ensemble,
       publishEnsembleSurface,
+      walletService,
     );
     return [b.name, bot] as const;
   }),
@@ -787,6 +801,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     });
     void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
       queue.close();
+      walletService.close();
       process.exit(0);
     });
   });
