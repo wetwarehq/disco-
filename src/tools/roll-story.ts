@@ -286,7 +286,7 @@ function renderScreenplay(
   const setting = settingFor(state);
   const shots = screenShots(state);
   const lines = [setting.startsWith('INT.') ? setting : `EXT. ${setting} — DAY`, '', bodyLine(state)];
-  for (const shot of shots) lines.push('', shot.title, shot.action);
+  for (const shot of shots) lines.push('', shot.title, '', shot.action);
   if (state.unread.length) lines.push('', `(O.S.) Words the engine could not read: ${state.unread.join(' ')}.`);
   if (hinge?.options.length) lines.push('', optionLine(hinge));
   return { text: lines.join('\n'), shots, setting: setting.toLowerCase(), subject: subjectFor(state) };

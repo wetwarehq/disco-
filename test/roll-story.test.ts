@@ -115,7 +115,10 @@ describe('roll story template and hinge selection', () => {
       },
       observe: {
         energy: { start: 9, end: 8 },
-        events: [{ a: bodyId, b: 'ground-id' }],
+        events: [
+          { a: bodyId, b: 'ground-id', t: 2 },
+          { a: bodyId, b: 'ground-id', t: 3 },
+        ],
         bodies: {
           [bodyId]: {
             z_max: 5,
@@ -148,6 +151,17 @@ describe('roll story template and hinge selection', () => {
     expect(incipit).toContain('energy shifts from 9 J to 8 J');
     expect(incipit).toContain('(O.S.) Words the engine could not read: unparsed token');
     expect(incipit.endsWith('CUT TO: WHAT IF THE ANGLE WERE 15, 35, 55 OR 75 DEGREES?')).toBe(true);
+    const lines = incipit.split('\n');
+    for (const heading of [
+      'WIDE — LAUNCH',
+      'CRANE UP — APEX',
+      'EXTREME CLOSE-UP, SLOW MOTION — IMPACT',
+      'TRACKING — 1 MORE CONTACTS',
+      'INSERT — ENERGY',
+    ]) {
+      expect(lines[lines.indexOf(heading) + 1]).toBe('');
+    }
+    expect(lines[lines.indexOf('The BALL (2 kg copper sphere, r 0.5 m)') + 1]).toBe('');
 
     const completeBodies = complete.observe.bodies as Record<string, Record<string, unknown>>;
     const zeroRange = {
