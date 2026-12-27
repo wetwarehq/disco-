@@ -1281,10 +1281,19 @@ describe('rubric callsigns', () => {
     run: vi.fn(async () => result),
     list: vi.fn(async () => definitions),
   };
-  const makeMessage = (content: string, userId = 'user-1') => {
+  const makeMessage = (
+    content: string,
+    userId = 'user-1',
+    options: { guildId?: string | null; canAttach?: boolean } = {},
+  ) => {
     const status = { edit: vi.fn(async () => {}) };
     const reply = vi.fn(async () => status);
-    const channel = { isSendable: () => true, isThread: () => false, send: vi.fn() };
+    const channel = {
+      isSendable: () => true,
+      isThread: () => false,
+      send: vi.fn(),
+      permissionsFor: vi.fn(() => ({ has: vi.fn().mockReturnValue(options.canAttach ?? true) })),
+    };
     return {
       message: {
         id: 'message-1',
@@ -1294,13 +1303,14 @@ describe('rubric callsigns', () => {
         cleanContent: content,
         channel,
         channelId: 'channel-1',
-        guildId: null,
+        guildId: options.guildId ?? null,
         mentions: { has: () => false },
         attachments: new Map(),
         reply,
       },
       reply,
       status,
+      channel,
     };
   };
   const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -1338,6 +1348,31 @@ describe('rubric callsigns', () => {
       content: expect.stringContaining('### :from-core — 0.75'),
       allowedMentions: { parse: [] },
     });
+  });
+
+  it('keeps rubric scores when a guild channel cannot attach files', async () => {
+    const { bot } = makeClient();
+    const withContext: RubricResult = {
+      ...result,
+      context: {
+        url: 'https://example.com/page',
+        title: 'Page',
+        pages: 1,
+        markdown: '# Page',
+        fileName: 'context-example.com-page.md',
+      },
+    };
+    access.run.mockResolvedValueOnce(withContext);
+    const sent = makeMessage(':from-core x', 'user-1', { guildId: 'guild-1', canAttach: false });
+
+    bot.client.emit(Events.MessageCreate, sent.message as never);
+    await flush();
+
+    expect(sent.status.edit).toHaveBeenCalledWith({
+      content: expect.stringContaining('### :from-core — 0.75'),
+      allowedMentions: { parse: [] },
+    });
+    expect(sent.channel.permissionsFor).toHaveBeenCalled();
   });
 
   it('lists rubrics, gives usage for a missing target, and falls through unknown callsigns', async () => {

@@ -305,10 +305,15 @@ export class BotClient {
       const result = await rubrics.run(name, target.trim());
       if (!result) throw new Error('unknown rubric');
       const parts = chunk(formatRubric(result), DISCORD_LIMIT);
+      const canAttach =
+        !m.guildId ||
+        ('permissionsFor' in m.channel &&
+          typeof m.channel.permissionsFor === 'function' &&
+          m.channel.permissionsFor(this.client.user!)?.has(PermissionFlagsBits.AttachFiles) === true);
       await status.edit({
         content: parts[0] ?? '',
         allowedMentions: { parse: [] },
-        ...(result.context
+        ...(result.context && canAttach
           ? { files: [{ attachment: Buffer.from(result.context.markdown, 'utf8'), name: result.context.fileName }] }
           : {}),
       });
