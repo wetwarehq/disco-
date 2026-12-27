@@ -51,6 +51,7 @@ function atomLink(entry: string): string {
 }
 
 function httpUrl(value: string, base?: string): string {
+  if (!value.trim()) return '';
   try {
     const url = new URL(value.trim(), base);
     return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
@@ -66,7 +67,7 @@ function time(value: string | null | undefined): number {
 
 function item(guid: string, title: string, url: string, summary: string, publishedAt: number): FeedItem | null {
   const cleanTitle = plain(title, MAX_TITLE);
-  const id = guid.trim() || url;
+  const id = guid.trim() || url || (cleanTitle && `${cleanTitle}\n${publishedAt}`);
   if (!id || !cleanTitle) return null;
   return { guid: id.slice(0, 1000), title: cleanTitle, url, summary: plain(summary, MAX_SUMMARY), publishedAt };
 }
