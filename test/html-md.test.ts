@@ -157,25 +157,28 @@ describe('htmlToMarkdown', () => {
   it('decodes common and numeric entities, resolves links and images, and keeps non-HTTP URLs', () => {
     const result = htmlToMarkdown(
       '<p>&amp; &lt; &gt; &quot; &apos; &nbsp; &copy; &reg; &hellip; &mdash; &ndash; ' +
-        '&lsquo;x&rsquo; &ldquo;y&rdquo; &#169; &#x1F600;</p>' +
+        '&lsquo;x&rsquo; &ldquo;y&rdquo; &#169; &#x1F600; a=1&b=2&amp;c=3</p>' +
         '<a href="../next">Next</a><a href="/empty"></a><a href="#part">Part</a>' +
         '<a href="mailto:team@example.com">Email</a><a href="javascript:void(0)">Action</a>' +
-      '<img src="../image.png" alt="Icon" title="Image"><img src="#asset" alt="Fragment">',
+        '<a href="/search?a=1&b=2&amp;c=3">Query</a>' +
+        '<img src="../image.png" alt="Icon" title="Image"><img src="#asset" alt="Fragment">',
       baseUrl,
     );
 
-    expect(result.markdown).toContain('& < > " \' © ® … — – ‘x’ “y” © 😀');
+    expect(result.markdown).toContain('& < > " \' © ® … — – ‘x’ “y” © 😀 a=1&b=2&c=3');
     expect(result.markdown).toContain('[Next](https://example.com/next)');
     expect(result.markdown).toContain('https://example.com/empty');
     expect(result.markdown).toContain('[Part](#part)');
     expect(result.markdown).toContain('[Email](mailto:team@example.com)');
     expect(result.markdown).toContain('[Action](javascript:void(0))');
+    expect(result.markdown).toContain('[Query](https://example.com/search?a=1&b=2&c=3)');
     expect(result.markdown).toContain('![Icon](https://example.com/image.png "Image")');
     expect(result.markdown).toContain('![Fragment](#asset)');
     expect(result.links).toEqual([
       'https://example.com/next',
       'https://example.com/empty',
       'https://example.com/docs/page#part',
+      'https://example.com/search?a=1&b=2&c=3',
     ]);
   });
 

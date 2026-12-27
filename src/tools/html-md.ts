@@ -973,19 +973,7 @@ function collapseWhitespace(value: string): string {
 }
 
 function decodeEntities(value: string): string {
-  let output = '';
-  let cursor = 0;
-  while (cursor < value.length) {
-    const ampersand = value.indexOf('&', cursor);
-    if (ampersand < 0) return output + value.slice(cursor);
-    const semicolon = value.indexOf(';', ampersand + 1);
-    if (semicolon < 0) return output + value.slice(cursor);
-    const entity = value.slice(ampersand + 1, semicolon);
-    const decoded = decodeEntity(entity);
-    output += value.slice(cursor, ampersand) + (decoded ?? value.slice(ampersand, semicolon + 1));
-    cursor = semicolon + 1;
-  }
-  return output;
+  return value.replace(/&(#\d+|#x[0-9a-f]+|[a-z]+\d*);/gi, (match, entity: string) => decodeEntity(entity) ?? match);
 }
 
 function decodeEntity(entity: string): string | null {
