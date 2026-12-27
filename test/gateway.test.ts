@@ -374,6 +374,33 @@ describe('/explore and active explore threads', () => {
     expect(store.getExploreThread('thread-1')).not.toBeNull();
   });
 
+  it('lets another fleet bot stop an explore thread in its always-on channel', async () => {
+    const store = makeExploreStore();
+    store.startExploreThread({
+      threadId: 'thread-1',
+      bot: 'disco',
+      guildId: 'guild-1',
+      startedBy: 'user-1',
+      lastActivity: Date.now(),
+    });
+    const routesWithoutMention = vi.fn(() => true);
+    const client = makeClient(vi.fn(), store, null, 'other-bot', routesWithoutMention);
+    const stop = makeInteraction({
+      commandName: 'stop',
+      channel: { id: 'thread-1', parentId: 'channel-1', isThread: () => true },
+    });
+
+    await handle(client, stop.interaction);
+
+    expect(routesWithoutMention).not.toHaveBeenCalled();
+    expect(stop.mocks.reply).toHaveBeenCalledWith({
+      content: 'Cruise control off. Mention me to continue.',
+      allowedMentions: { parse: [] },
+    });
+    expect(store.stopExploreThread).toHaveBeenCalledWith('thread-1');
+    expect(store.getExploreThread('thread-1')).toBeNull();
+  });
+
   it('refuses DMs and voice mode', async () => {
     const dmClient = makeClient();
     const dm = makeInteraction({ guildId: null });

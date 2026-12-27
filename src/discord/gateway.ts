@@ -1173,7 +1173,9 @@ export class BotClient {
     const channel = interaction.channel;
     const thread = channel?.isThread() ? channel : null;
     const threadId = thread?.id ?? null;
-    if (!threadId || !this.exploreThreads?.getExploreThread(threadId)) {
+    const exploreThreads = this.exploreThreads;
+    const exploreThread = threadId ? exploreThreads?.getExploreThread(threadId) : null;
+    if (!threadId || !exploreThread || !exploreThreads) {
       await interaction.reply({
         content: 'No cruise control here.',
         flags: MessageFlags.Ephemeral,
@@ -1191,14 +1193,14 @@ export class BotClient {
       userName: interaction.user.username,
       prompt: 'stop',
     });
-    if (this.routesWithoutMention(routeProbe)) {
+    if (exploreThread.bot === this.bot.name && this.routesWithoutMention(routeProbe)) {
       await interaction.reply({
         content: "This channel always replies; cruise control can't be turned off here.",
         allowedMentions: { parse: [] },
       });
       return;
     }
-    this.exploreThreads.stopExploreThread(threadId);
+    exploreThreads.stopExploreThread(threadId);
     await interaction.reply({
       content: 'Cruise control off. Mention me to continue.',
       allowedMentions: { parse: [] },
