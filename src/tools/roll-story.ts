@@ -1169,12 +1169,19 @@ export class RollStoryService {
   }
 
   private closeSession(session: Session, reason: string): RollClosing {
-    this.append(session, { kind: 'close', universe_id: session.universeId, bits: 0, text: reason });
+    const noStagingChosen = session.stagingChoices !== undefined;
+    this.append(session, {
+      kind: 'close',
+      ...(noStagingChosen ? {} : { universe_id: session.universeId }),
+      bits: 0,
+      text: reason,
+    });
     this.removeSession(session);
     const path = session.trace
       .filter((event) => event.kind === 'read' && event.universe_id)
       .map((event) => shortUniverseId(event.universe_id!));
-    const content = `Path: ${path.join(' → ')}\nReader bits: ${formatNumber(session.totalBits)}\nAutopilot reflexes: ${session.reflexCount}\nHeading bits (upper bound): ${formatNumber(
+    const pathText = path.length ? path.join(' → ') : noStagingChosen ? 'no staging chosen' : '';
+    const content = `Path: ${pathText}\nReader bits: ${formatNumber(session.totalBits)}\nAutopilot reflexes: ${session.reflexCount}\nHeading bits (upper bound): ${formatNumber(
       session.headingBits,
     )}\nThe rule decided the rest.\n\nFADE OUT.`;
     const chapters = session.beats

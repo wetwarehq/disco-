@@ -812,6 +812,33 @@ describe('roll story sessions', () => {
     expect(stopped.closing.fountain.endsWith('FADE OUT.\n')).toBe(true);
   });
 
+  it('stops at a staging hinge without recording an unvisited universe', async () => {
+    const roll = service({
+      water: stagedWater((scene) =>
+        scene === 'concept' ? { error: new NoDynamicBodyError() } : {},
+      ),
+      vocabulary: async () => stageVocabulary,
+      stage: async () => stageCandidates(),
+    });
+    const started = await roll.start('reader', 'concept');
+    if (started.status !== 'staging') throw new Error('expected a staging hinge');
+    expect(roll.trace(started.sessionId)?.some((event) => event.kind === 'read')).toBe(false);
+
+    const stopped = await roll.choose(started.sessionId, 'reader', 'stop');
+    if (stopped.status !== 'closed') throw new Error('expected a closed session');
+    const trace = /```jsonl\n([\s\S]*?)\n```/.exec(stopped.closing.markdown)?.[1] ?? '';
+    const events = trace
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as RollTraceEvent);
+    const close = events.find((event) => event.kind === 'close');
+
+    expect(events.some((event) => event.kind === 'read')).toBe(false);
+    expect(close).toBeDefined();
+    expect(close).not.toHaveProperty('universe_id');
+    expect(stopped.closing.content).toContain('Path: no staging chosen');
+  });
+
   it('collapses scene whitespace in the Fountain title and embed slug', async () => {
     const roll = service();
     const started = await roll.start('reader', ' \nA ball\t  is thrown.\n ');
