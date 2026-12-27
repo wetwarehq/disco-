@@ -1,12 +1,103 @@
-import { existsSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { NoDynamicBodyError, runWaterRoll } from '../src/tools/water-roll.js';
+import { describe, expect, it, vi } from 'vitest';
+import { incipitFor } from '../src/tools/roll-story.js';
+import { NoDynamicBodyError, runWaterRoll, type WaterRollOptions } from '../src/tools/water-roll.js';
 
 const waterPath = process.env.WATER_PATH ?? '/opt/disco/vendor/water';
 const hasWaterCheckout = existsSync(resolve(waterPath, 'water', 'read.py'));
 const waterDescribe = hasWaterCheckout ? describe : describe.skip;
 const scene = 'A ball is thrown at 20 m/s at 60 degrees.';
+
+type FakeChild = EventEmitter & {
+  stdin: EventEmitter & { end: (chunk: string | Buffer) => void };
+  stdout: EventEmitter;
+  kill: ReturnType<typeof vi.fn>;
+};
+
+function fakeSpawner() {
+  const children: FakeChild[] = [];
+  const inputs: Record<string, unknown>[] = [];
+  const spawnFn = vi.fn(() => {
+    const stdin = Object.assign(new EventEmitter(), {
+      end: (chunk: string | Buffer) => {
+        inputs.push(JSON.parse(chunk.toString()) as Record<string, unknown>);
+      },
+    });
+    const child = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout: new EventEmitter(),
+      kill: vi.fn(),
+    }) as FakeChild;
+    children.push(child);
+    return child as unknown as ChildProcess;
+  }) as unknown as NonNullable<WaterRollOptions['spawnFn']>;
+  return { children, inputs, spawnFn };
+}
+
+function finishFakeChild(child: FakeChild): void {
+  child.stdout.emit(
+    'data',
+    JSON.stringify({
+      universe_id: 'sha256:fake',
+      xml: '<universe/>',
+      body: { id: 'body' },
+      observe: {},
+      unread: [],
+      controls: [],
+    }),
+  );
+  child.emit('close', 0, null);
+}
+
+describe('water subprocess concurrency', () => {
+  it('runs two processes and starts queued calls in FIFO order', async () => {
+    const fake = fakeSpawner();
+    const options: WaterRollOptions = { waterPath: '/water', entry: 'water_roll.py', spawnFn: fake.spawnFn };
+    const runs = ['first', 'second', 'third', 'fourth'].map((value) =>
+      runWaterRoll({ scene: value, rewrites: [] }, options),
+    );
+    await vi.waitFor(() => expect(fake.children).toHaveLength(2));
+    expect(fake.inputs.map((input) => input.scene)).toEqual(['first', 'second']);
+
+    finishFakeChild(fake.children[1]!);
+    await vi.waitFor(() => expect(fake.children).toHaveLength(3));
+    expect(fake.inputs.map((input) => input.scene)).toEqual(['first', 'second', 'third']);
+    finishFakeChild(fake.children[0]!);
+    await vi.waitFor(() => expect(fake.children).toHaveLength(4));
+    expect(fake.inputs.map((input) => input.scene)).toEqual(['first', 'second', 'third', 'fourth']);
+    finishFakeChild(fake.children[2]!);
+    finishFakeChild(fake.children[3]!);
+    await Promise.all(runs);
+  });
+
+  it('rejects a queued call after 60 seconds', async () => {
+    vi.useFakeTimers();
+    const fake = fakeSpawner();
+    const options: WaterRollOptions = {
+      waterPath: '/water',
+      entry: 'water_roll.py',
+      timeoutMs: 120_000,
+      spawnFn: fake.spawnFn,
+    };
+    try {
+      const first = runWaterRoll({ scene: 'first', rewrites: [] }, options);
+      const second = runWaterRoll({ scene: 'second', rewrites: [] }, options);
+      const third = runWaterRoll({ scene: 'third', rewrites: [] }, options);
+      await vi.waitFor(() => expect(fake.children).toHaveLength(2));
+      const rejected = expect(third).rejects.toThrow('water is busy');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await rejected;
+      finishFakeChild(fake.children[0]!);
+      finishFakeChild(fake.children[1]!);
+      await Promise.all([first, second]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 waterDescribe('water roll subprocess', () => {
   it('matches the pinned ball universe and produces four distinct angle outcomes', async () => {

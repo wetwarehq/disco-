@@ -57,6 +57,58 @@ export interface WaterRollOptions {
 }
 
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const MAX_CONCURRENT_WATER_RUNS = 2;
+const WATER_SLOT_WAIT_MS = 60_000;
+
+type ReleaseWaterSlot = () => void;
+type WaterWaiter = {
+  resolve: (release: ReleaseWaterSlot) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+let activeWaterRuns = 0;
+const waterWaiters: WaterWaiter[] = [];
+
+function releaseWaterSlot(): void {
+  const waiter = waterWaiters.shift();
+  if (waiter) {
+    clearTimeout(waiter.timer);
+    waiter.resolve(makeWaterSlotRelease());
+  } else {
+    activeWaterRuns -= 1;
+  }
+}
+
+function makeWaterSlotRelease(): ReleaseWaterSlot {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseWaterSlot();
+  };
+}
+
+function acquireWaterSlot(): Promise<ReleaseWaterSlot> {
+  if (activeWaterRuns < MAX_CONCURRENT_WATER_RUNS) {
+    activeWaterRuns += 1;
+    return Promise.resolve(makeWaterSlotRelease());
+  }
+  return new Promise((resolve, reject) => {
+    const waiter: WaterWaiter = {
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        const index = waterWaiters.indexOf(waiter);
+        if (index < 0) return;
+        waterWaiters.splice(index, 1);
+        reject(new Error('water is busy'));
+      }, WATER_SLOT_WAIT_MS),
+    };
+    waiter.timer.unref?.();
+    waterWaiters.push(waiter);
+  });
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -99,22 +151,37 @@ export async function runWaterRoll(input: WaterRollInput, options: WaterRollOpti
   const builtEntry = fileURLToPath(new URL('../scripts/water_roll.py', import.meta.url));
   const sourceEntry = fileURLToPath(new URL('../../scripts/water_roll.py', import.meta.url));
   const entry = options.entry ?? (existsSync(builtEntry) ? builtEntry : sourceEntry);
-  const child = (options.spawnFn ?? spawn)(options.python ?? 'python3', [entry], {
-    env: { PYTHONPATH: options.waterPath },
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  const release = await acquireWaterSlot();
+  let child: ChildProcess;
+  try {
+    child = (options.spawnFn ?? spawn)(options.python ?? 'python3', [entry], {
+      env: { PYTHONPATH: options.waterPath },
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  } catch (error) {
+    release();
+    throw new Error('water subprocess failed to start', { cause: error });
+  }
   return await new Promise<WaterRollResult>((resolve, reject) => {
     let settled = false;
+    let released = false;
+    let timer: ReturnType<typeof setTimeout>;
     let output = Buffer.alloc(0);
-    const finish = (callback: () => void) => {
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      release();
+    };
+    const finish = (callback: () => void, releaseSlot = true) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (releaseSlot) releaseOnce();
       callback();
     };
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       child.kill('SIGKILL');
-      finish(() => reject(new Error('water subprocess timed out')));
+      finish(() => reject(new Error('water subprocess timed out')), false);
     }, options.timeoutMs ?? 30_000);
 
     child.once('error', (error) =>
@@ -125,11 +192,14 @@ export async function runWaterRoll(input: WaterRollInput, options: WaterRollOpti
       output = Buffer.concat([output, bytes]);
       if (output.length > MAX_OUTPUT_BYTES) {
         child.kill('SIGKILL');
-        finish(() => reject(new Error('water subprocess output exceeded the limit')));
+        finish(() => reject(new Error('water subprocess output exceeded the limit')), false);
       }
     });
     child.once('close', (code, signal) => {
-      if (settled) return;
+      if (settled) {
+        releaseOnce();
+        return;
+      }
       if (code !== 0) {
         finish(() => reject(new Error(`water subprocess exited ${code ?? signal ?? 'without a status'}`)));
         return;
@@ -141,9 +211,14 @@ export async function runWaterRoll(input: WaterRollInput, options: WaterRollOpti
         finish(() => reject(error));
       }
     });
-    child.stdin?.once('error', (error) =>
-      finish(() => reject(new Error('water subprocess input failed', { cause: error }))),
-    );
-    child.stdin?.end(JSON.stringify(input));
+    child.stdin?.once('error', (error) => {
+      child.kill('SIGKILL');
+      finish(() => reject(new Error('water subprocess input failed', { cause: error })), false);
+    });
+    try {
+      child.stdin?.end(JSON.stringify(input));
+    } catch (error) {
+      finish(() => reject(new Error('water subprocess input failed', { cause: error })));
+    }
   });
 }
