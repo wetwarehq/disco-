@@ -219,8 +219,17 @@ export class MemoryService {
           vertexRankByVid.set(Buffer.from(vid(v, this.digest)).toString('hex'), v.rank);
         }
 
+        const alreadyExtractedDocs = new Set<string>();
+        for (const edge of current.graph.edges) {
+          if (edge.label !== 'source') continue;
+          for (const src of edge.src) {
+            alreadyExtractedDocs.add(Buffer.from(src.vid).toString('hex'));
+          }
+        }
+
         const docs: DreamSourceDoc[] = [];
         for (const item of items) {
+          if (alreadyExtractedDocs.has(item.docVid)) continue;
           const payload = current.payloads.get(item.docVid);
           const rank = vertexRankByVid.get(item.docVid);
           if (payload?.kind === 'document' && rank !== undefined) {
