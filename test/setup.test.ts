@@ -90,6 +90,8 @@ describe('setup page', () => {
     expect(defaults.secretsFile).toBe('/srv/disco/secrets.env');
     expect(defaults.keystoreFile).toBe('/srv/disco/keystore.sealed');
     expect(defaults.waterPath).toBe('/opt/disco/vendor/water');
+    expect(loadRuntime({ DATA_DIR: '/srv/disco', WATER_PATH: '' }).waterPath).toBe('/opt/disco/vendor/water');
+    expect(loadRuntime({ DATA_DIR: '/srv/disco', WATER_PATH: '   ' }).waterPath).toBe('/opt/disco/vendor/water');
     expect(loadRuntime({ DATA_DIR: '/srv/disco', KEYSTORE_FILE: '' }).keystoreFile).toBe('/srv/disco/keystore.sealed');
     expect(defaults.openartBin).toBe('openart');
     expect(defaults.openartHome).toBe('/srv/disco/openart');

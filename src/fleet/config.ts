@@ -343,7 +343,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
   const dataDir = env.DATA_DIR ?? './data';
   return {
     dataDir,
-    waterPath: env.WATER_PATH ?? '/opt/disco/vendor/water',
+    waterPath: env.WATER_PATH?.trim() || '/opt/disco/vendor/water',
     githubToken: env.GITHUB_TOKEN,
     githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET,
     linearApiKey: env.LINEAR_API_KEY,
