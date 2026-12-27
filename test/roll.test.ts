@@ -110,4 +110,29 @@ describe('rollImages', () => {
     await expect(rollImages({ count: 1 }, opts(fetchFn))).rejects.toThrow('text or image required');
     expect(calls).toHaveLength(0);
   });
+
+  it('formats photoreal and pseudoreal image prompts and strips Midjourney flags for video medium', async () => {
+    const { fetchFn: photoFetch } = stubFetch([
+      response('neon alley rain'),
+      response('["35mm anamorphic film still"]'),
+    ]);
+    const photoreal = await rollImages({ text: 'rain', count: 1, style: 'photoreal', medium: 'image' }, opts(photoFetch));
+    expect(photoreal).toEqual(['neon alley rain, 35mm anamorphic film still --ar 239:100 --style raw']);
+
+    const { fetchFn: pseudoFetch } = stubFetch([
+      response('floating shrine'),
+      response('["painterly 3D film still"]'),
+    ]);
+    const pseudoreal = await rollImages({ text: 'shrine', count: 1, style: 'pseudoreal', medium: 'image' }, opts(pseudoFetch));
+    expect(pseudoreal).toEqual(['floating shrine, painterly 3D film still --ar 16:9']);
+
+    const { fetchFn: videoFetch } = stubFetch([
+      response('train crossing viaduct'),
+      response('["handheld 35mm tracking shot"]'),
+    ]);
+    const video = await rollImages({ text: 'train', count: 1, style: 'photoreal', medium: 'video' }, opts(videoFetch));
+    expect(video).toEqual(['train crossing viaduct, handheld 35mm tracking shot, smooth cinematic camera motion']);
+    expect(video[0]).not.toContain('--ar');
+    expect(video[0]).not.toContain('--niji');
+  });
 });

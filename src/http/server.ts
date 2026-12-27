@@ -292,6 +292,7 @@ async function handleActivityBook(
     sendJson(res, 200, {
       prompts: access.book.prompts,
       style: access.book.style,
+      medium: access.book.medium,
       renders: access.book.renders,
       remaining: Math.max(0, MAX_PROMPT_BOOK_RENDERS - access.book.renders),
       video: {
