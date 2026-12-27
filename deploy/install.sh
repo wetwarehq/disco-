@@ -7,6 +7,12 @@ for f in /etc/disco/env /etc/disco/fleet.json; do
 done
 chmod 640 /etc/disco/env && chown root:disco /etc/disco/env
 docker build -t disco-pi -f deploy/Dockerfile.pi deploy
+# Provision matching bore and sshx binaries onto the daemon host from the sandbox image.
+_cid=$(docker create disco-pi)
+docker cp "$_cid:/usr/local/bin/bore" /usr/local/bin/bore
+docker cp "$_cid:/usr/local/bin/sshx" /usr/local/bin/sshx
+docker rm "$_cid" >/dev/null
+chmod 755 /usr/local/bin/bore /usr/local/bin/sshx
 rsync -a --delete --exclude node_modules --exclude .git --exclude data --exclude vendor/ ./ /opt/disco/
 chown -R disco:disco /opt/disco
 WATER_SHA=f62ba697e7c4e2341e2cab87ca614f99a6f9ff2a971a68090655d5158e6bcde8

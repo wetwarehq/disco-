@@ -23,6 +23,7 @@ Usage:
   disco image "prompt" [--style S] [--out FILE]
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
+  disco ensemble <start|status|list|pad-read|pad-append|stop> [room] [--topic T] [--text T]
   disco [command] [arguments] [--md FILE]
   disco [command] [--channel ID] [--json]
   disco help
@@ -85,6 +86,7 @@ invest_quote=
 invest_id=
 invest_from=
 invest_to=
+topic=
 positional_count=0
 positional_one=
 positional_two=
@@ -143,7 +145,12 @@ while [ "$#" -gt 0 ]; do
       if [ "$command" = issue ]; then description=$2; else linear_description=$2; linear_description_set=1; fi
       shift 2
       ;;
-    --status|--assignee|--priority|--add-label|--remove-label|--title|--project|--cycle|--due|--estimate|--parent|--team|--label|--comment|--text)
+    --text)
+      { [ "$command" = linear ] || [ "$command" = ensemble ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --text requires a value for linear or ensemble' >&2; exit 2; }
+      linear_text=$2
+      shift 2
+      ;;
+    --status|--assignee|--priority|--add-label|--remove-label|--title|--project|--cycle|--due|--estimate|--parent|--team|--label|--comment)
       [ "$command" = linear ] && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for linear\n' "$1" >&2; exit 2; }
       case "$1" in
         --status) linear_status=$2 ;;
@@ -224,6 +231,11 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2
       ;;
+    --topic)
+      [ "$command" = ensemble ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --topic requires a value for ensemble' >&2; exit 2; }
+      topic=$2
+      shift 2
+      ;;
     *)
       positional_count=$((positional_count + 1))
       if [ "$positional_count" -eq 1 ]; then
@@ -251,6 +263,15 @@ case "$command" in
       search|docs|edit-comment) [ "$positional_count" -le 2 ] || { usage >&2; exit 2; } ;;
       projects|cycles) [ "$positional_count" -eq 1 ] || { usage >&2; exit 2; } ;;
       *) printf 'disco: unknown linear operation: %s\n' "$positional_one" >&2; exit 2 ;;
+    esac
+    expected_count=$positional_count
+    ;;
+  ensemble)
+    [ "$positional_count" -ge 1 ] && [ "$positional_count" -le 2 ] || { usage >&2; exit 2; }
+    case "$positional_one" in
+      start|list) [ "$positional_count" -le 2 ] || { usage >&2; exit 2; } ;;
+      status|stop|pad-read|pad-append) [ "$positional_count" -eq 2 ] || { usage >&2; exit 2; } ;;
+      *) printf 'disco: unknown ensemble operation: %s\n' "$positional_one" >&2; exit 2 ;;
     esac
     expected_count=$positional_count
     ;;
@@ -327,6 +348,12 @@ case "$command" in
     [ -z "$invest_id" ] || append_arg id "$invest_id"
     [ -z "$invest_from" ] || append_arg from "$invest_from"
     [ -z "$invest_to" ] || append_arg to "$invest_to"
+    ;;
+  ensemble)
+    append_arg op "$positional_one"
+    [ "$positional_count" -lt 2 ] || append_arg room "$positional_two"
+    [ -z "$topic" ] || append_arg topic "$topic"
+    [ -z "$linear_text" ] || append_arg text "$linear_text"
     ;;
   image|video)
     append_arg prompt "$positional_one"

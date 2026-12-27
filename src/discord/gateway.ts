@@ -23,6 +23,11 @@ import {
   type Webhook,
 } from 'discord.js';
 import type { Envelope } from '../envelope.js';
+import {
+  formatEnsembleRoom,
+  formatEnsembleRoomList,
+  type EnsembleManager,
+} from '../ensemble/rooms.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
@@ -506,6 +511,10 @@ export class BotClient {
     ) => Promise<{ id: string; url: string }>) | null = null,
     private invest: InvestService | null = null,
     private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
+    private ensemble: EnsembleManager | null = null,
+    private publishEnsembleSurface:
+      | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
+      | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -1255,6 +1264,195 @@ export class BotClient {
     return null;
   }
 
+  private async handleEnsembleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!this.ensemble) {
+      await interaction.reply({
+        content: 'Ensemble rooms are not configured on this fleet.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (!interaction.guildId) {
+      await interaction.reply({
+        content: 'Ensemble rooms are disabled in DM temp mode. Run `/ensemble` in a server channel.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const sub = interaction.options.getSubcommand();
+    const isThread = Boolean(interaction.channel?.isThread());
+    const channelId = isThread
+      ? ((interaction.channel as { parentId?: string | null } | null)?.parentId ?? interaction.channelId)
+      : interaction.channelId;
+    const threadId = isThread ? interaction.channelId : null;
+    const explicitRoom = interaction.options.getString('room')?.trim() || null;
+    const canAccessRoom = (room: { channelId: string; threadId: string | null }): boolean => {
+      if (room.threadId !== null) {
+        return interaction.channelId === room.threadId;
+      }
+      if (room.channelId === channelId || room.channelId === interaction.channelId) return true;
+      const guildChannel = interaction.guild?.channels.cache.get(room.channelId);
+      if (!guildChannel || !('permissionsFor' in guildChannel) || typeof guildChannel.permissionsFor !== 'function') {
+        return false;
+      }
+      const member = interaction.member;
+      if (!member || !('id' in member || member instanceof GuildMember)) return false;
+      const perms = guildChannel.permissionsFor(interaction.user.id);
+      return Boolean(perms?.has(PermissionFlagsBits.ViewChannel));
+    };
+    const resolveRoomId = (): string | null => {
+      if (explicitRoom) return explicitRoom;
+      return this.ensemble!.findByChannel(channelId, threadId)?.id ?? null;
+    };
+
+    try {
+      if (sub === 'start') {
+        const topic = interaction.options.getString('topic') ?? undefined;
+        const room = this.ensemble.create({
+          channelId,
+          threadId,
+          topic,
+          createdBy: interaction.user.username,
+          ...(explicitRoom ? { roomId: explicitRoom } : {}),
+        });
+        await interaction.reply({ content: formatEnsembleRoom(room), allowedMentions: { parse: [] } });
+        return;
+      }
+      if (sub === 'list') {
+        const visible = this.ensemble.list(false).filter((room) => canAccessRoom(room));
+        await interaction.reply({
+          content: formatEnsembleRoomList(visible, DISCORD_LIMIT),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      const roomId = resolveRoomId();
+      if (!roomId) {
+        await interaction.reply({
+          content: 'No active ensemble room in this channel. Run `/ensemble start` first.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      const targetRoom = this.ensemble.get(roomId);
+      if (!targetRoom || !canAccessRoom(targetRoom)) {
+        await interaction.reply({
+          content: `Ensemble room \`${roomId}\` not found.`,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'status') {
+        await interaction.reply({
+          content: formatEnsembleRoom(targetRoom),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'stop') {
+        const closed = this.ensemble.close(roomId);
+        await interaction.reply({
+          content: closed ? `Closed ensemble room \`${closed.id}\`.` : `Ensemble room \`${roomId}\` not found.`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'pad-read') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const snap = await this.ensemble.readPad(roomId);
+        const body = snap.text.trim() ? snap.text.slice(0, 1800) : '(empty pad)';
+        await interaction.editReply({
+          content: `**Pad \`${snap.docId}\` (rev ${snap.revision})**\n\`\`\`\n${body}\n\`\`\``,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'pad-append') {
+        await interaction.deferReply();
+        const text = interaction.options.getString('text', true);
+        const snap = await this.ensemble.appendPad(roomId, text, interaction.user.username);
+        await interaction.editReply({
+          content: `Appended to pad \`${snap.docId}\` (rev ${snap.revision}).`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'tunnel' || sub === 'terminal' || sub === 'workspace') {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+          await interaction.reply({
+            content: 'Only server managers (`Manage Server`) can start bore tunnels, sshx terminals, or workspaces.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+      }
+      if (sub === 'tunnel') {
+        await interaction.deferReply();
+        const port = interaction.options.getInteger('port', true);
+        const { tunnel } = await this.ensemble.openTunnel(roomId, port);
+        await interaction.editReply({
+          content: `Opened bore tunnel for \`${roomId}\`: local \`${tunnel.localPort}\` -> ${tunnel.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'terminal') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { session } = await this.ensemble.openTerminal(roomId);
+        await interaction.editReply({
+          content: `Started shared sshx terminal for \`${roomId}\`: ${session.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'workspace') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const { workspace } = await this.ensemble.provisionWorkspace(roomId);
+        await interaction.editReply({
+          content: `Provisioned ${workspace.backend} workspace for \`${roomId}\`: \`${workspace.id}\` (${workspace.endpoint})`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'surface') {
+        if (!this.publishEnsembleSurface) {
+          await interaction.reply({
+            content: 'Activity publishing is not configured on this fleet.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        await interaction.deferReply();
+        const title = interaction.options.getString('title') ?? undefined;
+        const { url } = await this.ensemble.publishSurface(
+          roomId,
+          (dir, r) => this.publishEnsembleSurface!(dir, r.id, interaction.channelId),
+          { title },
+        );
+        await interaction.editReply({
+          content: `Published Percival + JAX.js surface for \`${roomId}\`: ${url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply({ content: msg, allowedMentions: { parse: [] } });
+      } else {
+        await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+      }
+    }
+  }
+
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
     if (interaction.commandName === 'explore') {
       await this.handleExploreCommand(interaction);
@@ -1268,6 +1466,11 @@ export class BotClient {
 
     if (interaction.commandName === 'analyse') {
       await this.handleAnalyseCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'ensemble') {
+      await this.handleEnsembleCommand(interaction);
       return;
     }
 

@@ -1,6 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Envelope } from '../envelope.js';
+import {
+  formatEnsembleRoom,
+  formatEnsembleRoomList,
+  type EnsembleManager,
+} from '../ensemble/rooms.js';
 import type { FleetConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
@@ -67,6 +72,8 @@ export interface HookDeps {
   canNotify: ((channelId: string) => Promise<boolean>) | null;
   rubric: HookRubric | null;
   listRubrics: (() => Promise<RubricDef[]>) | null;
+  ensemble?: EnsembleManager | null;
+  publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
 }
@@ -826,6 +833,120 @@ async function runCommand(
     }
     throw new HttpError(400, `unsupported ${cmd} op "${op}" (allowed: wallet, limits, balances, positions, orders, quote, status)`);
   }
+
+  if (cmd === 'ensemble') {
+    if (!deps.ensemble) throw new HttpError(503, 'ensemble is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    if (op === 'start') {
+      const topic = optionalString(args, 'topic', 300);
+      const roomId = optionalString(args, 'room', 64);
+      const createdBy = optionalString(args, 'actor', 64) ?? 'hook';
+      const room = deps.ensemble.create({
+        channelId: channel ?? 'hook',
+        topic,
+        createdBy,
+        ...(roomId ? { roomId } : {}),
+      });
+      const primary = formatEnsembleRoom(room);
+      return {
+        status: 200,
+        fields: { room, output: primary },
+        primary,
+        ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+      };
+    }
+    if (op === 'list') {
+      const rooms = deps.ensemble.list(false);
+      const primary = formatEnsembleRoomList(rooms);
+      return { status: 200, fields: { rooms, output: primary }, primary };
+    }
+    const roomId = requiredString(args, 'room', 64).trim();
+    if (op === 'status') {
+      const room = deps.ensemble.get(roomId);
+      if (!room) throw new HttpError(404, `ensemble room "${roomId}" not found`);
+      const primary = formatEnsembleRoom(room);
+      return { status: 200, fields: { room, output: primary }, primary };
+    }
+    if (op === 'stop') {
+      const room = deps.ensemble.close(roomId);
+      if (!room) throw new HttpError(404, `ensemble room "${roomId}" not found`);
+      const primary = `Closed ensemble room \`${room.id}\`.`;
+      return {
+        status: 200,
+        fields: { room, output: primary },
+        primary,
+        ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+      };
+    }
+    if (op === 'pad-read') {
+      try {
+        const snap = await deps.ensemble.readPad(roomId);
+        return { status: 200, fields: { snapshot: snap, output: snap.text }, primary: snap.text };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'pad-append') {
+      const text = requiredString(args, 'text', 4000);
+      const actor = optionalString(args, 'actor', 64) ?? 'hook';
+      try {
+        const snap = await deps.ensemble.appendPad(roomId, text, actor);
+        const primary = `Appended to pad ${snap.docId} (rev ${snap.revision}).`;
+        return { status: 200, fields: { snapshot: snap, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'tunnel') {
+      const rawPort = args.port;
+      const port = typeof rawPort === 'number' ? rawPort : Number(rawPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new HttpError(400, 'port must be an integer between 1 and 65535');
+      }
+      try {
+        const { room, tunnel } = await deps.ensemble.openTunnel(roomId, port);
+        const primary = `Opened bore tunnel for \`${room.id}\`: ${tunnel.url}`;
+        return { status: 200, fields: { room, tunnel, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'terminal') {
+      try {
+        const { room, session } = await deps.ensemble.openTerminal(roomId);
+        const primary = `Started sshx terminal for \`${room.id}\`: ${session.url}`;
+        return { status: 200, fields: { room, session, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'workspace') {
+      try {
+        const { room, workspace } = await deps.ensemble.provisionWorkspace(roomId);
+        const primary = `Provisioned ${workspace.backend} workspace for \`${room.id}\`: ${workspace.id}`;
+        return { status: 200, fields: { room, workspace, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'surface') {
+      if (!deps.publishEnsembleSurface) throw new HttpError(503, 'activity publishing is not configured');
+      const title = optionalString(args, 'title', 120);
+      try {
+        const result = await deps.ensemble.publishSurface(
+          roomId,
+          (dir, r) => deps.publishEnsembleSurface!(dir, r.id, channel),
+          { title },
+        );
+        const primary = `Published Percival + JAX.js surface for \`${result.room.id}\`: ${result.url}`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    throw new HttpError(400, `unknown ensemble op "${op}"`);
+  }
+
   throw new HttpError(400, 'unknown command');
 }
 
@@ -883,6 +1004,7 @@ export async function handleHookRequest(
       'invest',
       'flip',
       'recurse',
+      'ensemble',
       'image',
       'video',
     ].includes(cmd)

@@ -32,7 +32,8 @@
   ],
   "vars": {
     "DISCO_URL": "https://disco.getwetware.xyz",
-    "DISCORD_CLIENT_ID": "1585972355900121212"
+    "DISCORD_CLIENT_ID": "1585972355900121212",
+    "ENSEMBLE_UPSTREAM_URL": "https://disco.getwetware.xyz"
   },
   "secrets": {
     "required": ["PUBLISH_TOKEN"]

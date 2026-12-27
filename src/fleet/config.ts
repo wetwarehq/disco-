@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
+import type { EnsembleConfig } from '../ensemble/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 import type { VenueName } from '../tools/invest/types.js';
@@ -96,6 +97,7 @@ export interface FleetConfig {
     linear?: { eventsChannelId?: string; users?: Record<string, string> };
     github?: { eventsChannelId?: string; repos?: string[] };
     invest?: InvestIntegrationConfig;
+    ensemble?: EnsembleConfig;
   };
   defaults: {
     model: string;
@@ -135,6 +137,14 @@ export interface Runtime {
   httpHost: string;
   appsUrl: string;
   appsToken?: string;
+  rustpadUrl?: string;
+  boreServer?: string;
+  boreSecret?: string;
+  sshxServer?: string;
+  sshHypervisorHost?: string;
+  sshHypervisorPort?: number;
+  sshHypervisorKey?: string;
+  sshHypervisorKnownHosts?: string;
   keystoreFile: string;
   setupCodeFile: string;
   secretsFile: string;
@@ -253,6 +263,32 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.invest.maxDailyUsd" must be a positive number');
   }
+  const ensembleIntegration = r.integrations?.ensemble;
+  if (
+    ensembleIntegration !== undefined &&
+    (!ensembleIntegration || typeof ensembleIntegration !== 'object' || Array.isArray(ensembleIntegration))
+  ) {
+    throw new Error('fleet: "integrations.ensemble" must be an object');
+  }
+  if (
+    ensembleIntegration?.maxRooms !== undefined &&
+    (!Number.isInteger(ensembleIntegration.maxRooms) || ensembleIntegration.maxRooms < 1 || ensembleIntegration.maxRooms > 64)
+  ) {
+    throw new Error('fleet: "integrations.ensemble.maxRooms" must be an integer between 1 and 64');
+  }
+  if (
+    ensembleIntegration?.roomTtlMs !== undefined &&
+    (!Number.isInteger(ensembleIntegration.roomTtlMs) || ensembleIntegration.roomTtlMs < 60_000)
+  ) {
+    throw new Error('fleet: "integrations.ensemble.roomTtlMs" must be an integer >= 60000');
+  }
+  if (
+    ensembleIntegration?.workspaceBackend !== undefined &&
+    ensembleIntegration.workspaceBackend !== 'docker' &&
+    ensembleIntegration.workspaceBackend !== 'firecracker'
+  ) {
+    throw new Error('fleet: "integrations.ensemble.workspaceBackend" must be "docker" or "firecracker"');
+  }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
     ...(eventsChannelId !== undefined || linearUsers !== undefined
@@ -272,6 +308,7 @@ export function parseFleet(raw: unknown): FleetConfig {
         }
       : {}),
     ...(investIntegration !== undefined ? { invest: investIntegration } : {}),
+    ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {
@@ -427,6 +464,14 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     httpHost: env.HTTP_HOST || '127.0.0.1',
     appsUrl: env.APPS_URL?.replace(/\/+$/, '') || 'https://apps.getwetware.xyz',
     appsToken: env.APPS_PUBLISH_TOKEN,
+    rustpadUrl: env.RUSTPAD_URL?.replace(/\/+$/, ''),
+    boreServer: env.BORE_SERVER?.trim() || undefined,
+    boreSecret: env.BORE_SECRET || undefined,
+    sshxServer: env.SSHX_SERVER?.replace(/\/+$/, ''),
+    sshHypervisorHost: env.SSH_HYPERVISOR_HOST?.trim() || undefined,
+    sshHypervisorPort: env.SSH_HYPERVISOR_PORT ? Number(env.SSH_HYPERVISOR_PORT) : 2222,
+    sshHypervisorKey: env.SSH_HYPERVISOR_KEY?.trim() || undefined,
+    sshHypervisorKnownHosts: env.SSH_HYPERVISOR_KNOWN_HOSTS?.trim() || undefined,
     keystoreFile: env.KEYSTORE_FILE || join(dataDir, 'keystore.sealed'),
     setupCodeFile: env.SETUP_CODE_FILE ?? join(dataDir, 'setup-code'),
     secretsFile: env.SECRETS_FILE ?? join(dataDir, 'secrets.env'),
