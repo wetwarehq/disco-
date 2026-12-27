@@ -247,6 +247,7 @@ describe('HTTP server', () => {
         image: `data:image/png;base64,${image.bytes.toString('base64')}`,
         model: image.model,
         remaining: 7,
+        posted: true,
       });
       expect(render).toHaveBeenCalledWith(book.prompts[0], fleet.defaults.image.photoreal, 'photoreal');
       expect(postImage).toHaveBeenCalledWith(
@@ -327,7 +328,7 @@ describe('HTTP server', () => {
     }
   });
 
-  it('returns conflict while another render is in flight and refunds failed renders', async () => {
+  it('returns conflict while another render is in flight and keeps successful renders charged', async () => {
     const queue = new Queue(':memory:');
     let startRender!: () => void;
     let finishRender!: (image: ImageRenderResult) => void;
@@ -353,9 +354,7 @@ describe('HTTP server', () => {
         books: queue,
         models: fleet.defaults.image,
         render,
-        postImage: async () => {
-          throw new Error('channel unavailable');
-        },
+        postImage: async () => {},
       };
       const { url } = await listen(undefined, undefined, undefined, undefined, activity);
       const request = () =>
@@ -377,8 +376,103 @@ describe('HTTP server', () => {
         mimeType: 'image/png',
         bytes: Buffer.from('image'),
       });
-      expect((await first).status).toBe(502);
+      const response = await first;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ posted: true, remaining: 7 });
       expect(queue.getPromptBook(book.id, bookToken)).toMatchObject({
+        status: 'ok',
+        book: { renders: 1 },
+      });
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('returns a rendered image when channel posting fails without refunding the render', async () => {
+    const queue = new Queue(':memory:');
+    try {
+      const { book, token } = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'photoreal',
+        prompts: ['a glass marble in flight'],
+      });
+      const image: ImageRenderResult = {
+        model: 'openrouter/google/gemini-3.1-flash-image',
+        extension: 'png',
+        mimeType: 'image/png',
+        bytes: Buffer.from('rendered-image'),
+      };
+      const activity: NonNullable<HttpDeps['activity']> = {
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        render: async () => image,
+        postImage: async () => {
+          throw new Error('channel unavailable');
+        },
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      const response = await fetch(`${url}/activity/books/${book.id}/render`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer apps-publish-token',
+          'x-book-token': token,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ index: 0 }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        image: `data:image/png;base64,${image.bytes.toString('base64')}`,
+        model: image.model,
+        remaining: 7,
+        posted: false,
+      });
+      expect(queue.getPromptBook(book.id, token)).toMatchObject({
+        status: 'ok',
+        book: { renders: 1 },
+      });
+    } finally {
+      queue.close();
+    }
+  });
+
+  it('refunds the render claim when image rendering fails', async () => {
+    const queue = new Queue(':memory:');
+    try {
+      const { book, token } = queue.createPromptBook({
+        bot: 'disco',
+        channelId: 'channel-1',
+        style: 'photoreal',
+        prompts: ['a glass marble in flight'],
+      });
+      const postImage = vi.fn(async () => {});
+      const activity: NonNullable<HttpDeps['activity']> = {
+        token: 'apps-publish-token',
+        books: queue,
+        models: fleet.defaults.image,
+        render: async () => {
+          throw new Error('provider unavailable');
+        },
+        postImage,
+      };
+      const { url } = await listen(undefined, undefined, undefined, undefined, activity);
+      const response = await fetch(`${url}/activity/books/${book.id}/render`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer apps-publish-token',
+          'x-book-token': token,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ index: 0 }),
+      });
+
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: 'provider unavailable' });
+      expect(postImage).not.toHaveBeenCalled();
+      expect(queue.getPromptBook(book.id, token)).toMatchObject({
         status: 'ok',
         book: { renders: 0 },
       });

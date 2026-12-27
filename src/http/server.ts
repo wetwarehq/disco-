@@ -228,26 +228,34 @@ async function handleActivityBook(
     return;
   }
 
-  let succeeded = false;
+  let image: ImageRenderResult;
   try {
-    const image = await activity.render(claim.prompt, activity.models[claim.book.style], claim.book.style);
+    image = await activity.render(claim.prompt, activity.models[claim.book.style], claim.book.style);
+  } catch (error) {
+    activity.books.finishPromptBookRender(id, false);
+    sendJson(res, 502, { error: error instanceof Error ? error.message : String(error) });
+    return;
+  }
+  activity.books.finishPromptBookRender(id, true);
+
+  let posted = true;
+  try {
     await activity.postImage(
       claim.book.bot,
       claim.book.channelId,
       `Image prompt: ${claim.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${image.model}`,
       image,
     );
-    succeeded = true;
-    sendJson(res, 200, {
-      image: `data:${image.mimeType};base64,${image.bytes.toString('base64')}`,
-      model: image.model,
-      remaining: claim.remaining,
-    });
   } catch (error) {
-    sendJson(res, 502, { error: error instanceof Error ? error.message : String(error) });
-  } finally {
-    activity.books.finishPromptBookRender(id, succeeded);
+    posted = false;
+    console.error('http activity post failed:', error instanceof Error ? error.message : String(error));
   }
+  sendJson(res, 200, {
+    image: `data:${image.mimeType};base64,${image.bytes.toString('base64')}`,
+    model: image.model,
+    remaining: claim.remaining,
+    posted,
+  });
 }
 
 async function handle(

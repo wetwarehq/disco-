@@ -18,6 +18,7 @@ describe('prompt books', () => {
     expect(html).toContain("fetch(base,{headers:tokenHeaders})");
     expect(html).toContain("fetch(base+'/render'");
     expect(html).toContain('class="spinner"');
+    expect(html).toContain("Rendered here, but couldn't post it to the channel.");
     expect(html).not.toMatch(/<(?:script|link)[^>]+(?:src|href)=["']https?:/i);
   });
 

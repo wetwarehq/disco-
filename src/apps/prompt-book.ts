@@ -91,6 +91,7 @@ export function promptBookHtml(id: string, token: string): string {
           image.src=result.image;
           image.hidden=false;
           updateRemaining(result.remaining);
+          if(result.posted===false) message.textContent="Rendered here, but couldn't post it to the channel.";
         }catch{
           message.textContent='The image could not be rendered. Try again.';
           button.disabled=false;
