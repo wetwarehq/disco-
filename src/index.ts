@@ -25,6 +25,8 @@ import {
 import { makeImage, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
+import { LinearOps } from './tools/linear-ops.js';
+import { planLinearWrites } from './tools/linear-intent.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
@@ -119,6 +121,23 @@ const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 const firstBotName = fleet.bots[0]!.name;
+const linearOps = linearClient
+  ? new LinearOps(linearClient, {
+      users: fleet.integrations?.linear?.users,
+      eventsChannelId: fleet.integrations?.linear?.eventsChannelId,
+      notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
+      log: (msg, extra) => log(msg, extra),
+    })
+  : null;
+const linearPlan = rt.openrouterApiKey
+  ? (request: string, context: { today: string; requester: string }, validationText: string) =>
+      planLinearWrites(request, {
+        apiKey: rt.openrouterApiKey!,
+        model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
+        today: context.today,
+        requester: context.requester,
+      }, validationText)
+  : null;
 const githubBuilds = new GitHubBuilds({
   runtime: rt,
   fleet,
@@ -236,7 +255,14 @@ const bots = new Map(
       imageRunner,
       publishVideo,
       (channelId, appId) => setChannelApp(rt, channelId, appId),
-      linearClient ? { client: linearClient, teamKey: fleet.defaults.linearTeam } : null,
+      linearClient
+        ? {
+            client: linearClient,
+            teamKey: fleet.defaults.linearTeam,
+            ...(linearOps ? { ops: linearOps } : {}),
+            ...(linearPlan ? { plan: linearPlan } : {}),
+          }
+        : null,
       githubBuilds,
       researchRunner,
       b.name === firstBotName ? rubricAccess : null,
@@ -518,6 +544,7 @@ if (rt.httpToken || rt.hookToken) {
       research: researchRunner,
       analyze: analyzeRunners,
       linear: linearClient,
+      linearOps,
       builds: githubBuilds,
       image: imageRunner,
       video: videoRunner,

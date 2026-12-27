@@ -80,7 +80,7 @@ export interface FleetConfig {
   bots: BotConfig[];
   integrations?: {
     specOwners?: string[];
-    linear?: { eventsChannelId: string };
+    linear?: { eventsChannelId?: string; users?: Record<string, string> };
     github?: { eventsChannelId?: string; repos?: string[] };
   };
   defaults: {
@@ -162,6 +162,16 @@ export function parseFleet(raw: unknown): FleetConfig {
   if (eventsChannelId !== undefined && (typeof eventsChannelId !== 'string' || !/^\d+$/.test(eventsChannelId))) {
     throw new Error('fleet: "integrations.linear.eventsChannelId" must contain only digits');
   }
+  const linearUsers = linearIntegration?.users;
+  if (
+    linearUsers !== undefined &&
+    (!linearUsers ||
+      typeof linearUsers !== 'object' ||
+      Array.isArray(linearUsers) ||
+      Object.values(linearUsers).some((value) => typeof value !== 'string'))
+  ) {
+    throw new Error('fleet: "integrations.linear.users" must be an object of string values');
+  }
   const githubIntegration = r.integrations?.github;
   if (
     githubIntegration !== undefined &&
@@ -182,7 +192,14 @@ export function parseFleet(raw: unknown): FleetConfig {
   }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
-    ...(eventsChannelId !== undefined ? { linear: { eventsChannelId } } : {}),
+    ...(eventsChannelId !== undefined || linearUsers !== undefined
+      ? {
+          linear: {
+            ...(eventsChannelId !== undefined ? { eventsChannelId } : {}),
+            ...(linearUsers !== undefined ? { users: linearUsers } : {}),
+          },
+        }
+      : {}),
     ...(githubEventsChannelId !== undefined || githubRepos !== undefined
       ? {
           github: {

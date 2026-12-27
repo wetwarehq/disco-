@@ -55,6 +55,86 @@ export const COMMANDS = [
     .addStringOption((option) => option.setName('issue').setDescription('Issue identifier, such as WET-198').setRequired(true))
     .addStringOption((option) => option.setName('text').setDescription('Comment text').setRequired(true).setMaxLength(4000)),
   new SlashCommandBuilder()
+    .setName('linear')
+    .setDescription('Read and update Linear issues')
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('view')
+        .setDescription('View a Linear issue')
+        .addStringOption((option) => option.setName('issue').setDescription('Issue identifier').setRequired(true)),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('search')
+        .setDescription('Search Linear issues')
+        .addStringOption((option) => option.setName('query').setDescription('Text to search'))
+        .addStringOption((option) => option.setName('team').setDescription('Team key'))
+        .addStringOption((option) => option.setName('status').setDescription('Workflow status'))
+        .addStringOption((option) => option.setName('assignee').setDescription('Name, email or id:<user id>'))
+        .addStringOption((option) => option.setName('label').setDescription('Label name')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('update')
+        .setDescription('Update a Linear issue')
+        .addStringOption((option) => option.setName('issue').setDescription('Issue identifier').setRequired(true))
+        .addStringOption((option) => option.setName('status').setDescription('Workflow status'))
+        .addStringOption((option) => option.setName('assignee').setDescription('Name or none to unassign'))
+        .addStringOption((option) =>
+          option
+            .setName('priority')
+            .setDescription('Issue priority')
+            .addChoices(
+              { name: 'None', value: 'none' },
+              { name: 'Urgent', value: 'urgent' },
+              { name: 'High', value: 'high' },
+              { name: 'Medium', value: 'medium' },
+              { name: 'Low', value: 'low' },
+            ),
+        )
+        .addStringOption((option) => option.setName('add-labels').setDescription('Comma-separated label names'))
+        .addStringOption((option) => option.setName('remove-labels').setDescription('Comma-separated label names'))
+        .addStringOption((option) => option.setName('title').setDescription('New title').setMaxLength(200))
+        .addStringOption((option) => option.setName('description').setDescription('New description').setMaxLength(4000))
+        .addStringOption((option) => option.setName('project').setDescription('Project name or none to clear'))
+        .addStringOption((option) => option.setName('cycle').setDescription('Cycle number or none to clear'))
+        .addStringOption((option) => option.setName('due').setDescription('YYYY-MM-DD or none to clear'))
+        .addStringOption((option) => option.setName('estimate').setDescription('Estimate number or none to clear'))
+        .addStringOption((option) => option.setName('parent').setDescription('Parent issue ID or none to clear')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('edit-comment')
+        .setDescription('Edit a Linear comment')
+        .addStringOption((option) => option.setName('comment').setDescription('Comment UUID or Linear comment URL').setRequired(true))
+        .addStringOption((option) => option.setName('text').setDescription('New comment body').setRequired(true).setMaxLength(4000)),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('archive')
+        .setDescription('Archive a Linear issue')
+        .addStringOption((option) => option.setName('issue').setDescription('Issue identifier').setRequired(true)),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('unarchive')
+        .setDescription('Unarchive a Linear issue')
+        .addStringOption((option) => option.setName('issue').setDescription('Issue identifier').setRequired(true)),
+    )
+    .addSubcommand((subcommand) => subcommand.setName('projects').setDescription('List Linear projects'))
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('cycles')
+        .setDescription('List upcoming cycles')
+        .addStringOption((option) => option.setName('team').setDescription('Team key; defaults to the configured team')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('docs')
+        .setDescription('Search Linear documents')
+        .addStringOption((option) => option.setName('query').setDescription('Document title search')),
+    ),
+  new SlashCommandBuilder()
     .setName('research')
     .setDescription('Research a subject using arXiv and the web')
     .addStringOption((option) =>

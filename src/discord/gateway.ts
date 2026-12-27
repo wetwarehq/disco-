@@ -19,7 +19,17 @@ import type { Envelope } from '../envelope.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
-import { ISSUE_ID, type LinearClient } from '../tools/linear.js';
+import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
+import {
+  LinearOps,
+  formatCycles,
+  formatDocs,
+  formatIssue,
+  formatProjects,
+  formatRows,
+  formatWriteResult,
+} from '../tools/linear-ops.js';
+import type { LinearIntentOp } from '../tools/linear-intent.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
@@ -37,6 +47,7 @@ import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubric
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 const MAX_VIDEO_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEOS_IN_FLIGHT = 2;
+const linearWriteUsers = new Set<string>();
 
 type VideoGuardBlock = { kind: 'user'; retryAfter: number } | { kind: 'fleet' };
 type VideoReply = (content: string, ephemeral?: boolean) => Promise<unknown>;
@@ -151,6 +162,42 @@ export function voiceCommand(rawContent: string): 'join' | 'leave' | null {
   return m ? (m[1]!.toLowerCase() as 'join' | 'leave') : null;
 }
 
+const LINEAR_WRITE_VERB = /\b(move|set|assign|unassign|reassign|rename|retitle|add|remove|label|unlabel|tag|untag|archive|unarchive|close|reopen|resolve|complete|cancel|start|mark|prioriti[sz]e|priority|due|estimate|parent|change|update|comment)\b/i;
+
+function todayInSydney(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Australia/Sydney',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts();
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function issueIdentifier(raw: string): string {
+  const identifier = raw.trim().toUpperCase();
+  if (!ISSUE_ID.test(identifier)) throw new Error('Invalid Linear issue ID.');
+  return identifier;
+}
+
+function nullableName(value: string | null): string | null | undefined {
+  if (value === null) return undefined;
+  return value.trim().toLowerCase() === 'none' ? null : value.trim();
+}
+
+function nullableNumber(value: string | null, field: string): number | null | undefined {
+  if (value === null) return undefined;
+  if (value.trim().toLowerCase() === 'none') return null;
+  const number = Number(value);
+  if (!Number.isInteger(number)) throw new Error(`${field} must be an integer or none.`);
+  return number;
+}
+
+function splitLabels(value: string | null): string[] | undefined {
+  return value === null ? undefined : value.split(',').map((label) => label.trim()).filter(Boolean);
+}
+
 /** One Gateway connection per bot identity. */
 export class BotClient {
   readonly client: Client;
@@ -179,7 +226,16 @@ export class BotClient {
     private image: ((input: ImageInput) => Promise<ImageResult>) | null = null,
     private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
     private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
-    private linear: { client: Pick<LinearClient, 'createIssue' | 'comment'>; teamKey: string | null } | null = null,
+    private linear: {
+      client: Pick<LinearClient, 'createIssue' | 'comment'>;
+      teamKey: string | null;
+      ops?: LinearOps;
+      plan?: (
+        request: string,
+        context: { today: string; requester: string },
+        validationText: string,
+      ) => Promise<LinearIntentOp[] | null>;
+    } | null = null,
     private githubBuilds: Pick<GitHubBuilds, 'start'> | null = null,
     private research: ((subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>) | null = null,
     private rubrics: {
@@ -261,6 +317,17 @@ export class BotClient {
         }
         if (!mentioned && m.reference?.messageId) {
           void this.personaReply(m, m.reference.messageId).catch(() => {});
+          return;
+        }
+        const linearRequest = stripMentions(m.content);
+        if (
+          mentioned &&
+          this.linear?.ops &&
+          this.linear.plan &&
+          /\b[A-Z][A-Z0-9]*-\d+\b/i.test(linearRequest) &&
+          LINEAR_WRITE_VERB.test(linearRequest)
+        ) {
+          void this.handleNaturalLinearWrite(m, linearRequest).catch(this.onError);
           return;
         }
         this.onMessage(toEnvelope(bot.name, m), mentioned);
@@ -525,6 +592,10 @@ export class BotClient {
       await this.handleLinearCommand(interaction);
       return;
     }
+    if (interaction.commandName === 'linear') {
+      await this.handleManagedLinearCommand(interaction);
+      return;
+    }
 
     if (interaction.commandName === 'ask') {
       const thread = interaction.channel?.isThread() ? interaction.channel : null;
@@ -748,17 +819,26 @@ export class BotClient {
 
     await interaction.deferReply();
     try {
+      const actor = { name: interaction.user.globalName ?? interaction.user.username, discordId: interaction.user.id };
       if (isComment) {
-        const body = `${interaction.options.getString('text', true)}\n\n— ${interaction.user.username} via Discord`;
-        const result = await linear.client.comment(identifier!, body);
+        const body = interaction.options.getString('text', true);
+        const result = linear.ops
+          ? await linear.ops.comment(actor, identifier!, body)
+          : await linear.client.comment(identifier!, `${body}\n\n— ${actor.name} via Discord`);
         await interaction.editReply({
           content: `Commented on **${identifier}**: <${result.url}>`,
           allowedMentions: { parse: [] },
         });
       } else {
         const title = interaction.options.getString('title', true);
-        const description = `${interaction.options.getString('description') ?? ''}\n\n— filed from Discord by ${interaction.user.username}`;
-        const result = await linear.client.createIssue({ teamKey: linear.teamKey, title, description });
+        const description = interaction.options.getString('description') ?? '';
+        const result = linear.ops
+          ? await linear.ops.createIssue(actor, { teamKey: linear.teamKey, title, description })
+          : await linear.client.createIssue({
+              teamKey: linear.teamKey,
+              title,
+              description: `${description}\n\n— filed from Discord by ${actor.name}`,
+            });
         await interaction.editReply({
           content: `Created **${result.identifier}**: <${result.url}>`,
           allowedMentions: { parse: [] },
@@ -771,6 +851,170 @@ export class BotClient {
         error: errorMessage(error),
       });
       await interaction.editReply({ content: 'Linear request failed.', allowedMentions: { parse: [] } });
+    }
+  }
+
+  private async handleManagedLinearCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    await interaction.deferReply();
+    const linear = this.linear;
+    if (!linear?.ops) {
+      await interaction.editReply({ content: "Linear isn't configured.", allowedMentions: { parse: [] } });
+      return;
+    }
+
+    const options = interaction.options;
+    const actor = { name: interaction.user.globalName ?? interaction.user.username, discordId: interaction.user.id };
+    let content: string;
+    try {
+      const subcommand = options.getSubcommand();
+      if (subcommand === 'view') {
+        content = formatIssue(await linear.ops.view(issueIdentifier(options.getString('issue', true))));
+      } else if (subcommand === 'search') {
+        const query = options.getString('query');
+        const team = options.getString('team');
+        const status = options.getString('status');
+        const assignee = options.getString('assignee');
+        const label = options.getString('label');
+        content = formatRows(await linear.ops.search({
+          ...(query !== null ? { term: query } : {}),
+          ...(team !== null ? { team } : {}),
+          ...(status !== null ? { state: status } : {}),
+          ...(assignee !== null ? { assignee } : {}),
+          ...(label !== null ? { label } : {}),
+        }));
+      } else if (subcommand === 'update') {
+        const identifier = issueIdentifier(options.getString('issue', true));
+        const changes: IssueChanges = {};
+        const status = options.getString('status');
+        const assignee = nullableName(options.getString('assignee'));
+        const priority = options.getString('priority');
+        const addLabels = splitLabels(options.getString('add-labels'));
+        const removeLabels = splitLabels(options.getString('remove-labels'));
+        const title = options.getString('title');
+        const description = options.getString('description');
+        const project = nullableName(options.getString('project'));
+        const cycle = nullableNumber(options.getString('cycle'), 'cycle');
+        const dueDate = nullableName(options.getString('due'));
+        const estimate = nullableNumber(options.getString('estimate'), 'estimate');
+        const parent = nullableName(options.getString('parent'));
+        if (status !== null) changes.state = status;
+        if (assignee !== undefined) changes.assignee = assignee;
+        if (priority !== null) {
+          changes.priority = ({ none: 0, urgent: 1, high: 2, medium: 3, low: 4 } as const)[
+            priority.toLowerCase() as 'none' | 'urgent' | 'high' | 'medium' | 'low'
+          ];
+          if (changes.priority === undefined) throw new Error('Invalid priority.');
+        }
+        if (addLabels?.length) changes.addLabels = addLabels;
+        if (removeLabels?.length) changes.removeLabels = removeLabels;
+        if (title !== null) changes.title = title;
+        if (description !== null) changes.description = description;
+        if (project !== undefined) changes.project = project;
+        if (cycle !== undefined) changes.cycle = cycle;
+        if (dueDate !== undefined) changes.dueDate = dueDate;
+        if (estimate !== undefined) changes.estimate = estimate;
+        if (parent !== undefined) changes.parent = parent === null ? null : issueIdentifier(parent);
+        content = formatWriteResult(await linear.ops.update(actor, identifier, changes));
+      } else if (subcommand === 'edit-comment') {
+        const result = await linear.ops.editComment(actor, options.getString('comment', true), options.getString('text', true));
+        content = `Comment edited: <${result.url}>`;
+      } else if (subcommand === 'archive' || subcommand === 'unarchive') {
+        const identifier = issueIdentifier(options.getString('issue', true));
+        const result = subcommand === 'archive'
+          ? await linear.ops.archive(actor, identifier)
+          : await linear.ops.unarchive(actor, identifier);
+        content = formatWriteResult(result);
+      } else if (subcommand === 'projects') {
+        content = formatProjects(await linear.ops.projects());
+      } else if (subcommand === 'cycles') {
+        const team = options.getString('team') ?? linear.teamKey;
+        if (!team) throw new LinearResolveError('A team is required to list cycles.');
+        content = formatCycles(await linear.ops.cycles(team));
+      } else if (subcommand === 'docs') {
+        content = formatDocs(await linear.ops.docs(options.getString('query') ?? undefined));
+      } else {
+        throw new Error('Unknown Linear operation.');
+      }
+    } catch (error) {
+      if (error instanceof LinearResolveError) {
+        content = error.message;
+      } else {
+        log('Linear request failed', {
+          bot: this.bot.name,
+          command: 'linear',
+          error: errorMessage(error),
+        });
+        content = 'Linear request failed.';
+      }
+    }
+    const chunks = chunk(content);
+    await interaction.editReply({ content: chunks[0] ?? 'Linear request failed.', allowedMentions: { parse: [] } });
+    for (const part of chunks.slice(1)) {
+      await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+    }
+  }
+
+  private linearIntentRequest(message: Message): string {
+    const botId = this.client.user?.id;
+    const withUserNames = message.content.replace(/<@!?(\d+)>/g, (mention, id: string) => {
+      if (id === botId) return mention;
+      const member = message.mentions.members?.get(id);
+      const user = message.mentions.users?.get(id);
+      const name = member?.displayName ?? user?.globalName ?? user?.username;
+      return name ? `@${name}` : mention;
+    });
+    return stripMentions(withUserNames);
+  }
+
+  private async handleNaturalLinearWrite(message: Message, request: string): Promise<void> {
+    const linear = this.linear;
+    if (!linear?.ops || !linear.plan) return;
+    request = this.linearIntentRequest(message);
+    const validationText = stripMentions(message.content);
+    if (linearWriteUsers.has(message.author.id)) {
+      await message.reply({ content: 'A Linear update is already running for you.', allowedMentions: { parse: [] } });
+      return;
+    }
+    linearWriteUsers.add(message.author.id);
+    try {
+      const requester = message.member?.displayName ?? message.author.globalName ?? message.author.username;
+      let planned: LinearIntentOp[] | null = null;
+      try {
+        planned = await linear.plan(request, { today: todayInSydney(), requester }, validationText);
+      } catch (error) {
+        log('Linear intent planning failed', { bot: this.bot.name, error: errorMessage(error) });
+      }
+      if (!planned?.length) {
+        this.onMessage(toEnvelope(this.bot.name, message), true);
+        return;
+      }
+
+      const status = await message.reply({ content: 'Updating Linear…', allowedMentions: { parse: [] } });
+      const actor = { name: requester, discordId: message.author.id };
+      const lines: string[] = [];
+      for (const operation of planned) {
+        try {
+          if (operation.op === 'update') {
+            lines.push(formatWriteResult(await linear.ops.update(actor, operation.issue, operation.changes)));
+          } else if (operation.op === 'archive') {
+            lines.push(formatWriteResult(await linear.ops.archive(actor, operation.issue)));
+          } else if (operation.op === 'unarchive') {
+            lines.push(formatWriteResult(await linear.ops.unarchive(actor, operation.issue)));
+          } else {
+            const result = await linear.ops.comment(actor, operation.issue, operation.text);
+            lines.push(`**${operation.issue}**: comment added <${result.url}>`);
+          }
+        } catch (error) {
+          lines.push(`**${operation.issue}**: ${errorMessage(error)}`);
+        }
+      }
+      const chunks = chunk(lines.join('\n'));
+      await status.edit({ content: chunks[0] ?? 'Linear request failed.', allowedMentions: { parse: [] } });
+      for (const part of chunks.slice(1)) {
+        await message.reply({ content: part, allowedMentions: { parse: [] } });
+      }
+    } finally {
+      linearWriteUsers.delete(message.author.id);
     }
   }
 
@@ -882,10 +1126,10 @@ export class BotClient {
     if (issue && this.linear) {
       let comment: { url: string };
       try {
-        comment = await this.linear.client.comment(
-          issue,
-          `${report}\n\n— requested by ${interaction.user.username} via Discord`,
-        );
+        const actor = { name: interaction.user.globalName ?? interaction.user.username, discordId: interaction.user.id };
+        comment = this.linear.ops
+          ? await this.linear.ops.comment(actor, issue, report)
+          : await this.linear.client.comment(issue, `${report}\n\n— requested by ${actor.name} via Discord`);
       } catch (error) {
         log('research Linear comment failed', { bot: this.bot.name, issue, error: errorMessage(error) });
         await sendLinearStatus('Linear comment failed.');
