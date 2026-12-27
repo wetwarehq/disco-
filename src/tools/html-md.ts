@@ -518,6 +518,8 @@ function renderList(node: HtmlElement, context: RenderContext, indent: string): 
     const marker = ordered ? `${number}.` : '-';
     number += 1;
     const continuationIndent = `${indent}${' '.repeat(marker.length + 1)}`;
+    const checkbox = findCheckbox(item);
+    const taskMarker = checkbox ? ` [${checkbox.attributes.has('checked') ? 'x' : ' '}]` : '';
     const parts: { kind: 'flow' | 'pre' | 'nested'; text: string }[] = [];
     let flow = '';
     const flushFlow = () => {
@@ -541,7 +543,7 @@ function renderList(node: HtmlElement, context: RenderContext, indent: string): 
     }
     flushFlow();
 
-    let line = `${indent}${marker}`;
+    let line = `${indent}${marker}${taskMarker}`;
     let hasContent = false;
     for (const part of parts) {
       if (part.kind === 'flow' && !hasContent) {
@@ -563,6 +565,16 @@ function renderList(node: HtmlElement, context: RenderContext, indent: string): 
   }
 
   return lines.length ? `\n\n${lines.join('\n')}\n\n` : '';
+}
+
+function findCheckbox(item: HtmlElement): HtmlElement | null {
+  for (const child of item.children) {
+    if (child.kind !== 'element' || child.tag === 'li') continue;
+    if (child.tag === 'input' && child.attributes.get('type')?.toLowerCase() === 'checkbox') return child;
+    const nested = findCheckbox(child);
+    if (nested) return nested;
+  }
+  return null;
 }
 
 function normalizeListFlow(value: string): string {

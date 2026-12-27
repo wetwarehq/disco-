@@ -111,6 +111,16 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).toContain('3. Third\n4. Fourth');
   });
 
+  it('renders checked and unchecked task-list checkboxes at the start of each item', () => {
+    const result = htmlToMarkdown(
+      '<ul><li><p><input type="checkbox">Open</p></li>' +
+        '<li><input type="checkbox" checked>Done</li><li><input type="text">Plain</li></ul>',
+      baseUrl,
+    );
+
+    expect(result.markdown).toContain('- [ ] Open\n- [x] Done\n- Plain');
+  });
+
   it('preserves list code blocks, paragraphs, and marker-width continuations', () => {
     const result = htmlToMarkdown(
       '<ol start="10"><li>Step<p>Paragraph</p>' +
