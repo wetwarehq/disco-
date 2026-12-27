@@ -127,6 +127,15 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).not.toContain('>\n>\n>');
   });
 
+  it('preserves blank lines inside blockquote code fences', () => {
+    const result = htmlToMarkdown(
+      '<blockquote><pre><code>First\n\n\nLast</code></pre></blockquote>',
+      baseUrl,
+    );
+
+    expect(result.markdown).toContain('> ```\n> First\n>\n>\n> Last\n> ```');
+  });
+
   it('renders nested lists and ordered-list start values', () => {
     const result = htmlToMarkdown(
       '<ul><li>One<ul><li>Nested</li></ul></li><li>Two</li></ul>' +

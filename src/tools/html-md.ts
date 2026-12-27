@@ -544,7 +544,21 @@ function renderBlockquote(node: HtmlElement, context: RenderContext): string {
   const content = renderChildren(node.children, context).trim();
   if (!content) return '';
   const lines: string[] = [];
+  let fenceLength = 0;
   for (const line of content.split('\n')) {
+    const fence = /^ {0,3}(`{3,})/.exec(line);
+    if (fenceLength) {
+      lines.push(line);
+      if (fence && fence[1]!.length >= fenceLength && /^ {0,3}`{3,}[ \t]*$/.test(line)) {
+        fenceLength = 0;
+      }
+      continue;
+    }
+    if (fence) {
+      lines.push(line);
+      fenceLength = fence[1]!.length;
+      continue;
+    }
     if (!line.trim()) {
       if (lines.length && lines[lines.length - 1] !== '') lines.push('');
     } else {
