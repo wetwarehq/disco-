@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   ActionRowBuilder,
   ApplicationFlagsBitField,
@@ -24,15 +25,10 @@ import {
 } from 'discord.js';
 import QRCode from 'qrcode';
 import type { Envelope } from '../envelope.js';
-import {
-  formatEnsembleRoom,
-  formatEnsembleRoomList,
-  type EnsembleManager,
-} from '../ensemble/rooms.js';
 import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
-import type { RollInput } from '../tools/roll.js';
+import type { RollInput, RollMedium, RollStyle } from '../tools/roll.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
   LinearOps,
@@ -64,9 +60,10 @@ import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } fr
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
-import type { ExploreThread, Queue } from '../queue/queue.js';
+import type { ExploreThread, PromptBookMedium, Queue } from '../queue/queue.js';
 import type { RecurseService, RecurseThread } from '../tools/recurse.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
+import { prettifyOutgoing } from './prettify.js';
 import {
   imageCommand,
   registerCommands,
@@ -77,6 +74,7 @@ import {
   videoCommand,
 } from './commands.js';
 import { researchFileName } from './research-file.js';
+import { collectReplyChain, type ReplySummarizer } from './reply-chain.js';
 import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 
@@ -112,6 +110,94 @@ type RollMessagePayload = {
 };
 
 const ROLL_IMAGE_FALLBACK = 'water could not read a moving body; rolled images only.';
+const ROLL_SELECTOR_TTL_MS = 15 * 60 * 1000;
+
+export type RollStyleFamily = 'anime' | 'film';
+export type RollFilmVariant = 'photoreal' | 'pseudoreal';
+
+export interface RollSelectorState {
+  id: string;
+  readerId: string;
+  channelId?: string;
+  scene?: string;
+  imageUrl?: string;
+  count: number;
+  styleFamily: RollStyleFamily;
+  filmVariant: RollFilmVariant;
+  medium: RollMedium;
+  busy: boolean;
+  lastActivity: number;
+  expiry?: ReturnType<typeof setTimeout>;
+}
+
+export function resolveRollStyle(state: Pick<RollSelectorState, 'styleFamily' | 'filmVariant'>): RollStyle {
+  return state.styleFamily === 'anime' ? 'anime' : state.filmVariant;
+}
+
+export function rollSelectorPayload(
+  state: Pick<RollSelectorState, 'id' | 'scene' | 'imageUrl' | 'count' | 'styleFamily' | 'filmVariant' | 'medium'>,
+): RollMessagePayload {
+  const styleLabel =
+    state.styleFamily === 'anime' ? 'anime' : `film (${state.filmVariant})`;
+  const preview = state.scene
+    ? state.scene.replace(/\s+/g, ' ').trim().slice(0, 140)
+    : state.imageUrl
+      ? 'image attached'
+      : 'scene';
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`roll:sel:${state.id}:style:anime`)
+        .setLabel('Anime')
+        .setStyle(state.styleFamily === 'anime' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`roll:sel:${state.id}:style:film`)
+        .setLabel('Film')
+        .setStyle(state.styleFamily === 'film' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    ),
+  ];
+  if (state.styleFamily === 'film') {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`roll:sel:${state.id}:film:photoreal`)
+          .setLabel('Photoreal')
+          .setStyle(state.filmVariant === 'photoreal' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(`roll:sel:${state.id}:film:pseudoreal`)
+          .setLabel('Pseudoreal')
+          .setStyle(state.filmVariant === 'pseudoreal' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      ),
+    );
+  }
+  rows.push(
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`roll:sel:${state.id}:medium:image`)
+        .setLabel('Image')
+        .setStyle(state.medium === 'image' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`roll:sel:${state.id}:medium:video`)
+        .setLabel('Video')
+        .setStyle(state.medium === 'video' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    ),
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`roll:sel:${state.id}:go`)
+        .setLabel('Roll')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`roll:sel:${state.id}:cancel`)
+        .setLabel('Cancel')
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  );
+  return {
+    content: `**Roll** — \`style: ${styleLabel}\` · \`output: ${state.medium}\` · \`count: ${state.count}\`\n> ${preview}`,
+    allowedMentions: { parse: [] },
+    components: rows,
+  };
+}
 
 function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
   return [
@@ -465,6 +551,7 @@ export class BotClient {
   private rollCooldowns = new Map<string, number>();
   private rollsInFlight = new Set<string>();
   private rollModalOrigins = new Map<string, { message: Message; readerId: string; ephemeral: boolean }>();
+  private rollSelectors = new Map<string, RollSelectorState>();
   private rollSessionEndUnsubscribe?: () => void;
   private personaWebhooks = new Map<string, Webhook>();
   private personaWebhookLoads = new Map<string, Promise<Webhook>>();
@@ -520,14 +607,11 @@ export class BotClient {
     > | null = null,
     private routesWithoutMention: (e: Envelope) => boolean = () => false,
     private createPromptBook: ((
-      input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle },
+      input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle; medium?: PromptBookMedium },
     ) => Promise<{ id: string; url: string }>) | null = null,
     private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
-    private ensemble: EnsembleManager | null = null,
-    private publishEnsembleSurface:
-      | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
-      | null = null,
     private wallet: WalletService | null = null,
+    private replySummarizer: ReplySummarizer | null = null,
     private memory: MemoryService | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
@@ -543,6 +627,7 @@ export class BotClient {
       ],
       partials: [Partials.Channel],
     });
+    prettifyOutgoing(this.client.rest);
     this.client.once(Events.ClientReady, (ready) => {
       void registerCommands(ready.application.commands).catch((error) =>
         log('slash command registration failed', { bot: this.bot.name, error: errorMessage(error) }),
@@ -670,6 +755,10 @@ export class BotClient {
           void this.handleNaturalLinearWrite(m, linearRequest).catch(this.onError);
           return;
         }
+        if (m.reference?.messageId) {
+          void this.resolveMentionedReply(m, m.reference.messageId).catch(() => {});
+          return;
+        }
         this.onMessage(toEnvelope(bot.name, m), mentioned);
       };
       const callsign = /^:([a-z0-9][a-z0-9-]{0,39})(?:\s+([\s\S]+))?$/.exec(m.content);
@@ -706,6 +795,22 @@ export class BotClient {
               }
             })
             .catch((error) => log('roll story failed', { bot: this.bot.name, error: errorMessage(error) }));
+          return;
+        }
+        if (m.reference?.messageId) {
+          void collectReplyChain(m, {
+            ephemeral: true,
+            summarize: this.replySummarizer,
+          })
+            .then(({ chain }) => {
+              this.onMessage(
+                { ...toEnvelope(bot.name, m), text, ephemeral: true, ...(chain ? { replyChain: chain } : {}) },
+                true,
+              );
+            })
+            .catch(() => {
+              this.onMessage({ ...toEnvelope(bot.name, m), text, ephemeral: true }, true);
+            });
           return;
         }
         this.onMessage(
@@ -827,16 +932,59 @@ export class BotClient {
 
   private async personaReply(m: Message, messageId: string): Promise<void> {
     let persona: PersonaConfig | undefined;
+    let repliedToBot = false;
+    let chain: Envelope['replyChain'];
     try {
-      const ref = await m.channel.messages.fetch(messageId);
-      if (ref.webhookId && ref.applicationId === this.client.application?.id) {
+      const resolved = await collectReplyChain(m, {
+        referenceId: messageId,
+        ephemeral: m.guildId === null,
+        summarize: this.replySummarizer,
+      });
+      chain = resolved.chain ?? undefined;
+      const ref = resolved.directRef;
+      const mentionsOtherBot = Boolean(
+        m.mentions?.users &&
+          [...m.mentions.users.values()].some((user) => user.bot && user.id !== this.client.user?.id),
+      );
+      if (ref?.webhookId && ref.applicationId === this.client.application?.id && !mentionsOtherBot) {
         persona = personaForUsername(ref.author.username, this.bot.personas ?? []);
+      } else if (this.client.user?.id && ref?.author.id === this.client.user.id && !mentionsOtherBot) {
+        repliedToBot = true;
       }
     } catch {
       // A failed reference lookup should preserve normal message handling.
     }
+    const exploreThread = m.channel.isThread()
+      ? this.exploreThreads?.getExploreThread(m.channelId) ?? null
+      : null;
+    if (exploreThread && exploreThread.bot !== this.bot.name && !persona && !repliedToBot) return;
+    const isExploreTurn = !persona && exploreThread?.bot === this.bot.name;
     const envelope = toEnvelope(this.bot.name, m);
-    this.onMessage(persona ? { ...envelope, persona: persona.name } : envelope, persona !== undefined);
+    this.onMessage(
+      {
+        ...envelope,
+        ...(persona ? { persona: persona.name } : {}),
+        ...(isExploreTurn ? { explore: true } : {}),
+        ...(chain ? { replyChain: chain } : {}),
+      },
+      persona !== undefined || repliedToBot || isExploreTurn,
+    );
+  }
+
+  private async resolveMentionedReply(m: Message, messageId: string): Promise<void> {
+    let chain: Envelope['replyChain'];
+    try {
+      const resolved = await collectReplyChain(m, {
+        referenceId: messageId,
+        ephemeral: m.guildId === null,
+        summarize: this.replySummarizer,
+      });
+      chain = resolved.chain ?? undefined;
+    } catch {
+      // A failed reference lookup should preserve normal message handling.
+    }
+    const envelope = toEnvelope(this.bot.name, m);
+    this.onMessage(chain ? { ...envelope, replyChain: chain } : envelope, true);
   }
 
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
@@ -945,6 +1093,8 @@ export class BotClient {
     imageUrl?: string,
     count = 8,
     channelId?: string,
+    style?: RollStyle,
+    medium?: RollMedium,
   ): Promise<void> {
     if (!text && !imageUrl) return void (await say('Give me text or an image to roll.'));
     if (!this.roll) {
@@ -952,20 +1102,28 @@ export class BotClient {
       log('roll-images failed', { bot: this.bot.name, error: message });
       return void (await say(`roll-images failed: ${message}`));
     }
+    const resolvedStyle: RollStyle = style ?? 'anime';
+    const resolvedMedium: RollMedium = medium ?? 'image';
     let prompts: string[];
     try {
-      prompts = await this.roll({ text, imageUrl, count });
+      prompts = await this.roll({
+        text,
+        imageUrl,
+        count,
+        ...(style ? { style } : {}),
+        ...(medium ? { medium } : {}),
+      });
     } catch (error) {
       const message = errorMessage(error);
       log('roll-images failed', { bot: this.bot.name, error: message });
       return void (await say(`roll-images failed: ${message}`));
     }
-    await say(`Rolled ${prompts.length} Midjourney prompts:`);
+    await say(`Rolled ${prompts.length} ${resolvedMedium === 'video' ? 'video' : 'Midjourney'} prompts:`);
     for (const prompt of prompts) {
       const oneLine = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
       await say(`\`${oneLine}\``);
     }
-    if (channelId) await this.publishPromptActivity(channelId, prompts, 'anime');
+    if (channelId) await this.publishPromptActivity(channelId, prompts, resolvedStyle, resolvedMedium);
   }
 
   private async startRollStory(
@@ -975,6 +1133,7 @@ export class BotClient {
     count: number,
     imageUrl?: string,
     channelId?: string,
+    options?: { style?: RollStyle; medium?: RollMedium },
   ): Promise<void> {
     const say = (content: string) => send({ content, allowedMentions: { parse: [] } });
     if (!scene) {
@@ -983,31 +1142,193 @@ export class BotClient {
         return;
       }
       await say(ROLL_IMAGE_FALLBACK);
-      await this.rollMessage(say, undefined, imageUrl, count, channelId);
+      await this.rollMessage(say, undefined, imageUrl, count, channelId, options?.style, options?.medium);
       return;
     }
     if (!this.rollStory) {
       await say('The water roll is unavailable.');
       return;
     }
-    const result = await this.rollStory.start(readerId, scene, count);
+    const result = options
+      ? await this.rollStory.start(readerId, scene, count, options)
+      : await this.rollStory.start(readerId, scene, count);
     if (result.status === 'staging') {
       await send(rollStagePayload(result.sessionId, result.concept, result.stagings));
       return;
     }
     if (result.status === 'no-dynamic-body') {
       await say(ROLL_IMAGE_FALLBACK);
-      await this.rollMessage(say, scene, imageUrl, count, channelId);
+      await this.rollMessage(say, scene, imageUrl, count, channelId, options?.style, options?.medium);
       return;
     }
     await send(rollBeatPayload(result.sessionId, result.beat));
     if (result.closing) {
       await send(rollClosingPayload(result.closing));
-      if (channelId) await this.publishPromptActivity(channelId, result.closing.prompts ?? [], 'photoreal');
+      if (channelId) {
+        await this.publishPromptActivity(
+          channelId,
+          result.closing.prompts ?? [],
+          result.closing.style ?? options?.style ?? 'photoreal',
+          result.closing.medium ?? options?.medium ?? 'image',
+        );
+      }
+    }
+  }
+
+  private createRollSelector(input: {
+    readerId: string;
+    channelId?: string;
+    scene?: string;
+    imageUrl?: string;
+    count: number;
+  }): RollSelectorState {
+    const now = Date.now();
+    for (const [id, existing] of this.rollSelectors) {
+      if (now - existing.lastActivity >= ROLL_SELECTOR_TTL_MS) this.removeRollSelector(id);
+    }
+    const state: RollSelectorState = {
+      id: randomUUID(),
+      readerId: input.readerId,
+      channelId: input.channelId,
+      scene: input.scene,
+      imageUrl: input.imageUrl,
+      count: input.count,
+      styleFamily: input.scene ? 'film' : 'anime',
+      filmVariant: 'photoreal',
+      medium: 'image',
+      busy: false,
+      lastActivity: now,
+    };
+    this.rollSelectors.set(state.id, state);
+    this.refreshRollSelectorExpiry(state);
+    return state;
+  }
+
+  private refreshRollSelectorExpiry(state: RollSelectorState): void {
+    if (state.expiry) clearTimeout(state.expiry);
+    state.expiry = setTimeout(() => {
+      if (Date.now() - state.lastActivity >= ROLL_SELECTOR_TTL_MS) this.removeRollSelector(state.id);
+      else this.refreshRollSelectorExpiry(state);
+    }, ROLL_SELECTOR_TTL_MS);
+    state.expiry.unref?.();
+  }
+
+  private removeRollSelector(id: string): void {
+    const state = this.rollSelectors.get(id);
+    if (!state) return;
+    if (state.expiry) clearTimeout(state.expiry);
+    this.rollSelectors.delete(id);
+  }
+
+  private async handleRollSelectorButton(interaction: ButtonInteraction): Promise<void> {
+    const match =
+      /^roll:sel:([a-zA-Z0-9-]{1,64}):(style:anime|style:film|film:photoreal|film:pseudoreal|medium:image|medium:video|go|cancel)$/.exec(
+        interaction.customId,
+      );
+    if (!match) {
+      await interaction.reply({
+        content: 'This roll selector has expired.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const selectorId = match[1]!;
+    const action = match[2]!;
+    const state = this.rollSelectors.get(selectorId);
+    if (!state || Date.now() - state.lastActivity >= ROLL_SELECTOR_TTL_MS) {
+      this.removeRollSelector(selectorId);
+      await interaction.reply({
+        content: 'This roll selector has expired.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (state.readerId !== interaction.user.id) {
+      await interaction.reply({
+        content: 'Only the Reader can choose.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (state.busy) {
+      await interaction.reply({
+        content: 'This roll is already starting.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    state.lastActivity = Date.now();
+    this.refreshRollSelectorExpiry(state);
+
+    if (action === 'style:anime') {
+      state.styleFamily = 'anime';
+      await interaction.update(rollSelectorPayload(state));
+      return;
+    }
+    if (action === 'style:film') {
+      state.styleFamily = 'film';
+      await interaction.update(rollSelectorPayload(state));
+      return;
+    }
+    if (action === 'film:photoreal' || action === 'film:pseudoreal') {
+      state.styleFamily = 'film';
+      state.filmVariant = action === 'film:photoreal' ? 'photoreal' : 'pseudoreal';
+      await interaction.update(rollSelectorPayload(state));
+      return;
+    }
+    if (action === 'medium:image' || action === 'medium:video') {
+      state.medium = action === 'medium:image' ? 'image' : 'video';
+      await interaction.update(rollSelectorPayload(state));
+      return;
+    }
+    if (action === 'cancel') {
+      this.removeRollSelector(selectorId);
+      await interaction.update({
+        content: 'Roll cancelled.',
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+
+    const retryAfter = await this.runRollGuard(interaction.user.id, async () => {
+      state.busy = true;
+      this.removeRollSelector(selectorId);
+      await interaction.update({ components: disabledRollButtons(interaction) });
+      const ephemeral = interaction.message.flags.has(MessageFlags.Ephemeral);
+      const send = (payload: RollMessagePayload) =>
+        interaction.followUp({
+          ...payload,
+          ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+        });
+      await this.startRollStory(
+        send,
+        interaction.user.id,
+        state.scene,
+        state.count,
+        state.imageUrl,
+        state.channelId ?? interaction.channelId,
+        { style: resolveRollStyle(state), medium: state.medium },
+      );
+    });
+    if (retryAfter !== null) {
+      await interaction.reply({
+        content: rollBlockedMessage(retryAfter),
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
     }
   }
 
   private async handleRollButton(interaction: ButtonInteraction): Promise<void> {
+    if (interaction.customId.startsWith('roll:sel:')) {
+      await this.handleRollSelectorButton(interaction);
+      return;
+    }
     const match = /^roll:([a-zA-Z0-9-]{1,64}):(stop|auto|take|stage:\d+|[0-7])$/.exec(interaction.customId);
     if (!match) {
       await interaction.reply({
@@ -1091,7 +1412,12 @@ export class BotClient {
       if (result.status === 'closed') {
         await send(rollClosingPayload(result.closing));
         if (interaction.channelId) {
-          await this.publishPromptActivity(interaction.channelId, result.closing.prompts ?? [], 'photoreal');
+          await this.publishPromptActivity(
+            interaction.channelId,
+            result.closing.prompts ?? [],
+            result.closing.style ?? 'photoreal',
+            result.closing.medium ?? 'image',
+          );
         }
         return;
       }
@@ -1099,7 +1425,12 @@ export class BotClient {
       if (result.closing) {
         await send(rollClosingPayload(result.closing));
         if (interaction.channelId) {
-          await this.publishPromptActivity(interaction.channelId, result.closing.prompts ?? [], 'photoreal');
+          await this.publishPromptActivity(
+            interaction.channelId,
+            result.closing.prompts ?? [],
+            result.closing.style ?? 'photoreal',
+            result.closing.medium ?? 'image',
+          );
         }
       }
     } catch (error) {
@@ -1204,7 +1535,12 @@ export class BotClient {
         if (update.closing) {
           await send(rollClosingPayload(update.closing));
           if (interaction.channelId) {
-            await this.publishPromptActivity(interaction.channelId, update.closing.prompts ?? [], 'photoreal');
+            await this.publishPromptActivity(
+              interaction.channelId,
+              update.closing.prompts ?? [],
+              update.closing.style ?? 'photoreal',
+              update.closing.medium ?? 'image',
+            );
           }
         }
         return;
@@ -1380,195 +1716,6 @@ export class BotClient {
     }
   }
 
-  private async handleEnsembleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    if (!this.ensemble) {
-      await interaction.reply({
-        content: 'Ensemble rooms are not configured on this fleet.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (!interaction.guildId) {
-      await interaction.reply({
-        content: 'Ensemble rooms are disabled in DM temp mode. Run `/ensemble` in a server channel.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    const sub = interaction.options.getSubcommand();
-    const isThread = Boolean(interaction.channel?.isThread());
-    const channelId = isThread
-      ? ((interaction.channel as { parentId?: string | null } | null)?.parentId ?? interaction.channelId)
-      : interaction.channelId;
-    const threadId = isThread ? interaction.channelId : null;
-    const explicitRoom = interaction.options.getString('room')?.trim() || null;
-    const canAccessRoom = (room: { channelId: string; threadId: string | null }): boolean => {
-      if (room.threadId !== null) {
-        return interaction.channelId === room.threadId;
-      }
-      if (room.channelId === channelId || room.channelId === interaction.channelId) return true;
-      const guildChannel = interaction.guild?.channels.cache.get(room.channelId);
-      if (!guildChannel || !('permissionsFor' in guildChannel) || typeof guildChannel.permissionsFor !== 'function') {
-        return false;
-      }
-      const member = interaction.member;
-      if (!member || !('id' in member || member instanceof GuildMember)) return false;
-      const perms = guildChannel.permissionsFor(interaction.user.id);
-      return Boolean(perms?.has(PermissionFlagsBits.ViewChannel));
-    };
-    const resolveRoomId = (): string | null => {
-      if (explicitRoom) return explicitRoom;
-      return this.ensemble!.findByChannel(channelId, threadId)?.id ?? null;
-    };
-
-    try {
-      if (sub === 'start') {
-        const topic = interaction.options.getString('topic') ?? undefined;
-        const room = this.ensemble.create({
-          channelId,
-          threadId,
-          topic,
-          createdBy: interaction.user.username,
-          ...(explicitRoom ? { roomId: explicitRoom } : {}),
-        });
-        await interaction.reply({ content: formatEnsembleRoom(room), allowedMentions: { parse: [] } });
-        return;
-      }
-      if (sub === 'list') {
-        const visible = this.ensemble.list(false).filter((room) => canAccessRoom(room));
-        await interaction.reply({
-          content: formatEnsembleRoomList(visible, DISCORD_LIMIT),
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      const roomId = resolveRoomId();
-      if (!roomId) {
-        await interaction.reply({
-          content: 'No active ensemble room in this channel. Run `/ensemble start` first.',
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      const targetRoom = this.ensemble.get(roomId);
-      if (!targetRoom || !canAccessRoom(targetRoom)) {
-        await interaction.reply({
-          content: `Ensemble room \`${roomId}\` not found.`,
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'status') {
-        await interaction.reply({
-          content: formatEnsembleRoom(targetRoom),
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'stop') {
-        const closed = this.ensemble.close(roomId);
-        await interaction.reply({
-          content: closed ? `Closed ensemble room \`${closed.id}\`.` : `Ensemble room \`${roomId}\` not found.`,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'pad-read') {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const snap = await this.ensemble.readPad(roomId);
-        const body = snap.text.trim() ? snap.text.slice(0, 1800) : '(empty pad)';
-        await interaction.editReply({
-          content: `**Pad \`${snap.docId}\` (rev ${snap.revision})**\n\`\`\`\n${body}\n\`\`\``,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'pad-append') {
-        await interaction.deferReply();
-        const text = interaction.options.getString('text', true);
-        const snap = await this.ensemble.appendPad(roomId, text, interaction.user.username);
-        await interaction.editReply({
-          content: `Appended to pad \`${snap.docId}\` (rev ${snap.revision}).`,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'tunnel' || sub === 'terminal' || sub === 'workspace') {
-        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-          await interaction.reply({
-            content: 'Only server managers (`Manage Server`) can start bore tunnels, sshx terminals, or workspaces.',
-            flags: MessageFlags.Ephemeral,
-            allowedMentions: { parse: [] },
-          });
-          return;
-        }
-      }
-      if (sub === 'tunnel') {
-        await interaction.deferReply();
-        const port = interaction.options.getInteger('port', true);
-        const { tunnel } = await this.ensemble.openTunnel(roomId, port);
-        await interaction.editReply({
-          content: `Opened bore tunnel for \`${roomId}\`: local \`${tunnel.localPort}\` -> ${tunnel.url}`,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'terminal') {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const { session } = await this.ensemble.openTerminal(roomId);
-        await interaction.editReply({
-          content: `Started shared sshx terminal for \`${roomId}\`: ${session.url}`,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'workspace') {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const { workspace } = await this.ensemble.provisionWorkspace(roomId);
-        await interaction.editReply({
-          content: `Provisioned ${workspace.backend} workspace for \`${roomId}\`: \`${workspace.id}\` (${workspace.endpoint})`,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      if (sub === 'surface') {
-        if (!this.publishEnsembleSurface) {
-          await interaction.reply({
-            content: 'Activity publishing is not configured on this fleet.',
-            flags: MessageFlags.Ephemeral,
-            allowedMentions: { parse: [] },
-          });
-          return;
-        }
-        await interaction.deferReply();
-        const title = interaction.options.getString('title') ?? undefined;
-        const { url } = await this.ensemble.publishSurface(
-          roomId,
-          (dir, r) => this.publishEnsembleSurface!(dir, r.id, interaction.channelId),
-          { title },
-        );
-        await interaction.editReply({
-          content: `Published Percival + JAX.js surface for \`${roomId}\`: ${url}`,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (interaction.deferred || interaction.replied) {
-        await interaction.editReply({ content: msg, allowedMentions: { parse: [] } });
-      } else {
-        await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-      }
-    }
-  }
-
   private async handleWalletCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const sub = interaction.options.getSubcommand(true);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -1715,11 +1862,6 @@ export class BotClient {
       return;
     }
 
-    if (interaction.commandName === 'ensemble') {
-      await this.handleEnsembleCommand(interaction);
-      return;
-    }
-
     if (interaction.commandName === 'memory') {
       await this.handleMemoryCommand(interaction);
       return;
@@ -1747,12 +1889,8 @@ export class BotClient {
       await this.handleRecurseCommand(interaction);
       return;
     }
-    if (interaction.commandName === 'issue' || interaction.commandName === 'comment') {
-      await this.handleLinearCommand(interaction);
-      return;
-    }
-    if (interaction.commandName === 'linear') {
-      await this.handleManagedLinearCommand(interaction);
+    if (interaction.commandName === 'issue') {
+      await this.handleIssueCommand(interaction);
       return;
     }
     if (interaction.commandName === 'wallet') {
@@ -1876,25 +2014,14 @@ export class BotClient {
         });
         return;
       }
-      const retryAfter = await this.runRollGuard(interaction.user.id, async () => {
-        await interaction.deferReply();
-        let initial = true;
-        const send = (payload: RollMessagePayload) => {
-          if (initial) {
-            initial = false;
-            return interaction.editReply(payload);
-          }
-          return interaction.followUp(payload);
-        };
-        await this.startRollStory(send, interaction.user.id, scene, count, attachment?.url, interaction.channelId);
+      const selector = this.createRollSelector({
+        readerId: interaction.user.id,
+        channelId: interaction.channelId,
+        scene,
+        imageUrl: attachment?.url,
+        count,
       });
-      if (retryAfter !== null) {
-        await interaction.reply({
-          content: rollBlockedMessage(retryAfter),
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-      }
+      await interaction.reply(rollSelectorPayload(selector));
       return;
     }
 
@@ -1941,78 +2068,78 @@ export class BotClient {
     });
   }
 
-  private async handleLinearCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+  private async handleIssueCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const linear = this.linear;
-    if (!linear || !linear.teamKey) {
-      await interaction.reply({
-        content: "Linear isn't configured.",
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
+    const options = interaction.options;
+    const subcommand = options.getSubcommand();
+    const actor = { name: interaction.user.globalName ?? interaction.user.username, discordId: interaction.user.id };
 
-    const isComment = interaction.commandName === 'comment';
-    const identifier = isComment ? interaction.options.getString('issue', true).trim().toUpperCase() : null;
-    if (identifier !== null && !ISSUE_ID.test(identifier)) {
-      await interaction.reply({
-        content: 'Invalid Linear issue ID.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-
-    await interaction.deferReply();
-    try {
-      const actor = { name: interaction.user.globalName ?? interaction.user.username, discordId: interaction.user.id };
-      if (isComment) {
-        const body = interaction.options.getString('text', true);
-        const result = linear.ops
-          ? await linear.ops.comment(actor, identifier!, body)
-          : await linear.client.comment(identifier!, `${body}\n\n— ${actor.name} via Discord`);
-        await interaction.editReply({
-          content: `Commented on **${identifier}**: <${result.url}>`,
+    if (subcommand === 'create' || subcommand === 'comment') {
+      if (!linear || (subcommand === 'create' && !linear.teamKey)) {
+        await interaction.reply({
+          content: "Linear isn't configured.",
+          flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
         });
-      } else {
-        const title = interaction.options.getString('title', true);
-        const description = interaction.options.getString('description') ?? '';
-        const result = linear.ops
-          ? await linear.ops.createIssue(actor, { teamKey: linear.teamKey, title, description })
-          : await linear.client.createIssue({
-              teamKey: linear.teamKey,
-              title,
-              description: `${description}\n\n— filed from Discord by ${actor.name}`,
-            });
-        await interaction.editReply({
-          content: `Created **${result.identifier}**: <${result.url}>`,
-          allowedMentions: { parse: [] },
-        });
+        return;
       }
-    } catch (error) {
-      log('Linear request failed', {
-        bot: this.bot.name,
-        command: interaction.commandName,
-        error: errorMessage(error),
-      });
-      await interaction.editReply({ content: 'Linear request failed.', allowedMentions: { parse: [] } });
-    }
-  }
 
-  private async handleManagedLinearCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+      const isComment = subcommand === 'comment';
+      const identifier = isComment ? options.getString('issue', true).trim().toUpperCase() : null;
+      if (identifier !== null && !ISSUE_ID.test(identifier)) {
+        await interaction.reply({
+          content: 'Invalid Linear issue ID.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+
+      await interaction.deferReply();
+      try {
+        if (isComment) {
+          const body = options.getString('text', true);
+          const result = linear.ops
+            ? await linear.ops.comment(actor, identifier!, body)
+            : await linear.client.comment(identifier!, `${body}\n\n— ${actor.name} via Discord`);
+          await interaction.editReply({
+            content: `Commented on **${identifier}**: <${result.url}>`,
+            allowedMentions: { parse: [] },
+          });
+        } else {
+          const title = options.getString('title', true);
+          const description = options.getString('description') ?? '';
+          const result = linear.ops
+            ? await linear.ops.createIssue(actor, { teamKey: linear.teamKey!, title, description })
+            : await linear.client.createIssue({
+                teamKey: linear.teamKey!,
+                title,
+                description: `${description}\n\n— filed from Discord by ${actor.name}`,
+              });
+          await interaction.editReply({
+            content: `Created **${result.identifier}**: <${result.url}>`,
+            allowedMentions: { parse: [] },
+          });
+        }
+      } catch (error) {
+        log('Linear request failed', {
+          bot: this.bot.name,
+          command: `issue ${subcommand}`,
+          error: errorMessage(error),
+        });
+        await interaction.editReply({ content: 'Linear request failed.', allowedMentions: { parse: [] } });
+      }
+      return;
+    }
+
     await interaction.deferReply();
-    const linear = this.linear;
     if (!linear?.ops) {
       await interaction.editReply({ content: "Linear isn't configured.", allowedMentions: { parse: [] } });
       return;
     }
 
-    const options = interaction.options;
-    const actor = { name: interaction.user.globalName ?? interaction.user.username, discordId: interaction.user.id };
     let content: string;
     try {
-      const subcommand = options.getSubcommand();
       if (subcommand === 'view') {
         content = formatIssue(await linear.ops.view(issueIdentifier(options.getString('issue', true))));
       } else if (subcommand === 'search') {
@@ -2087,7 +2214,7 @@ export class BotClient {
       } else {
         log('Linear request failed', {
           bot: this.bot.name,
-          command: 'linear',
+          command: `issue ${subcommand}`,
           error: errorMessage(error),
         });
         content = 'Linear request failed.';
@@ -3076,7 +3203,12 @@ export class BotClient {
     await ch.send({ content, components: [row], allowedMentions: { parse: [] } });
   }
 
-  private async publishPromptActivity(channelId: string, prompts: string[], style: ImageStyle): Promise<void> {
+  private async publishPromptActivity(
+    channelId: string,
+    prompts: string[],
+    style: ImageStyle,
+    medium: PromptBookMedium = 'image',
+  ): Promise<void> {
     const uniquePrompts = [...new Set(prompts.map((prompt) => prompt.trim()).filter(Boolean))].slice(0, 40);
     if (!this.createPromptBook || uniquePrompts.length === 0) return;
     try {
@@ -3085,6 +3217,7 @@ export class BotClient {
         channelId,
         prompts: uniquePrompts,
         style,
+        medium,
       });
       await this.setChannelApp?.(channelId, app.id);
       await this.sendLaunch(channelId, app, 'Open prompts');
@@ -3234,6 +3367,7 @@ export class BotClient {
 
   destroy(): Promise<void> {
     for (const s of this.voice.values()) s.leave();
+    for (const id of [...this.rollSelectors.keys()]) this.removeRollSelector(id);
     this.rollSessionEndUnsubscribe?.();
     this.rollSessionEndUnsubscribe = undefined;
     return this.client.destroy();

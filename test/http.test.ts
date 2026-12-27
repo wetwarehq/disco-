@@ -250,6 +250,7 @@ describe('HTTP server', () => {
       expect(await metadata.json()).toEqual({
         prompts: book.prompts,
         style: 'photoreal',
+        medium: 'image',
         renders: 0,
         remaining: 8,
         video: { status: null, index: null },

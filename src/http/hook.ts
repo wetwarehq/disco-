@@ -396,26 +396,48 @@ async function runCommand(
   }
 
   if (cmd === 'issue') {
-    const title = requiredString(args, 'title', 200);
-    const description = optionalString(args, 'description', 4000) ?? '';
-    const teamKey = askDeps.fleet.defaults.linearTeam;
-    if (!deps.linear || !teamKey) toolUnavailable(cmd);
-    let created: { identifier: string; url: string };
-    try {
-      created = deps.linearOps
-        ? await deps.linearOps.createIssue({ name: 'hook' }, { teamKey, title, description })
-        : await deps.linear.createIssue({ teamKey, title, description });
-    } catch (error) {
-      return toolFailed(cmd, error);
+    const op = args.op === undefined ? 'create' : requiredString(args, 'op', 32);
+    if (op === 'create') {
+      const title = requiredString(args, 'title', 200);
+      const description = optionalString(args, 'description', 4000) ?? '';
+      const teamKey = askDeps.fleet.defaults.linearTeam;
+      if (!deps.linear || !teamKey) toolUnavailable(cmd);
+      let created: { identifier: string; url: string };
+      try {
+        created = deps.linearOps
+          ? await deps.linearOps.createIssue({ name: 'hook' }, { teamKey, title, description })
+          : await deps.linear.createIssue({ teamKey, title, description });
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+      return {
+        status: 200,
+        fields: { identifier: created.identifier, url: created.url },
+        primary: `${created.identifier} ${created.url}`,
+        ...(channel
+          ? { echo: (channelId: string) => echoText(deps, channelId, `<${created.url}>`) }
+          : {}),
+      };
     }
-    return {
-      status: 200,
-      fields: { identifier: created.identifier, url: created.url },
-      primary: `${created.identifier} ${created.url}`,
-      ...(channel
-        ? { echo: (channelId: string) => echoText(deps, channelId, `<${created.url}>`) }
-        : {}),
-    };
+    if (op === 'comment') {
+      const issue = issueId(args, 'issue');
+      const text = requiredString(args, 'text', 4000);
+      if (!deps.linear && !deps.linearOps) toolUnavailable(cmd);
+      let comment: { url: string };
+      try {
+        comment = deps.linearOps
+          ? await deps.linearOps.comment({ name: 'hook' }, issue, text)
+          : await deps.linear!.comment(issue, text);
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+      return {
+        status: 200,
+        fields: { url: comment.url },
+        primary: comment.url,
+        ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, `<${comment.url}>`) } : {}),
+      };
+    }
   }
 
   if (cmd === 'comment') {
@@ -438,7 +460,7 @@ async function runCommand(
     };
   }
 
-  if (cmd === 'linear') {
+  if (cmd === 'linear' || cmd === 'issue') {
     const linear = deps.linearOps;
     if (!linear) toolUnavailable(cmd);
     const operation = requiredString(args, 'op', 32);

@@ -67,6 +67,7 @@ export interface EnsembleManagerOptions {
 
 export class EnsembleManager {
   private readonly db: DatabaseSync;
+  private readonly enabled: boolean;
   private readonly maxRooms: number;
   private readonly roomTtlMs: number;
   private readonly publicBaseUrl: string;
@@ -103,6 +104,7 @@ export class EnsembleManager {
       CREATE INDEX IF NOT EXISTS idx_ensemble_channel_status
         ON ensemble_rooms (channel_id, thread_id, status);
     `);
+    this.enabled = options.config?.enabled !== false;
     this.maxRooms = options.config?.maxRooms ?? DEFAULT_ENSEMBLE_MAX_ROOMS;
     this.roomTtlMs = options.config?.roomTtlMs ?? DEFAULT_ENSEMBLE_ROOM_TTL_MS;
     this.publicBaseUrl = (options.config?.publicBaseUrl ?? options.publicBaseUrl).replace(/\/+$/, '');
@@ -136,16 +138,56 @@ export class EnsembleManager {
     this.db.close();
   }
 
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
   hasRustpad(): boolean {
     return this.rustpad !== null;
   }
 
+  private releaseRoomResources(roomId: string): void {
+    this.tunnels?.close(roomId);
+    this.sshx?.close(roomId);
+    const wsHandle = this.activeWorkspaces.get(roomId);
+    if (wsHandle) {
+      this.activeWorkspaces.delete(roomId);
+      void this.workspaces?.destroy(wsHandle).catch(() => {});
+    }
+  }
+
   pruneExpired(): number {
     const t = this.now();
+    const expired = this.db
+      .prepare(`SELECT id FROM ensemble_rooms WHERE status = 'active' AND expires_at <= ?`)
+      .all(t) as unknown as { id: string }[];
+    if (expired.length === 0) return 0;
+    for (const row of expired) {
+      this.releaseRoomResources(row.id);
+    }
     const res = this.db
       .prepare(`UPDATE ensemble_rooms SET status = 'closed', updated_at = ? WHERE status = 'active' AND expires_at <= ?`)
       .run(t, t);
     return Number(res.changes ?? 0);
+  }
+
+  ensureRoom(input: Omit<CreateRoomInput, 'roomId'>): EnsembleRoom | null {
+    if (!this.enabled) return null;
+    this.pruneExpired();
+    const existing = this.findByChannel(input.channelId, input.threadId ?? null);
+    if (existing && existing.status === 'active') {
+      const t = this.now();
+      const nextExpiry = Math.max(existing.expiresAt, t + this.roomTtlMs);
+      this.db
+        .prepare(`UPDATE ensemble_rooms SET expires_at = ?, updated_at = ? WHERE id = ?`)
+        .run(nextExpiry, t, existing.id);
+      return this.attach(existing.id, input.createdBy) ?? this.get(existing.id);
+    }
+    const activeCount = (
+      this.db.prepare(`SELECT COUNT(*) AS c FROM ensemble_rooms WHERE status = 'active'`).get() as { c: number }
+    ).c;
+    if (activeCount >= this.maxRooms) return null;
+    return this.create(input);
   }
 
   create(input: CreateRoomInput): EnsembleRoom {
@@ -271,13 +313,7 @@ export class EnsembleManager {
   close(roomId: string): EnsembleRoom | null {
     const room = this.get(roomId);
     if (!room) return null;
-    this.tunnels?.close(roomId);
-    this.sshx?.close(roomId);
-    const wsHandle = this.activeWorkspaces.get(roomId);
-    if (wsHandle) {
-      this.activeWorkspaces.delete(roomId);
-      void this.workspaces?.destroy(wsHandle).catch(() => {});
-    }
+    this.releaseRoomResources(roomId);
     const t = this.now();
     this.db.prepare(`UPDATE ensemble_rooms SET status = 'closed', updated_at = ? WHERE id = ?`).run(t, roomId);
     return this.get(roomId);
@@ -291,6 +327,11 @@ export class EnsembleManager {
     const existing = this.activeWorkspaces.get(room.id);
     if (existing) return { room, workspace: existing };
     const workspace = await this.workspaces.provision({ roomId: room.id });
+    const current = this.get(room.id);
+    if (!current || current.status !== 'active') {
+      await this.workspaces.destroy(workspace).catch(() => {});
+      throw new Error(`ensemble: room "${roomId}" closed during workspace provisioning`);
+    }
     this.activeWorkspaces.set(room.id, workspace);
     const updated = this.updateFields(room.id, { workspaceId: `${workspace.backend}:${workspace.id}` })!;
     return { room: updated, workspace };
@@ -420,7 +461,9 @@ export function formatEnsembleRoomList(rooms: EnsembleRoom[], maxLength = 1900):
   return lines.join('\n').slice(0, maxLength);
 }
 
-export function ensembleTurnContext(room: EnsembleRoom): string {
+const PAD_CONTEXT_MAX_CHARS = 4000;
+
+export function ensembleTurnContext(room: EnsembleRoom, padText?: string): string {
   const lines = [
     `# Active Ensemble Room (${room.id})`,
     `- Collaborative pad ([A2A:nl] rustpad): ${room.rustpadUrl} (doc id: ${room.rustpadDocId})`,
@@ -430,5 +473,13 @@ export function ensembleTurnContext(room: EnsembleRoom): string {
   if (room.sshxUrl) lines.push(`- Shared terminal ([A2A:code] sshx): ${room.sshxUrl}`);
   if (room.boreUrl) lines.push(`- Tunnel ([A2A] bore): ${room.boreUrl}`);
   if (room.workspaceId) lines.push(`- Workspace ([/A]): ${room.workspaceId}`);
+  const trimmedPad = padText?.trim();
+  if (trimmedPad) {
+    const excerpt =
+      trimmedPad.length > PAD_CONTEXT_MAX_CHARS
+        ? `…\n${trimmedPad.slice(-PAD_CONTEXT_MAX_CHARS)}`
+        : trimmedPad;
+    lines.push('', '## Shared Pad Excerpt', excerpt);
+  }
   return lines.join('\n');
 }

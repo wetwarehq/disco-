@@ -7,6 +7,7 @@ import type {
   WaterVocabulary,
 } from './water-roll.js';
 import { openRouterChat } from './openrouter-chat.js';
+import type { RollMedium, RollStyle } from './roll.js';
 import type { RollStageCandidate } from './roll-staging.js';
 
 export const FRAME_NARRATOR_INSTRUCTIONS =
@@ -78,6 +79,13 @@ export interface RollClosing {
   fountainFileName: string;
   fountain: string;
   prompts?: string[];
+  style?: RollStyle;
+  medium?: RollMedium;
+}
+
+export interface RollStoryOptions {
+  style?: RollStyle;
+  medium?: RollMedium;
 }
 
 export type RollStartResult =
@@ -146,6 +154,8 @@ interface Session {
   scene: string;
   title: string;
   count: number;
+  style: RollStyle;
+  medium: RollMedium;
   slug: string;
   bodyId: string;
   controls: WaterControl[];
@@ -469,12 +479,32 @@ export function incipitFor(
   return renderScreenplay(state, hinge, reflex, staging).text;
 }
 
-export function shotPromptsFor(state: WaterRollResult, count: number, staging?: RollStageCandidate): string[] {
+export function shotPromptsFor(
+  state: WaterRollResult,
+  count: number,
+  staging?: RollStageCandidate,
+  style: RollStyle = 'photoreal',
+  medium: RollMedium = 'image',
+): string[] {
   const frame = renderScreenplay(state, undefined, undefined, staging);
-  return frame.shots.slice(0, Math.max(0, count)).map(
-    (shot) =>
-      `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field --ar 239:100 --style raw`,
-  );
+  return frame.shots.slice(0, Math.max(0, count)).map((shot) => {
+    if (medium === 'video') {
+      if (style === 'anime') {
+        return `2D anime animation cut, ${shot.description}, ${frame.subject}, ${frame.setting}, dynamic sakuga camera motion, expressive cel shading, cinematic anime lighting`;
+      }
+      if (style === 'pseudoreal') {
+        return `stylised pseudoreal CGI film shot, ${shot.description}, ${frame.subject}, ${frame.setting}, fluid camera tracking, painterly 3D lighting, atmospheric depth`;
+      }
+      return `cinematic live-action film shot, ${shot.description}, ${frame.subject}, ${frame.setting}, natural camera movement, 35mm film look, motivated lighting, realistic motion`;
+    }
+    if (style === 'anime') {
+      return `anime keyframe still, ${shot.description}, ${frame.subject}, ${frame.setting}, expressive cel shading, cinematic anime lighting, crisp linework --niji --ar 16:9`;
+    }
+    if (style === 'pseudoreal') {
+      return `stylised pseudoreal film frame, ${shot.description}, ${frame.subject}, ${frame.setting}, painterly 3D CG lighting, tactile textures, atmospheric depth --ar 16:9`;
+    }
+    return `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field --ar 239:100 --style raw`;
+  });
 }
 
 function usableControls(controls: WaterControl[]): WaterControl[] {
@@ -554,20 +584,27 @@ export class RollStoryService {
     this.newSessionId = deps.newSessionId ?? randomUUID;
   }
 
-  async start(readerId: string, scene: string, count = 3): Promise<RollStartResult> {
+  async start(
+    readerId: string,
+    scene: string,
+    count = 3,
+    options?: RollStoryOptions,
+  ): Promise<RollStartResult> {
     this.expireIdleSessions();
     const boundedCount = Math.min(8, Math.max(1, Math.trunc(Number.isFinite(count) ? count : 3)));
+    const style: RollStyle = options?.style ?? 'photoreal';
+    const medium: RollMedium = options?.medium ?? 'image';
     let initial: WaterRollResult | undefined;
     try {
       initial = await this.deps.water({ scene, rewrites: [] });
-      if (initial.unread.length) return this.startStaged(readerId, scene, boundedCount);
+      if (initial.unread.length) return this.startStaged(readerId, scene, boundedCount, style, medium);
     } catch {
-      return this.startStaged(readerId, scene, boundedCount);
+      return this.startStaged(readerId, scene, boundedCount, style, medium);
     }
-    if (!initial) return this.startStaged(readerId, scene, boundedCount);
+    if (!initial) return this.startStaged(readerId, scene, boundedCount, style, medium);
 
     const id = this.newSessionId();
-    const session = this.createSession(id, readerId, scene, scene, boundedCount, initial);
+    const session = this.createSession(id, readerId, scene, scene, boundedCount, style, medium, initial);
     const { beat, terminalReason } = await this.startFrame(session, initial);
     this.sessions.set(id, session);
     this.refreshExpiry(session);
@@ -583,6 +620,8 @@ export class RollStoryService {
     scene: string,
     title: string,
     count: number,
+    style: RollStyle,
+    medium: RollMedium,
     initial: WaterRollResult,
   ): Session {
     return {
@@ -591,6 +630,8 @@ export class RollStoryService {
       scene,
       title,
       count,
+      style,
+      medium,
       slug: slug(title),
       bodyId: initial.body.id,
       controls: initial.controls,
@@ -626,7 +667,13 @@ export class RollStoryService {
     return { beat, ...(terminalReason ? { terminalReason } : {}) };
   }
 
-  private async startStaged(readerId: string, concept: string, count: number): Promise<RollStartResult> {
+  private async startStaged(
+    readerId: string,
+    concept: string,
+    count: number,
+    style: RollStyle,
+    medium: RollMedium,
+  ): Promise<RollStartResult> {
     if (!this.deps.vocabulary || !this.deps.stage) return { status: 'no-dynamic-body' };
     let vocabulary: WaterVocabulary;
     let candidates: RollStageCandidate[];
@@ -692,7 +739,7 @@ export class RollStoryService {
     if (!valid.length) return { status: 'no-dynamic-body' };
 
     const sessionId = this.newSessionId();
-    const session = this.createSession(sessionId, readerId, '', concept, count, valid[0]!.result);
+    const session = this.createSession(sessionId, readerId, '', concept, count, style, medium, valid[0]!.result);
     session.stagingChoices = valid;
     session.stagingChoiceBits = optionBits(valid.map((staging) => ({ value: 0, universe_id: staging.universe_id })));
     this.append(session, {
@@ -1105,7 +1152,7 @@ export class RollStoryService {
       }
     }
 
-    const prompts = shotPromptsFor(state, session.count, session.staging);
+    const prompts = shotPromptsFor(state, session.count, session.staging, session.style, session.medium);
     const index = session.beats.length + 1;
     const totalBits = session.totalBits;
     session.beats.push({ chapter, incipit, prompts, universeId: state.universe_id, bits, totalBits });
@@ -1214,6 +1261,8 @@ export class RollStoryService {
       fountainFileName: `roll-${session.slug}.fountain`,
       fountain,
       prompts: [...new Set(session.beats.flatMap((beat) => beat.prompts))].slice(0, 40),
+      style: session.style,
+      medium: session.medium,
     };
   }
 }

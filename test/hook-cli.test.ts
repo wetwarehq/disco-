@@ -282,4 +282,33 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(comment.stderr).toContain('no parsed context to save');
     expect(existsSync(markdownFile)).toBe(false);
   });
+
+  it('folds Linear operations into disco issue subcommands', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-issue-fold-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+
+    const created = await runCli(url, tempDir, ['issue', 'create', 'New bug', '--description', 'Details']);
+    expect(created.code).toBe(0);
+    expect(requests[0]?.body).toEqual({
+      cmd: 'issue',
+      args: { op: 'create', title: 'New bug', description: 'Details' },
+    });
+
+    const commented = await runCli(url, tempDir, ['issue', 'comment', 'WET-198', 'Folded comment']);
+    expect(commented.code).toBe(0);
+    expect(requests[1]?.body).toEqual({
+      cmd: 'issue',
+      args: { op: 'comment', issue: 'WET-198', text: 'Folded comment' },
+    });
+
+    const updated = await runCli(url, tempDir, [
+      'issue', 'update', 'wet-198', '--status', 'In Review', '--add-label', 'infra',
+    ]);
+    expect(updated.code).toBe(0);
+    expect(requests[2]?.body).toEqual({
+      cmd: 'issue',
+      args: { op: 'update', issue: 'wet-198', status: 'In Review', addLabels: ['infra'] },
+    });
+  });
 });
