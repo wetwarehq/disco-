@@ -17,6 +17,8 @@ import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
 import { createWorkspaceProvider } from './ensemble/workspace.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
 import { ContextGate } from './fleet/worker.js';
+import { ThreadSheafService } from './sheaf/index.js';
+import { SheafStore } from './sheaf/store.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
 import { applyKeystore } from './keystore/store.js';
@@ -97,7 +99,12 @@ const publishEnsembleSurface = rt.appsToken
       return { id: published.id, url: published.url };
     }
   : null;
-const gate = new ContextGate(rt, fleet);
+const sheafService = new ThreadSheafService({
+  store: new SheafStore(join(rt.dataDir, 'sheaf.db')),
+  config: fleet.integrations?.sheaf,
+  openrouterApiKey: rt.openrouterApiKey,
+});
+const gate = new ContextGate(rt, fleet, fetch, sheafService);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
 const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
 const researchRunner = rt.openrouterApiKey
@@ -465,6 +472,15 @@ async function deliverText(job: Job, text: string, from: number, onSent: (n: num
 async function deliver(job: Job, text: string, from: number): Promise<void> {
   await deliverText(job, text, from, (n) => queue.markSent(job.rowid, n));
   queue.done(job.rowid);
+  const e = job.envelope;
+  if (!e.ephemeral && !e.privateThread && !e.voice && e.guildId) {
+    void sheafService.updateThread(e, text).catch((err) => {
+      log('sheaf update failed', {
+        thread: e.threadId ?? e.channelId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
 }
 
 async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
@@ -884,6 +900,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       rubric: rubricRunner,
       listRubrics,
       ensemble,
+      sheaf: sheafService,
       publishEnsembleSurface,
       emote: bots.get(firstBotName)!,
     },
@@ -924,7 +941,8 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       if (!httpServer) return resolve();
       httpServer.close(() => resolve());
     });
-    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
+    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp, sheafService.flush())).finally(() => {
+      sheafService.close();
       ensemble.closeDb();
       queue.close();
       walletService.close();

@@ -29,6 +29,8 @@ export interface Envelope {
   voice?: boolean;
   /** This turn exists only in memory and is discarded after the reply. */
   ephemeral?: boolean;
+  /** True when the message originates from a Discord private thread. */
+  privateThread?: boolean;
   /** Automatic /explore turn; queued instances can be cancelled by /stop. */
   explore?: boolean;
   /** Shared [agent]ensemble room ID propagated across delegated personas. */

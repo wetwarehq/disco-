@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openBaoConfigFromEnv, type OpenBaoConfig } from '../keystore/openbao.js';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
+import type { SheafConfig } from '../sheaf/types.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
@@ -94,6 +95,7 @@ export interface FleetConfig {
     linear?: { eventsChannelId?: string; users?: Record<string, string> };
     github?: { eventsChannelId?: string; repos?: string[] };
     ensemble?: EnsembleConfig;
+    sheaf?: Partial<SheafConfig>;
     wallet?: WalletIntegrationConfig;
   };
   defaults: {
@@ -244,6 +246,57 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.ensemble.workspaceBackend" must be "docker" or "firecracker"');
   }
+  const sheafIntegration = r.integrations?.sheaf;
+  if (
+    sheafIntegration !== undefined &&
+    (!sheafIntegration || typeof sheafIntegration !== 'object' || Array.isArray(sheafIntegration))
+  ) {
+    throw new Error('fleet: "integrations.sheaf" must be an object');
+  }
+  if (sheafIntegration?.enabled !== undefined && typeof sheafIntegration.enabled !== 'boolean') {
+    throw new Error('fleet: "integrations.sheaf.enabled" must be a boolean');
+  }
+  if (
+    sheafIntegration?.stalkDim !== undefined &&
+    (!Number.isInteger(sheafIntegration.stalkDim) || sheafIntegration.stalkDim < 2 || sheafIntegration.stalkDim > 32)
+  ) {
+    throw new Error('fleet: "integrations.sheaf.stalkDim" must be an integer between 2 and 32');
+  }
+  if (
+    sheafIntegration?.mapType !== undefined &&
+    sheafIntegration.mapType !== 'bundle' &&
+    sheafIntegration.mapType !== 'diag' &&
+    sheafIntegration.mapType !== 'general'
+  ) {
+    throw new Error('fleet: "integrations.sheaf.mapType" must be "bundle", "diag", or "general"');
+  }
+  if (
+    sheafIntegration?.orthMap !== undefined &&
+    sheafIntegration.orthMap !== 'cayley' &&
+    sheafIntegration.orthMap !== 'householder' &&
+    sheafIntegration.orthMap !== 'euler'
+  ) {
+    throw new Error('fleet: "integrations.sheaf.orthMap" must be "cayley", "householder", or "euler"');
+  }
+  if (
+    sheafIntegration?.scope !== undefined &&
+    sheafIntegration.scope !== 'channel' &&
+    sheafIntegration.scope !== 'guild'
+  ) {
+    throw new Error('fleet: "integrations.sheaf.scope" must be "channel" or "guild"');
+  }
+  if (
+    sheafIntegration?.steps !== undefined &&
+    (!Number.isInteger(sheafIntegration.steps) || sheafIntegration.steps < 1 || sheafIntegration.steps > 16)
+  ) {
+    throw new Error('fleet: "integrations.sheaf.steps" must be an integer between 1 and 16');
+  }
+  if (
+    sheafIntegration?.maxNeighbors !== undefined &&
+    (!Number.isInteger(sheafIntegration.maxNeighbors) || sheafIntegration.maxNeighbors < 1 || sheafIntegration.maxNeighbors > 16)
+  ) {
+    throw new Error('fleet: "integrations.sheaf.maxNeighbors" must be an integer between 1 and 16');
+  }
   const walletIntegration = r.integrations?.wallet;
   if (
     walletIntegration !== undefined &&
@@ -283,6 +336,7 @@ export function parseFleet(raw: unknown): FleetConfig {
         }
       : {}),
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
+    ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {

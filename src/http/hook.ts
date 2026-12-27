@@ -7,6 +7,7 @@ import {
   type EnsembleManager,
 } from '../ensemble/rooms.js';
 import type { FleetConfig } from '../fleet/config.js';
+import type { ThreadSheafService } from '../sheaf/index.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -81,6 +82,7 @@ export interface HookDeps {
   rubric: HookRubric | null;
   listRubrics: (() => Promise<RubricDef[]>) | null;
   ensemble?: EnsembleManager | null;
+  sheaf?: ThreadSheafService | null;
   publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   emote?: HookEmote | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
@@ -926,6 +928,46 @@ async function runCommand(
     throw new HttpError(400, `unknown ensemble op "${op}"`);
   }
 
+  if (cmd === 'threads') {
+    if (!deps.sheaf) throw new HttpError(503, 'thread context is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    if (op === 'inspect') {
+      const thread = requiredString(args, 'thread', 128).trim();
+      const guild = optionalString(args, 'guild', 32);
+      const stalk = deps.sheaf.inspect(thread, guild);
+      if (!stalk) throw new HttpError(404, `thread "${thread}" not found`);
+      const summary = {
+        threadKey: stalk.threadKey,
+        threadId: stalk.threadId,
+        guildId: stalk.guildId,
+        parentChannelId: stalk.parentChannelId,
+        rootHex: stalk.rootHex,
+        atoms: stalk.atoms.length,
+        nomenclature: stalk.nomenclature,
+        updatedAt: stalk.updatedAt,
+      };
+      const primary = `Thread ${stalk.threadId}: ${stalk.atoms.length} atoms, ${stalk.nomenclature.length} symbols, root=${stalk.rootHex.slice(0, 12)}`;
+      return { status: 200, fields: { thread: summary, output: primary }, primary };
+    }
+    if (op === 'unlink') {
+      const a = requiredString(args, 'a', 128).trim();
+      const b = requiredString(args, 'b', 128).trim();
+      const guild = optionalString(args, 'guild', 32);
+      const ok = deps.sheaf.unlink(a, b, guild);
+      if (!ok) {
+        throw new HttpError(400, 'cannot unlink threads (provide guild when unlinking unindexed thread IDs)');
+      }
+      const primary = `Unlinked threads ${a} and ${b}.`;
+      return { status: 200, fields: { unlinked: true, output: primary }, primary };
+    }
+    if (op === 'prune') {
+      const pruned = deps.sheaf.prune();
+      const primary = `Pruned ${pruned} expired thread entries.`;
+      return { status: 200, fields: { pruned, output: primary }, primary };
+    }
+    throw new HttpError(400, `unknown threads op "${op}" (allowed: inspect, unlink, prune)`);
+  }
+
   if (cmd === 'emote') {
     if (!deps.emote) throw new HttpError(503, 'emote is not configured');
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
@@ -1075,6 +1117,7 @@ export async function handleHookRequest(
       'build',
       'recurse',
       'ensemble',
+      'threads',
       'emote',
       'wallet',
       'image',
