@@ -22,6 +22,7 @@ import {
   type ModalSubmitInteraction,
   type Webhook,
 } from 'discord.js';
+import QRCode from 'qrcode';
 import type { Envelope } from '../envelope.js';
 import {
   formatEnsembleRoom,
@@ -56,6 +57,7 @@ import {
 } from '../tools/invest/index.js';
 import { assertAuthorizedUser } from '../tools/invest/policy.js';
 import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
+import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/wallet/index.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -525,6 +527,7 @@ export class BotClient {
     private publishEnsembleSurface:
       | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
       | null = null,
+    private wallet: WalletService | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -1516,6 +1519,10 @@ export class BotClient {
     }
     if (interaction.commandName === 'invest' || interaction.commandName === 'flip') {
       await this.handleInvestCommand(interaction, interaction.commandName);
+      return;
+    }
+    if (interaction.commandName === 'wallet') {
+      await this.handleWalletCommand(interaction);
       return;
     }
 
@@ -2988,6 +2995,55 @@ export class BotClient {
       }
     } catch (error) {
       await fallback(error);
+    }
+  }
+
+  private async handleWalletCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const sub = interaction.options.getSubcommand(true);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const show = (content: string, files: { attachment: Buffer; name: string }[] = []) =>
+      interaction.editReply({ content, files, attachments: [], allowedMentions: { parse: [] } });
+    if (!this.wallet) {
+      await show('/wallet is not enabled on this daemon.');
+      return;
+    }
+    try {
+      if (sub === 'disconnect') {
+        const { removed, notified } = await this.wallet.disconnect(interaction.user.id);
+        if (!removed) await show('No wallet is linked.');
+        else if (notified) await show('Wallet unlinked.');
+        else await show('Wallet unlinked here, but it could not be told. Remove Disco in your wallet app too.');
+        return;
+      }
+      this.wallet.assertAllowed(interaction.user.id);
+      if (interaction.guildId === null) {
+        await show(`Run /wallet ${sub} in a server channel, not a DM. Only you will see the reply.`);
+        return;
+      }
+      if (sub === 'status') {
+        const info = await this.wallet.status(interaction.user.id);
+        await show(info ? formatWalletInfo(info) : 'No wallet is linked. Run `/wallet connect`.');
+        return;
+      }
+      const { uri, linked } = await this.wallet.connect(interaction.user.id);
+      const [result] = await Promise.allSettled([
+        linked,
+        QRCode.toBuffer(uri, { width: 512, margin: 4 }).then((qr) =>
+          show(
+            [
+              'Scan this with your wallet app and approve the connection.',
+              'On your phone? Copy this link into the WalletConnect screen of your wallet:',
+              `\`\`\`\n${uri}\n\`\`\``,
+              `It expires <t:${Math.floor((Date.now() + PAIRING_TTL_MS) / 1000)}:R>. Do not share it.`,
+            ].join('\n'),
+            [{ attachment: qr, name: 'walletconnect.png' }],
+          ),
+        ),
+      ]);
+      if (result.status === 'rejected') throw result.reason;
+      await show(formatWalletInfo(result.value));
+    } catch (error) {
+      await show(`/wallet ${sub} failed: ${errorMessage(error)}`);
     }
   }
 

@@ -29,6 +29,8 @@ import { germinateNotebook, publishNotebook, type AnalyseInput, type PublishedNo
 import { makeImage, renderImagePrompt, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { InvestService } from './tools/invest/index.js';
+import { WalletService } from './tools/wallet/index.js';
+import { createWalletConnectClient } from './tools/wallet/walletconnect.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
 import { planLinearWrites } from './tools/linear-intent.js';
@@ -75,6 +77,17 @@ const investService = new InvestService({
     connectOrigin: rt.walletConnectOrigin,
   },
 });
+const walletService = new WalletService({
+  dbPath: join(rt.dataDir, 'wallet.db'),
+  allowedUsers: fleet.integrations?.wallet?.allowedUsers,
+  createClient: createWalletConnectClient({
+    projectId: rt.walletConnectProjectId,
+    origin: rt.walletConnectOrigin ?? 'https://getwetware.xyz',
+  }),
+});
+void walletService
+  .restore()
+  .catch((error) => log('wallet restore failed', { error: error instanceof Error ? error.message : String(error) }));
 const workspaceProvider = createWorkspaceProvider({
   preferredBackend: fleet.integrations?.ensemble?.workspaceBackend,
   sshHypervisorHost: rt.sshHypervisorHost,
@@ -447,6 +460,7 @@ const bots = new Map(
       analyseRunner,
       ensemble,
       publishEnsembleSurface,
+      walletService,
     );
     return [b.name, bot] as const;
   }),
@@ -822,6 +836,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     });
     void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
       investService.close();
+      walletService.close();
       queue.close();
       process.exit(0);
     });

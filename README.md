@@ -167,6 +167,8 @@ sudo -u disco -H env HOME=/opt/disco node dist/invest-key.js --store /var/lib/di
 
 This prints only the public EVM (`0x...`) and Solana (base58) addresses and seals `DISCO_WALLET_EVM_KEY` and `DISCO_WALLET_SOLANA_KEY` into `keystore.sealed`. Configure `integrations.invest` in `fleet.json` (`allowedUsers`, optional `maxTradeUsd` / `maxDailyUsd`, defaulting to `$50`). All `/invest` (Coinbase REST, Rainbow, Hyperliquid) and `/flip` (Kraken, Phantom) writes support fixed or `%` sizing, require explicit Discord button approval, refuse DM/temp mode, and keep venue/wallet secrets strictly host-side.
 
+`/wallet connect`, `/wallet status` and `/wallet disconnect` link your own wallet over WalletConnect v2. List the Discord user IDs that may use it in `integrations.wallet.allowedUsers`; nobody can link a wallet while it is empty. Replies are visible only to the person who ran the command. Session keys stay on the host in `${DATA_DIR}/wallet.db` (mode `0600`). Disco asks for one account on Base and message signing only, not permission to send transactions. Portions © 2025 Reown, Inc. All Rights Reserved.
+
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
 ### OpenBao secret store (`P==BQP` lattice envelopes)

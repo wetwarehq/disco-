@@ -19,6 +19,11 @@ export interface InvestIntegrationConfig {
   solanaRpcUrl?: string;
 }
 
+export interface WalletIntegrationConfig {
+  /** Discord user IDs that may link a wallet; nobody when empty. */
+  allowedUsers?: string[];
+}
+
 export type TaskModels = Partial<Record<Task, string>>;
 export const DEFAULT_SPEC_OWNERS = ['wetwarehq', 'wetwareorg'] as const;
 type LegacyTaskModels = TaskModels & { research?: string };
@@ -98,6 +103,7 @@ export interface FleetConfig {
     linear?: { eventsChannelId?: string; users?: Record<string, string> };
     github?: { eventsChannelId?: string; repos?: string[] };
     invest?: InvestIntegrationConfig;
+    wallet?: WalletIntegrationConfig;
     ensemble?: EnsembleConfig;
   };
   defaults: {
@@ -176,6 +182,7 @@ export interface Runtime {
   solanaRpcUrl?: string;
   rainbowSwapApiUrl?: string;
   rainbowSwapApiKey?: string;
+  walletConnectProjectId?: string;
   walletConnectOrigin?: string;
 }
 
@@ -231,6 +238,20 @@ export function parseFleet(raw: unknown): FleetConfig {
   const githubRepos = githubIntegration?.repos;
   if (githubRepos !== undefined && (!Array.isArray(githubRepos) || githubRepos.some((repo) => !isGitHubRepo(repo)))) {
     throw new Error('fleet: "integrations.github.repos" must contain owner/repo values');
+  }
+  const walletIntegration = r.integrations?.wallet;
+  if (
+    walletIntegration !== undefined &&
+    (!walletIntegration || typeof walletIntegration !== 'object' || Array.isArray(walletIntegration))
+  ) {
+    throw new Error('fleet: "integrations.wallet" must be an object');
+  }
+  if (
+    walletIntegration?.allowedUsers !== undefined &&
+    (!Array.isArray(walletIntegration.allowedUsers) ||
+      walletIntegration.allowedUsers.some((id) => typeof id !== 'string' || !/^\d+$/.test(id)))
+  ) {
+    throw new Error('fleet: "integrations.wallet.allowedUsers" must contain Discord user IDs (digits)');
   }
   const investIntegration = r.integrations?.invest;
   if (
@@ -310,6 +331,7 @@ export function parseFleet(raw: unknown): FleetConfig {
         }
       : {}),
     ...(investIntegration !== undefined ? { invest: investIntegration } : {}),
+    ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
@@ -503,6 +525,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     solanaRpcUrl: env.SOLANA_RPC_URL,
     rainbowSwapApiUrl: env.RAINBOW_SWAP_API_URL,
     rainbowSwapApiKey: env.RAINBOW_SWAP_API_KEY,
+    walletConnectProjectId: env.WALLETCONNECT_PROJECT_ID?.trim() || undefined,
     walletConnectOrigin: env.WALLET_CONNECT_ORIGIN?.replace(/\/+$/, ''),
   };
 }

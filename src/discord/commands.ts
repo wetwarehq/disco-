@@ -439,6 +439,12 @@ export const COMMANDS = [
     .addSubcommand((sub) => sub.setName('pause').setDescription('Pause all trading writes'))
     .addSubcommand((sub) => sub.setName('resume').setDescription('Resume trading writes')),
   new SlashCommandBuilder()
+    .setName('wallet')
+    .setDescription('Link your own wallet to Disco')
+    .addSubcommand((sub) => sub.setName('connect').setDescription('Link a wallet with a private WalletConnect QR code'))
+    .addSubcommand((sub) => sub.setName('status').setDescription('Show your linked wallet'))
+    .addSubcommand((sub) => sub.setName('disconnect').setDescription('Unlink your wallet')),
+  new SlashCommandBuilder()
     .setName('ensemble')
     .setDescription('Manage collaborative [agent]ensemble rooms')
     .addSubcommand((subcommand) =>
