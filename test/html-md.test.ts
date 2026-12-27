@@ -49,6 +49,26 @@ describe('htmlToMarkdown', () => {
     expect(result.links).toEqual(['https://example.com/kept']);
   });
 
+  it('applies implied end tags to heads, paragraphs, lists, tables, terms, and options', () => {
+    const result = htmlToMarkdown(
+      '<head><title>Head</title><body><p>Body without an explicit head close</p>' +
+        '<ul><li>First<li>Second</ul>' +
+        '<table><tr><th>Left<th>Right<tr><td>One<td>Two</table>' +
+        '<p>Paragraph</p><section>Section</section>' +
+        '<dl><dt>Term one<dd>Definition one<dt>Term two<dd>Definition two</dl>' +
+        '<select><option>Option one<option>Option two</select>',
+      baseUrl,
+    );
+
+    expect(result.markdown).toContain('Body without an explicit head close');
+    expect(result.markdown).toContain('- First\n- Second');
+    expect(result.markdown).toContain('| Left | Right |');
+    expect(result.markdown).toContain('| One | Two |');
+    expect(result.markdown).toContain('Paragraph\n\nSection');
+    expect(result.markdown).toContain('Term one\n\nDefinition one\n\nTerm two\n\nDefinition two');
+    expect(result.markdown).toContain('Option one\n\nOption two');
+  });
+
   it('converts headings, blocks, inline formatting, and line breaks', () => {
     const result = htmlToMarkdown(
       '<h1>Main</h1><h2>Section</h2><h3>Third</h3><h4>Fourth</h4><h5>Fifth</h5><h6>Sixth</h6>' +

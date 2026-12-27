@@ -58,6 +58,52 @@ const VOID_ELEMENTS = new Set([
 
 const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title']);
 
+const HEAD_CONTENT_ELEMENTS = new Set([
+  'base',
+  'link',
+  'meta',
+  'title',
+  'style',
+  'script',
+  'noscript',
+  'template',
+  'html',
+  'head',
+]);
+
+const PARAGRAPH_CLOSING_ELEMENTS = new Set([
+  'address',
+  'article',
+  'blockquote',
+  'dd',
+  'details',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'table',
+  'ul',
+]);
+
 const NAMED_ENTITIES = new Map([
   ['amp', '&'],
   ['lt', '<'],
@@ -162,6 +208,7 @@ function parseHtml(html: string): HtmlElement {
         }
       }
     } else {
+      applyImpliedEndTags(stack, tag);
       const slash = selfClosingSlash(html, end);
       const attributes = parseAttributes(html, nameEnd, slash < 0 ? end : slash);
       const element: HtmlElement = { kind: 'element', tag, attributes, children: [] };
@@ -195,6 +242,49 @@ function parseHtml(html: string): HtmlElement {
 
   appendText(stack[stack.length - 1]!, html.slice(textStart));
   return root;
+}
+
+function applyImpliedEndTags(stack: HtmlElement[], tag: string): void {
+  if (!HEAD_CONTENT_ELEMENTS.has(tag)) closeOpenHead(stack);
+  if (PARAGRAPH_CLOSING_ELEMENTS.has(tag)) closeOpenElement(stack, new Set(['p']));
+  if (tag === 'li') closeOpenElementInScope(stack, new Set(['li']), new Set(['ul', 'ol']));
+  if (tag === 'td' || tag === 'th') closeOpenElementInScope(stack, new Set(['td', 'th']), new Set(['tr']));
+  if (tag === 'tr') closeOpenElementInScope(stack, new Set(['tr']), new Set(['table']));
+  if (tag === 'dt' || tag === 'dd') {
+    closeOpenElementInScope(stack, new Set(['dt', 'dd']), new Set(['dl']));
+  }
+  if (tag === 'option') {
+    closeOpenElementInScope(stack, new Set(['option']), new Set(['select', 'datalist']));
+  }
+}
+
+function closeOpenHead(stack: HtmlElement[]): void {
+  for (let index = stack.length - 1; index > 0; index -= 1) {
+    if (stack[index]!.tag === 'head') {
+      stack.length = index;
+      return;
+    }
+  }
+}
+
+function closeOpenElement(stack: HtmlElement[], targets: Set<string>): void {
+  for (let index = stack.length - 1; index > 0; index -= 1) {
+    if (targets.has(stack[index]!.tag)) {
+      stack.length = index;
+      return;
+    }
+  }
+}
+
+function closeOpenElementInScope(stack: HtmlElement[], targets: Set<string>, boundaries: Set<string>): void {
+  for (let index = stack.length - 1; index > 0; index -= 1) {
+    const tag = stack[index]!.tag;
+    if (targets.has(tag)) {
+      stack.length = index;
+      return;
+    }
+    if (boundaries.has(tag)) return;
+  }
 }
 
 function appendText(parent: HtmlElement, value: string): void {
@@ -369,7 +459,11 @@ function isBlockElement(tag: string): boolean {
     tag === 'address' ||
     tag === 'details' ||
     tag === 'figure' ||
-    tag === 'figcaption'
+    tag === 'figcaption' ||
+    tag === 'dl' ||
+    tag === 'dt' ||
+    tag === 'dd' ||
+    tag === 'option'
   );
 }
 
