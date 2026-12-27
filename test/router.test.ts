@@ -519,6 +519,36 @@ describe('prompt', () => {
       "Web apps open mostly in mobile browsers and Discord's mobile Activity view, so build them mobile-first:",
     );
     expect(FLEET_CONTRACT).toContain('Cap the pixel ratio at 2 and pause rendering while `document.hidden`.');
+    expect(FLEET_CONTRACT).toContain('🧵--allow-compaction');
+  });
+
+  it('injects 🧵 reply chain into turn-context without changing Prompt.system', async () => {
+    const configured = parseFleet({
+      bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [{ channelId: 'c1', specbases: [], always: true }] }],
+      defaults: { specbases: [] },
+    });
+    const gate = new ContextGate(
+      { dataDir: mkdtempSync(join(tmpdir(), 'disco-reply-context-')) } as Runtime,
+      configured,
+    );
+    const plain = await gate.prompt(env({ text: 'hello' }), route(env({ text: 'hello' }), configured, true)!);
+    const repliedEnv = env({
+      text: 'what about step 2?',
+      replyChain: {
+        compacted: '- [alice] Asked for a 3-step rollout.',
+        compactedCount: 3,
+        messages: [
+          { id: 'm9', author: 'disco', isBot: true, content: 'Step 1: ship. Step 2: verify.' },
+        ],
+      },
+    });
+    const replied = await gate.prompt(repliedEnv, route(repliedEnv, configured, true)!);
+
+    expect(replied.system).toBe(plain.system);
+    expect(replied.user).toContain('# 🧵 Reply thread');
+    expect(replied.user).toContain('🧵--allow-compaction');
+    expect(replied.user).toContain('Step 1: ship. Step 2: verify.');
+    expect(replied.user.indexOf('# 🧵 Reply thread')).toBeLessThan(replied.user.indexOf('[mallory] what about step 2?'));
   });
 
   it('adds runtime specs to turn context without changing the system prompt', async () => {

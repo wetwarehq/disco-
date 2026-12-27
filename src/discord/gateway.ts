@@ -85,6 +85,7 @@ import {
   videoCommand,
 } from './commands.js';
 import { researchFileName } from './research-file.js';
+import { collectReplyChain, type ReplySummarizer } from './reply-chain.js';
 import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 
@@ -525,6 +526,7 @@ export class BotClient {
     private publishEnsembleSurface:
       | ((dir: string, roomId: string, channelId: string) => Promise<{ id: string; url: string }>)
       | null = null,
+    private replySummarizer: ReplySummarizer | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -666,6 +668,10 @@ export class BotClient {
           void this.handleNaturalLinearWrite(m, linearRequest).catch(this.onError);
           return;
         }
+        if (m.reference?.messageId) {
+          void this.resolveMentionedReply(m, m.reference.messageId).catch(() => {});
+          return;
+        }
         this.onMessage(toEnvelope(bot.name, m), mentioned);
       };
       const callsign = /^:([a-z0-9][a-z0-9-]{0,39})(?:\s+([\s\S]+))?$/.exec(m.content);
@@ -702,6 +708,22 @@ export class BotClient {
               }
             })
             .catch((error) => log('roll story failed', { bot: this.bot.name, error: errorMessage(error) }));
+          return;
+        }
+        if (m.reference?.messageId) {
+          void collectReplyChain(m, {
+            ephemeral: true,
+            summarize: this.replySummarizer,
+          })
+            .then(({ chain }) => {
+              this.onMessage(
+                { ...toEnvelope(bot.name, m), text, ephemeral: true, ...(chain ? { replyChain: chain } : {}) },
+                true,
+              );
+            })
+            .catch(() => {
+              this.onMessage({ ...toEnvelope(bot.name, m), text, ephemeral: true }, true);
+            });
           return;
         }
         this.onMessage(
@@ -823,16 +845,53 @@ export class BotClient {
 
   private async personaReply(m: Message, messageId: string): Promise<void> {
     let persona: PersonaConfig | undefined;
+    let repliedToBot = false;
+    let chain: Envelope['replyChain'];
     try {
-      const ref = await m.channel.messages.fetch(messageId);
-      if (ref.webhookId && ref.applicationId === this.client.application?.id) {
+      const resolved = await collectReplyChain(m, {
+        referenceId: messageId,
+        summarize: this.replySummarizer,
+      });
+      chain = resolved.chain ?? undefined;
+      const ref = resolved.directRef;
+      if (ref?.webhookId && ref.applicationId === this.client.application?.id) {
         persona = personaForUsername(ref.author.username, this.bot.personas ?? []);
+      } else if (this.client.user?.id && ref?.author.id === this.client.user.id) {
+        repliedToBot = true;
       }
     } catch {
       // A failed reference lookup should preserve normal message handling.
     }
+    const exploreThread = m.channel.isThread()
+      ? this.exploreThreads?.getExploreThread(m.channelId) ?? null
+      : null;
+    if (exploreThread && exploreThread.bot !== this.bot.name && !persona && !repliedToBot) return;
+    const isExploreTurn = !persona && exploreThread?.bot === this.bot.name;
     const envelope = toEnvelope(this.bot.name, m);
-    this.onMessage(persona ? { ...envelope, persona: persona.name } : envelope, persona !== undefined);
+    this.onMessage(
+      {
+        ...envelope,
+        ...(persona ? { persona: persona.name } : {}),
+        ...(isExploreTurn ? { explore: true } : {}),
+        ...(chain ? { replyChain: chain } : {}),
+      },
+      persona !== undefined || repliedToBot || isExploreTurn,
+    );
+  }
+
+  private async resolveMentionedReply(m: Message, messageId: string): Promise<void> {
+    let chain: Envelope['replyChain'];
+    try {
+      const resolved = await collectReplyChain(m, {
+        referenceId: messageId,
+        summarize: this.replySummarizer,
+      });
+      chain = resolved.chain ?? undefined;
+    } catch {
+      // A failed reference lookup should preserve normal message handling.
+    }
+    const envelope = toEnvelope(this.bot.name, m);
+    this.onMessage(chain ? { ...envelope, replyChain: chain } : envelope, true);
   }
 
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {

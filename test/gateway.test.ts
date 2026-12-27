@@ -3784,3 +3784,203 @@ describe('/linear and natural-language Linear writes', () => {
     expect(ops.update).not.toHaveBeenCalled();
   });
 });
+
+describe('Discord.Replies continuity', () => {
+  it('routes unmentioned replies to the bot with replyChain attached', async () => {
+    const onMessage = vi.fn();
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const botMsg = {
+      id: 'm-bot',
+      channelId: 'chan-1',
+      author: { id: 'bot-1', username: 'disco', bot: true },
+      content: 'Original bot answer.',
+      cleanContent: 'Original bot answer.',
+      reference: null,
+      embeds: [],
+      attachments: new Map(),
+      createdTimestamp: 1700000000000,
+    };
+    const userReply = {
+      id: 'm-user',
+      guildId: 'guild-1',
+      channelId: 'chan-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: 'Expand on that please',
+      cleanContent: 'Expand on that please',
+      system: false,
+      mentions: { has: vi.fn(() => false) },
+      attachments: new Map(),
+      reference: { messageId: 'm-bot', channelId: 'chan-1' },
+      channel: {
+        isSendable: () => true,
+        isThread: () => false,
+        messages: {
+          cache: new Map(),
+          fetch: vi.fn(async (id: string) => (id === 'm-bot' ? botMsg : Promise.reject(new Error('missing')))),
+        },
+      },
+    };
+
+    client.client.emit(Events.MessageCreate, userReply as never);
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'Expand on that please',
+        replyChain: expect.objectContaining({
+          messages: [expect.objectContaining({ id: 'm-bot', author: 'disco', isBot: true, content: 'Original bot answer.' })],
+        }),
+      }),
+      true,
+    );
+  });
+
+  it('attaches replyChain on mentioned replies and temp-mode dot replies', async () => {
+    const onMessage = vi.fn();
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const targetMsg = {
+      id: 'm-ref',
+      channelId: 'chan-1',
+      author: { id: 'user-2', username: 'bob', bot: false },
+      content: 'Check this spec',
+      cleanContent: 'Check this spec',
+      reference: null,
+      embeds: [],
+      attachments: new Map(),
+      createdTimestamp: 1700000000000,
+    };
+    const fetch = vi.fn(async (id: string) => (id === 'm-ref' ? targetMsg : Promise.reject(new Error('missing'))));
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'm-mentioned',
+      guildId: 'guild-1',
+      channelId: 'chan-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: '<@bot-1> summarize this',
+      cleanContent: '@disco summarize this',
+      system: false,
+      mentions: { has: vi.fn(() => true) },
+      attachments: new Map(),
+      reference: { messageId: 'm-ref', channelId: 'chan-1' },
+      channel: { isSendable: () => true, isThread: () => false, messages: { cache: new Map(), fetch } },
+    } as never);
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(1));
+    expect(onMessage.mock.calls[0]?.[0]).toMatchObject({
+      replyChain: { messages: [expect.objectContaining({ id: 'm-ref', content: 'Check this spec' })] },
+    });
+    expect(onMessage.mock.calls[0]?.[1]).toBe(true);
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'm-dot',
+      guildId: 'guild-1',
+      channelId: 'chan-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: '. quick take',
+      cleanContent: '. quick take',
+      system: false,
+      mentions: { has: vi.fn(() => false) },
+      attachments: new Map(),
+      reference: { messageId: 'm-ref', channelId: 'chan-1' },
+      channel: { isSendable: () => true, isThread: () => false, messages: { cache: new Map(), fetch } },
+    } as never);
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(2));
+    expect(onMessage.mock.calls[1]?.[0]).toMatchObject({
+      text: 'quick take',
+      ephemeral: true,
+      replyChain: { messages: [expect.objectContaining({ id: 'm-ref', content: 'Check this spec' })] },
+    });
+  });
+
+  it('preserves explore: true and replyChain on unmentioned replies inside an explore thread', async () => {
+    const onMessage = vi.fn();
+    const exploreStore = {
+      startExploreThread: vi.fn(),
+      getExploreThread: vi.fn(() => ({
+        threadId: 'thread-1',
+        bot: 'disco',
+        guildId: 'guild-1',
+        startedBy: 'user-1',
+        lastActivity: Date.now(),
+      })),
+      touchExploreThread: vi.fn(),
+      stopExploreThread: vi.fn(),
+    };
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+      null,
+      () => {},
+      'https://apps.getwetware.xyz',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      null,
+      null,
+      null,
+      exploreStore,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const prevMsg = {
+      id: 'm-prev',
+      channelId: 'thread-1',
+      author: { id: 'user-2', username: 'bob', bot: false },
+      content: 'Earlier thread idea',
+      cleanContent: 'Earlier thread idea',
+      reference: null,
+      embeds: [],
+      attachments: new Map(),
+      createdTimestamp: 1700000000000,
+    };
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'm-explore-reply',
+      guildId: 'guild-1',
+      channelId: 'thread-1',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: 'Build on that',
+      cleanContent: 'Build on that',
+      system: false,
+      mentions: { has: vi.fn(() => false) },
+      attachments: new Map(),
+      reference: { messageId: 'm-prev', channelId: 'thread-1' },
+      channel: {
+        id: 'thread-1',
+        parentId: 'chan-1',
+        isSendable: () => true,
+        isThread: () => true,
+        messages: {
+          cache: new Map(),
+          fetch: vi.fn(async (id: string) => (id === 'm-prev' ? prevMsg : Promise.reject(new Error('missing')))),
+        },
+      },
+    } as never);
+
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        explore: true,
+        threadId: 'thread-1',
+        replyChain: expect.objectContaining({
+          messages: [expect.objectContaining({ id: 'm-prev', content: 'Earlier thread idea' })],
+        }),
+      }),
+      true,
+    );
+  });
+});
