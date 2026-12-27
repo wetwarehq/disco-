@@ -483,6 +483,24 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
     );
     return { text };
   }
+  const activeRoom = e.ensembleRoomId
+    ? ensemble.get(e.ensembleRoomId)
+    : ensemble.findByChannel(e.parentChannelId, e.threadId);
+  let padText: string | undefined;
+  if (activeRoom && activeRoom.status === 'active') {
+    if (e.persona) ensemble.attach(activeRoom.id, e.persona);
+    if (ensemble.hasRustpad()) {
+      try {
+        padText = (await ensemble.readPad(activeRoom.id)).text;
+      } catch (error) {
+        log('ensemble pad read failed', {
+          room: activeRoom.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+  const roomContext = activeRoom && activeRoom.status === 'active' ? [ensembleTurnContext(activeRoom, padText)] : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -493,7 +511,10 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       }
       const prompt = await gate.prompt(e, r, {
         delegate: opts.delegate,
-        turnContext: ['This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.'],
+        turnContext: [
+          'This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.',
+          ...roomContext,
+        ],
       });
       const text = await withFallback(
         (model) =>
@@ -564,26 +585,6 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const activeRoom = e.ephemeral
-    ? null
-    : (e.ensembleRoomId
-        ? ensemble.get(e.ensembleRoomId)
-        : ensemble.findByChannel(e.parentChannelId, e.threadId));
-  let padText: string | undefined;
-  if (activeRoom && activeRoom.status === 'active') {
-    if (e.persona) ensemble.attach(activeRoom.id, e.persona);
-    if (ensemble.hasRustpad()) {
-      try {
-        padText = (await ensemble.readPad(activeRoom.id)).text;
-      } catch (error) {
-        log('ensemble pad read failed', {
-          room: activeRoom.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-  }
-  const roomContext = activeRoom && activeRoom.status === 'active' ? [ensembleTurnContext(activeRoom, padText)] : [];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
     ...(roomContext.length ? { turnContext: roomContext } : {}),
