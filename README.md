@@ -209,6 +209,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/explain question, URL or ID` | Explain any URL, a Linear issue ID, or a question in your own words, including a sentence with a link. X posts use the X API when `X_BEARER_TOKEN` is configured. |
 | `/check target` | Check a target for concrete engineering defects. |
 | `/confirm claim depth?` | Check a claim against arXiv, alphaXiv, and web sources (quick by default). |
+| `/analyse subject target? data?` | Germinate an interactive collaborative notebook Activity with reactive cells, Tables, Graphs, and Diagrams (Marimo DAG + Rustpad OT room). |
 
 These analysis commands are also available through the CLI (`disco explain "question, URL or ID"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
 
