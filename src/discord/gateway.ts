@@ -1283,12 +1283,26 @@ export class BotClient {
     }
     const sub = interaction.options.getSubcommand();
     const defaultUserNs = `user:${interaction.user.id}`;
+    const currentChannelNs = `channel:${interaction.channelId}`;
     const parentChannelId =
       interaction.channel?.isThread() && interaction.channel.parentId
         ? interaction.channel.parentId
         : interaction.channelId;
-    const rawNs = interaction.options.getString('namespace')?.trim();
+    const parentChannelNs = `channel:${parentChannelId}`;
+    const rawNs = interaction.options.getString('namespace')?.trim().toLowerCase();
     const ns = rawNs || defaultUserNs;
+    const isAdmin =
+      interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ||
+      interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+      false;
+    const allowedNamespaces = new Set([defaultUserNs, currentChannelNs, parentChannelNs]);
+    if (rawNs && !isAdmin && !allowedNamespaces.has(rawNs)) {
+      await interaction.reply({
+        content: `Namespace \`${rawNs}\` is restricted. You can only access \`${defaultUserNs}\` or the current channel namespace.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
     try {
       if (sub === 'add') {
         const content = interaction.options.getString('content', true).trim();
