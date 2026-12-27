@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -264,10 +265,20 @@ describe('GitHubBuilds', () => {
     const statusIndex = gitCalls.findIndex((args) => args.includes('--name-status'));
     const showIndex = gitCalls.findIndex((args) => args.includes('show'));
     const adds = gitCalls.flatMap((args, index) => (args.includes('add') ? [index] : []));
-    expect(adds).toHaveLength(2);
+    expect(adds).toHaveLength(3);
     expect(adds[0]).toBeLessThan(statusIndex);
     expect(statusIndex).toBeLessThan(showIndex);
     expect(showIndex).toBeLessThan(adds[1]!);
+    expect(gitCalls[adds[1]!]!).toEqual(
+      expect.arrayContaining([
+        'add',
+        '-f',
+        '--',
+        'skills/recurse.md',
+        'ledger/recurse/0001-skills.git1.txt',
+      ]),
+    );
+    expect(adds[1]).toBeLessThan(adds[2]!);
     expect(onOpened).toHaveBeenCalledWith('https://github.com/wetwareorg/helix/pull/8');
     const postBody = JSON.parse(String(vi.mocked(fetchFn).mock.calls[1]?.[1]?.body)) as { body: string };
     expect(postBody.body).toContain('Ledger: ledger/recurse/0001-skills.git1.txt (root abc).');
@@ -292,6 +303,78 @@ describe('GitHubBuilds', () => {
     );
     expect(git.mock.calls.some(([args]) => args.includes('push'))).toBe(false);
     expect(fetchFn).not.toHaveBeenCalledWith(expect.stringContaining('/pulls'), expect.anything());
+  });
+
+  it('force-stages hook artifacts ignored by repository gitignore rules', async () => {
+    const generated = [
+      'ledger/recurse/0001-spec.md',
+      'ledger/recurse/0001-record.git1.txt',
+      'ledger/recurse/0001-record.git1.sig',
+      'ledger/recurse/keys/fingerprint.pem',
+    ];
+    let staged = '';
+    const git = vi.fn(async (args: string[], opts: GitOptions) => {
+      if (args[0] === 'clone') {
+        const gitDir = args[args.indexOf('--separate-git-dir') + 1]!;
+        const tree = args.at(-1)!;
+        execFileSync('git', ['init', '--separate-git-dir', gitDir, tree], { stdio: 'ignore' });
+        return '';
+      }
+      if (args.includes('add') || args.includes('diff')) {
+        const output = execFileSync('git', args, {
+          cwd: opts.cwd,
+          env: opts.env,
+          encoding: 'utf8',
+        });
+        if (args.includes('--name-only')) staged = output;
+        return output;
+      }
+      return '';
+    });
+    const runAgent = vi.fn(async (tree: string) => {
+      writeFileSync(join(tree, '.gitignore'), '*.pem\nledger/\n');
+      writeFileSync(join(tree, 'README.md'), 'updated');
+      return 'Agent summary';
+    });
+    const beforeCommit = vi.fn(async (tree: string) => {
+      for (const path of generated) {
+        const absolute = join(tree, path);
+        mkdirSync(dirname(absolute), { recursive: true });
+        writeFileSync(absolute, path);
+      }
+      return generated;
+    });
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
+      init?.method === 'POST'
+        ? Response.json({ html_url: 'https://github.com/wetwareorg/helix/pull/9' })
+        : Response.json({ default_branch: 'main' })) as typeof fetch;
+    const d = deps({ git, fetchFn, runAgent });
+
+    await new GitHubBuilds(d).start(request({ beforeCommit }), vi.fn(async () => {}));
+    await vi.waitFor(() =>
+      expect(d.notify).toHaveBeenCalledWith(
+        'channel-1',
+        'Opened https://github.com/wetwareorg/helix/pull/9 for alice: Add health endpoint',
+      ),
+    );
+
+    expect(beforeCommit).toHaveBeenCalledOnce();
+    expect(staged.split(/\r?\n/)).toEqual(expect.arrayContaining(['.gitignore', 'README.md', ...generated]));
+  });
+
+  it('rejects beforeCommit paths outside the build tree', async () => {
+    const git = vi.fn(async (args: string[]) => (args.includes('--name-status') ? 'A\0README.md\0' : ''));
+    const d = deps({ git });
+    const runner = new GitHubBuilds(d);
+
+    await runner.start(request({ beforeCommit: async () => ['../outside.txt'] }), vi.fn(async () => {}));
+    await vi.waitFor(() => expect(d.notify).toHaveBeenCalledWith('channel-1', 'Build failed.'));
+
+    expect(git.mock.calls.some(([args]) => args.includes('-f'))).toBe(false);
+    expect(d.log).toHaveBeenCalledWith(
+      'github build failed',
+      expect.objectContaining({ error: 'beforeCommit returned a path outside the build tree' }),
+    );
   });
 
   it('clones, runs the sandbox agent, commits, pushes and opens a pull request safely', async () => {

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Prompt } from '../agent/prompt.js';
 import type { HarnessName } from '../agent/harness.js';
 import type { Effort } from '../router/effort.js';
@@ -82,6 +82,25 @@ function hostGitEnv(): NodeJS.ProcessEnv {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
   return env;
+}
+
+function buildHookPaths(tree: string, paths: string[]): string[] {
+  const root = resolve(tree);
+  return paths.map((path) => {
+    if (typeof path !== 'string' || !path || path.includes('\0') || isAbsolute(path)) {
+      throw new Error('beforeCommit returned a path outside the build tree');
+    }
+    const relativePath = relative(root, resolve(root, path));
+    if (
+      !relativePath ||
+      relativePath === '..' ||
+      relativePath.startsWith(`..${sep}`) ||
+      isAbsolute(relativePath)
+    ) {
+      throw new Error('beforeCommit returned a path outside the build tree');
+    }
+    return relativePath.split(sep).join('/');
+  });
 }
 
 function authenticatedGitEnv(token: string): NodeJS.ProcessEnv {
@@ -371,7 +390,11 @@ export class GitHubBuilds {
           return this.repoGitBuffer(gitDir, tree, ['show', `:${path}`], env);
         };
         if (staged.paths.length > 0) {
-          await job.beforeCommit(tree, staged.paths, readStaged);
+          const generated = await job.beforeCommit(tree, staged.paths, readStaged);
+          const generatedPaths = buildHookPaths(tree, generated ?? []);
+          if (generatedPaths.length > 0) {
+            await this.repoGit(gitDir, tree, ['add', '-f', '--', ...generatedPaths], env);
+          }
           await this.repoGit(gitDir, tree, ['add', '-A'], env);
         }
       }
