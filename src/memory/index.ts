@@ -325,13 +325,6 @@ export class MemoryService {
         const view = byVid.get(hit.vid);
         if (!view) continue;
         const score = hit.score + recencyBoost(view.createdAt, now) + (view.isStatic ? 0.05 : 0);
-        const related = opts.includeRelated
-          ? relatedMemories(state, [view.vid], {
-              now,
-              includeForgotten: opts.includeForgotten ?? false,
-              digest: this.digest,
-            })
-          : undefined;
         results.push({
           kind: 'memory',
           id: view.id,
@@ -340,7 +333,6 @@ export class MemoryService {
           text: view.memory,
           score,
           memory: view,
-          ...(related && related.length > 0 ? { related } : {}),
         });
       }
     }
@@ -362,7 +354,19 @@ export class MemoryService {
     }
 
     results.sort((a, b) => b.score - a.score);
-    return results.slice(0, limit);
+    const top = results.slice(0, limit);
+    if (opts.includeRelated) {
+      for (const item of top) {
+        if (item.kind !== 'memory') continue;
+        const related = relatedMemories(state, [item.vid], {
+          now,
+          includeForgotten: opts.includeForgotten ?? false,
+          digest: this.digest,
+        });
+        if (related.length > 0) item.related = related;
+      }
+    }
+    return top;
   }
 
   forget(
