@@ -64,6 +64,29 @@ describe('percival [A2H] + jax-js [Aa] Activity surface', () => {
     expect(html).not.toMatch(/<script[^>]+src="https?:\/\//i);
     expect(html).not.toMatch(/<link[^>]+href="https?:\/\//i);
     expect(PERCIVAL_WORKER_JS).toContain('self.onmessage');
+    // Verify Datalog worker projects head arguments and evaluates multi-hop derived rules
+    let workerResult: { ok: boolean; derived: Array<{ predicate: string; args: string[] }> } | undefined;
+    const mockSelf: { onmessage?: (e: { data: unknown }) => void; postMessage: (m: unknown) => void } = {
+      postMessage: (m) => {
+        workerResult = m as typeof workerResult;
+      },
+    };
+    new Function('self', PERCIVAL_WORKER_JS)(mockSelf);
+    mockSelf.onmessage?.({
+      data: {
+        id: 'facts',
+        source: [
+          'participant("alice", 1).',
+          'member_name(Name) :- participant(Name, Order).',
+          'highlighted(Name) :- member_name(Name).',
+        ].join('\n'),
+      },
+    });
+    expect(workerResult?.ok).toBe(true);
+    expect(workerResult?.derived).toEqual([
+      { predicate: 'member_name', args: ['alice'] },
+      { predicate: 'highlighted', args: ['alice'] },
+    ]);
     manager.closeDb();
   });
 

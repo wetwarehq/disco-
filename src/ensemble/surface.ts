@@ -73,7 +73,22 @@ function safeJsonScript(value: unknown): string {
  * Local Web Worker script that evaluates Percival-style Datalog facts/rules
  * without any external CDN dependencies (Discord Activity CSP-safe).
  */
-export const PERCIVAL_WORKER_JS = `self.onmessage = (event) => {
+export const PERCIVAL_WORKER_JS = `function parseAtom(text) {
+  const m = /^([a-z_][a-z0-9_]*)\\((.*)\\)\\.?$/i.exec(text.trim());
+  if (!m) return null;
+  const args = m[2].trim() ? m[2].split(',').map((s) => s.trim()) : [];
+  return { predicate: m[1], args };
+}
+function isVar(term) {
+  return /^[A-Z_][A-Za-z0-9_]*$/.test(term);
+}
+function unquote(term) {
+  return term.replace(/^"|"$/g, '');
+}
+function factKey(f) {
+  return f.predicate + '(' + f.args.join('\\u0000') + ')';
+}
+self.onmessage = (event) => {
   const { id, source } = event.data || {};
   try {
     const facts = [];
@@ -82,24 +97,47 @@ export const PERCIVAL_WORKER_JS = `self.onmessage = (event) => {
       const line = raw.trim();
       if (!line || line.startsWith('%')) continue;
       if (line.includes(':-')) {
-        const [head, body] = line.split(':-').map((s) => s.trim());
-        rules.push({ head, body: body.replace(/\\.$/, '') });
+        const [headRaw, bodyRaw] = line.split(':-').map((s) => s.trim());
+        const head = parseAtom(headRaw);
+        const body = parseAtom(bodyRaw.replace(/\\.$/, ''));
+        if (head && body) rules.push({ head, body });
       } else {
-        const m = /^([a-z_][a-z0-9_]*)\\((.*)\\)\\.?$/i.exec(line);
-        if (m) {
-          const args = m[2].split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
-          facts.push({ predicate: m[1], args });
-        }
+        const atom = parseAtom(line);
+        if (atom) facts.push({ predicate: atom.predicate, args: atom.args.map(unquote) });
       }
     }
+    const all = facts.slice();
+    const seen = new Set(all.map(factKey));
     const derived = [];
-    for (const rule of rules) {
-      const bm = /^([a-z_][a-z0-9_]*)\\(/i.exec(rule.body);
-      const hm = /^([a-z_][a-z0-9_]*)\\(/i.exec(rule.head);
-      if (!bm || !hm) continue;
-      for (const f of facts) {
-        if (f.predicate === bm[1]) derived.push({ predicate: hm[1], args: f.args });
+    for (let iter = 0; iter < 32; iter++) {
+      let added = false;
+      for (const rule of rules) {
+        for (const f of all.slice()) {
+          if (f.predicate !== rule.body.predicate || f.args.length !== rule.body.args.length) continue;
+          const env = {};
+          let ok = true;
+          for (let i = 0; i < rule.body.args.length; i++) {
+            const term = rule.body.args[i];
+            if (isVar(term)) {
+              if (term in env && env[term] !== f.args[i]) { ok = false; break; }
+              env[term] = f.args[i];
+            } else if (unquote(term) !== f.args[i]) {
+              ok = false; break;
+            }
+          }
+          if (!ok) continue;
+          const projected = rule.head.args.map((t) => (isVar(t) ? (t in env ? env[t] : '') : unquote(t)));
+          const next = { predicate: rule.head.predicate, args: projected };
+          const key = factKey(next);
+          if (!seen.has(key)) {
+            seen.add(key);
+            all.push(next);
+            derived.push(next);
+            added = true;
+          }
+        }
       }
+      if (!added) break;
     }
     self.postMessage({ id, ok: true, facts, derived });
   } catch (err) {
