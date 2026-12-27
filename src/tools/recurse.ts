@@ -259,11 +259,10 @@ async function safeReaddir(tree: string, path: string): Promise<string[]> {
   return readdir(info.absolute);
 }
 
-async function assertRecursePathsSafe(tree: string, repo: string, changedFiles: string[] = []): Promise<void> {
+async function assertRecursePathsSafe(tree: string, repo: string): Promise<void> {
   const basename = repo.slice(repo.indexOf('/') + 1);
   await inspectTreePath(tree, 'skills/recurse.md');
   await inspectTreePath(tree, `${basename}.json`);
-  for (const path of changedFiles) await inspectTreePath(tree, path);
   for (const path of ['ledger', 'ledger/recurse', 'ledger/recurse/keys']) {
     await inspectTreePath(tree, path);
   }
@@ -448,7 +447,7 @@ export async function writeGit1Ledger(
 ): Promise<Git1LedgerResult> {
   const basename = repo.slice(repo.indexOf('/') + 1);
   try {
-    await assertRecursePathsSafe(tree, repo, changedFiles);
+    await assertRecursePathsSafe(tree, repo);
   } catch (error) {
     if (error instanceof UnsafeTreePath) return { files: [], note: ledgerPathNote(error) };
     throw error;
@@ -742,7 +741,7 @@ export class RecurseService {
         },
         beforeCommit: async (tree, changedFiles, readStaged) => {
           try {
-            await assertRecursePathsSafe(tree, repo, changedFiles);
+            await assertRecursePathsSafe(tree, repo);
           } catch (error) {
             if (error instanceof UnsafeTreePath) {
               ledgerNote = ledgerPathNote(error);

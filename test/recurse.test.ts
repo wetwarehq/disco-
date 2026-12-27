@@ -339,6 +339,73 @@ describe('RecurseService', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('writes recurse artifacts when an unrelated changed path is a symlink', async () => {
+    const tree = await scratch();
+    await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
+    await writeFile(join(tree, 'README.md'), 'target contents');
+    await mkdir(join(tree, 'docs'));
+    await symlink('../README.md', join(tree, 'docs', 'link'));
+    const spec = '# Skills\n\n## Sources\nhttps://antigravity.google/docs\n';
+    let chatCalls = 0;
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://openrouter.ai/api/v1/chat/completions') {
+        chatCalls += 1;
+        return Response.json({
+          choices: [{ message: { content: chatCalls === 1 ? spec : 'Keep the staged symlink content.' } }],
+          usage: { cost: 0.02 },
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const artifactPaths: string[] = [];
+    const readStaged = vi.fn(async (path: string) => {
+      expect(path).toBe('docs/link');
+      return Buffer.from('../README.md');
+    });
+    const buildStart = vi.fn(async (buildRequest: BuildRequest) => {
+      artifactPaths.push(
+        ...((await buildRequest.beforeCommit?.(tree, ['docs/link'], readStaged)) ?? []),
+      );
+      return { status: 'started' as const };
+    });
+    const service = new RecurseService({
+      apiKey: 'test',
+      githubToken: 'github-token',
+      ledgerSigningKey: testSigningKey,
+      researchModel: 'test/model',
+      conversationModel: 'test/model',
+      builds: {
+        preflight: () => null,
+        reserve: () => ({ status: 'reserved', reservation: Symbol('recurse-build') }),
+        releaseReservation: vi.fn(),
+        start: buildStart,
+      },
+      check: vi.fn(async () => ({ text: '' })),
+      fetchFn,
+    });
+    const openThread = vi.fn(async () => ({ channelId: 'thread', send: vi.fn(async () => {}) }));
+
+    await expect(
+      service.start(
+        {
+          feature: 'skills',
+          source: 'antigravity',
+          username: 'tester',
+          channelId: 'channel',
+          envelope: { ephemeral: false, voice: false, parentChannelId: 'channel' } as unknown as Envelope,
+        },
+        openThread,
+      ),
+    ).resolves.toEqual({ status: 'started' });
+
+    expect(readStaged).toHaveBeenCalledOnce();
+    expect(artifactPaths).toContain('skills/recurse.md');
+    expect(artifactPaths.some((path) => path.endsWith('.git1.txt'))).toBe(true);
+    expect(await readFile(join(tree, 'skills', 'recurse.md'), 'utf8')).toContain(
+      'antigravity/skills: Keep the staged symlink content.',
+    );
+  });
+
   it('returns busy for an overlapping research run and transfers the build reservation', async () => {
     let resolveChat!: (response: Response) => void;
     let notifyChatStarted!: () => void;
