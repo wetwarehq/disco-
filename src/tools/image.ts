@@ -75,7 +75,10 @@ async function produce(
       model: opts.producerModel.replace(/^openrouter\//, ''),
       messages: [
         { role: 'system', content: IMAGE_PRODUCER_SYSTEM_PROMPT },
-        { role: 'user', content: input.text },
+        {
+          role: 'user',
+          content: input.style ? `${input.text}\n\nStyle: ${input.style}` : input.text,
+        },
       ],
     }),
     redirect: 'error',

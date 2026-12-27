@@ -11,7 +11,14 @@ function producerResponse(value: unknown, status = 200): Response {
 }
 
 function mockFetch(response: Response) {
-  return vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response) as unknown as typeof fetch;
+  return vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response);
+}
+
+function producerUserMessage(fetchFn: ReturnType<typeof mockFetch>): string | undefined {
+  const body = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)) as {
+    messages: { content: string }[];
+  };
+  return body.messages[1]?.content;
 }
 
 describe('Midjourney image prompts', () => {
@@ -24,11 +31,12 @@ describe('Midjourney image prompts', () => {
   });
 
   it('lets an explicit input style override the producer style', async () => {
-    const fetchFn = mockFetch(producerResponse({ style: 'anime', prompt: 'a fox', aspect_ratio: '1:1' }));
+    const fetchFn = mockFetch(producerResponse({ style: 'photoreal', prompt: 'a fox', aspect_ratio: '1:1' }));
 
     await expect(
-      makeImage({ text: 'a fox', style: 'pseudoreal' }, { apiKey: 'test-key', producerModel: 'producer', fetchFn }),
-    ).resolves.toEqual({ style: 'pseudoreal', prompt: 'a fox --ar 1:1' });
+      makeImage({ text: 'a fox', style: 'anime' }, { apiKey: 'test-key', producerModel: 'producer', fetchFn }),
+    ).resolves.toEqual({ style: 'anime', prompt: 'a fox --niji --ar 1:1' });
+    expect(producerUserMessage(fetchFn)).toBe('a fox\n\nStyle: anime');
   });
 
   it('strips producer flags and replaces them with the selected style and aspect ratio', async () => {
@@ -69,6 +77,7 @@ describe('Midjourney image prompts', () => {
       style: 'pseudoreal',
       prompt: 'a ˋglassˋ fox under moonlight --ar 9:16',
     });
+    expect(producerUserMessage(fetchFn)).toBe('vertical fox');
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(fetchFn).toHaveBeenCalledWith(
       'https://openrouter.ai/api/v1/chat/completions',
