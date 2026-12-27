@@ -1229,6 +1229,17 @@ export class BotClient {
       : interaction.channelId;
     const threadId = isThread ? interaction.channelId : null;
     const explicitRoom = interaction.options.getString('room')?.trim() || null;
+    const canAccessRoom = (room: { channelId: string; threadId: string | null }): boolean => {
+      if (room.channelId === channelId || room.channelId === interaction.channelId) return true;
+      const guildChannel = interaction.guild?.channels.cache.get(room.channelId);
+      if (!guildChannel || !('permissionsFor' in guildChannel) || typeof guildChannel.permissionsFor !== 'function') {
+        return false;
+      }
+      const member = interaction.member;
+      if (!member || !('id' in member || member instanceof GuildMember)) return false;
+      const perms = guildChannel.permissionsFor(interaction.user.id);
+      return Boolean(perms?.has(PermissionFlagsBits.ViewChannel));
+    };
     const resolveRoomId = (): string | null => {
       if (explicitRoom) return explicitRoom;
       return this.ensemble!.findByChannel(channelId, threadId)?.id ?? null;
@@ -1248,8 +1259,9 @@ export class BotClient {
         return;
       }
       if (sub === 'list') {
+        const visible = this.ensemble.list(false).filter((room) => canAccessRoom(room));
         await interaction.reply({
-          content: formatEnsembleRoomList(this.ensemble.list(false)),
+          content: formatEnsembleRoomList(visible, DISCORD_LIMIT),
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
         });
@@ -1264,10 +1276,18 @@ export class BotClient {
         });
         return;
       }
-      if (sub === 'status') {
-        const room = this.ensemble.get(roomId);
+      const targetRoom = this.ensemble.get(roomId);
+      if (!targetRoom || !canAccessRoom(targetRoom)) {
         await interaction.reply({
-          content: room ? formatEnsembleRoom(room) : `Ensemble room \`${roomId}\` not found.`,
+          content: `Ensemble room \`${roomId}\` not found.`,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'status') {
+        await interaction.reply({
+          content: formatEnsembleRoom(targetRoom),
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
         });
