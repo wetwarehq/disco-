@@ -295,6 +295,17 @@ describe('roll story sessions', () => {
     expect(stopped.closing.fountain.endsWith('FADE OUT.\n')).toBe(true);
   });
 
+  it('collapses scene whitespace in the Fountain title and embed slug', async () => {
+    const roll = service();
+    const started = await roll.start('reader', ' \nA ball\t  is thrown.\n ');
+    if (started.status !== 'started') throw new Error('expected a started session');
+    expect(started.beat.sceneSlug).toBe('a-ball-is-thrown');
+
+    const stopped = await roll.choose(started.sessionId, 'reader', 'stop');
+    if (stopped.status !== 'closed') throw new Error('expected a closed session');
+    expect(stopped.closing.fountain).toContain('Title: A ball is thrown.\n');
+  });
+
   it('lists short IDs for every visited universe in the closing path', async () => {
     const roll = service();
     const started = await roll.start('reader', 'A ball moves.');

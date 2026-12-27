@@ -358,6 +358,10 @@ function slug(value: string): string {
   );
 }
 
+function singleLine(value: string): string {
+  return value.trim().replace(/\s+/g, ' ');
+}
+
 function optionBits(options: WaterOption[]): number {
   return Math.log2(new Set(options.map((option) => option.universe_id)).size);
 }
@@ -545,7 +549,7 @@ export class RollStoryService {
       incipit,
       prompts,
       universe_id: state.universe_id,
-      sceneSlug: slug(session.scene).slice(0, 40).replace(/-+$/g, '') || 'scene',
+      sceneSlug: slug(singleLine(session.scene)).slice(0, 40).replace(/-+$/g, '') || 'scene',
       bits,
       totalBits,
       ...(hinge ? { control: hinge.control, unit: hinge.unit } : {}),
@@ -605,7 +609,7 @@ export class RollStoryService {
     const jsonl = session.trace.map((event) => JSON.stringify(event)).join('\n');
     const markdown = `# Roll: ${session.slug}\n\n${chapters}\n\n## Trace\n\n\`\`\`jsonl\n${jsonl}\n\`\`\`\n\nFADE OUT.\n`;
     const fountain = [
-      `Title: ${session.scene}`,
+      `Title: ${singleLine(session.scene)}`,
       'Credit: written by the Reader and water',
       `Draft date: ${new Date(this.now()).toISOString().slice(0, 10)}`,
       '',
