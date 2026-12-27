@@ -22,13 +22,13 @@ export function promptBookHtml(id: string, token: string): string {
     #message{min-height:1.5em;color:#f2c879;margin:0 2px 12px}
     #cards{display:grid;gap:12px}
     article{background:#1c2029;border:1px solid #303644;border-radius:14px;padding:16px}
-    article p{line-height:1.5;margin:0 0 14px;overflow-wrap:anywhere}
+    article p{line-height:1.5;margin:0 0 14px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
     .actions{display:flex;flex-wrap:wrap;gap:8px}
     button{min-height:42px;border:0;border-radius:9px;padding:0 16px;background:#7885ff;color:#10121a;font:600 1rem system-ui,sans-serif;cursor:pointer}
     .video-button{background:#a8e6cf}
     button:disabled{opacity:.55;cursor:wait}
     .spinner{display:inline-block;width:14px;height:14px;margin-right:7px;border:2px solid #10121a55;border-top-color:#10121a;border-radius:50%;vertical-align:-2px;animation:spin .7s linear infinite}
-    img,video{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;border-radius:10px;margin-top:14px;background:#101116}
+    video{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain;border-radius:10px;margin-top:14px;background:#101116}
     .video-status{color:#aeb4c2;margin:12px 0 0}
     [hidden]{display:none!important}
     @keyframes spin{to{transform:rotate(360deg)}}
@@ -52,15 +52,8 @@ export function promptBookHtml(id: string, token: string): string {
     const message=document.querySelector('#message');
     const remaining=document.querySelector('#remaining');
     const tokenHeaders={'x-book-token':bookToken};
-    let rendersRemaining=8;
     let videosRemaining=1;
     let videoRunning=false;
-    const renderErrors={
-      409:'A render is already in progress for this book. Try again shortly.',
-      410:'This prompt book has expired.',
-      429:'No renders remain for this book.',
-      502:'Image rendering failed. Try again.'
-    };
     const videoErrors={
       409:'A video is already in progress for this book. Try again shortly.',
       410:'This prompt book has expired.',
@@ -70,16 +63,14 @@ export function promptBookHtml(id: string, token: string): string {
     function updateVideoButtons(){
       document.querySelectorAll('.video-button').forEach(button=>{button.disabled=videoRunning||videosRemaining===0});
     }
-    function updateRemaining(count,clipCount=videosRemaining){
-      rendersRemaining=count;
+    function updateRemaining(clipCount=videosRemaining){
       videosRemaining=clipCount;
-      remaining.textContent=rendersRemaining+' render'+(rendersRemaining===1?'':'s')+' remaining · '+videosRemaining+' clip remaining';
-      if(rendersRemaining===0) document.querySelectorAll('.render-button').forEach(button=>{button.disabled=true});
+      remaining.textContent=videosRemaining+' clip remaining';
       updateVideoButtons();
     }
     function updateVideoRemaining(count){
       videosRemaining=count;
-      remaining.textContent=rendersRemaining+' render'+(rendersRemaining===1?'':'s')+' remaining · '+videosRemaining+' clip remaining';
+      remaining.textContent=videosRemaining+' clip remaining';
       updateVideoButtons();
     }
     function setVideoRunning(running){
@@ -147,56 +138,40 @@ export function promptBookHtml(id: string, token: string): string {
       const card=document.createElement('article');
       const text=document.createElement('p');
       text.textContent=prompt;
-      const button=document.createElement('button');
-      button.type='button';
-      button.className='render-button';
-      button.textContent='Render';
+      const copyButton=document.createElement('button');
+      copyButton.type='button';
+      copyButton.className='copy-button';
+      copyButton.textContent='Copy';
+      copyButton.addEventListener('click',async()=>{
+        message.textContent='';
+        try{
+          if(!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+          await navigator.clipboard.writeText(prompt);
+          copyButton.textContent='Copied';
+          setTimeout(()=>{if(copyButton.isConnected&&copyButton.textContent==='Copied')copyButton.textContent='Copy'},1500);
+        }catch{
+          const range=document.createRange();
+          range.selectNodeContents(text);
+          const selection=window.getSelection();
+          if(selection){
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          message.textContent='Press and hold the prompt to copy it.';
+        }
+      });
       const videoButton=document.createElement('button');
       videoButton.type='button';
       videoButton.className='video-button';
       videoButton.textContent='Video';
       const actions=document.createElement('div');
       actions.className='actions';
-      if(medium==='video') actions.append(videoButton,button);
-      else actions.append(button,videoButton);
+      if(medium==='video') actions.append(videoButton,copyButton);
+      else actions.append(copyButton,videoButton);
       const videoStatus=document.createElement('p');
       videoStatus.className='video-status';
       videoStatus.setAttribute('role','status');
       videoStatus.setAttribute('aria-live','polite');
-      const image=document.createElement('img');
-      image.alt='Rendered image for prompt '+(index+1);
-      image.hidden=true;
-      button.addEventListener('click',async()=>{
-        message.textContent='';
-        button.disabled=true;
-        button.innerHTML='<span class="spinner" aria-hidden="true"></span>Rendering…';
-        try{
-          const response=await fetch(base+'/render',{
-            method:'POST',
-            headers:{...tokenHeaders,'content-type':'application/json'},
-            body:JSON.stringify({index})
-          });
-          if(!response.ok){
-            message.textContent=renderErrors[response.status]||'The image could not be rendered.';
-            if(response.status===410||response.status===429){
-              document.querySelectorAll('button').forEach(candidate=>{candidate.disabled=true});
-              if(response.status===429) updateRemaining(0);
-            }else button.disabled=false;
-            return;
-          }
-          const result=await response.json();
-          image.src=result.image;
-          image.hidden=false;
-          updateRemaining(result.remaining);
-          if(result.posted===false) message.textContent="Rendered here, but couldn't post it to the channel.";
-        }catch{
-          message.textContent='The image could not be rendered. Try again.';
-          button.disabled=false;
-        }finally{
-          button.textContent='Render';
-          if(!image.hidden) button.disabled=true;
-        }
-      });
       videoButton.addEventListener('click',async()=>{
         videoStatus.textContent='Making video… (a few minutes)';
         setVideoRunning(true);
@@ -219,7 +194,7 @@ export function promptBookHtml(id: string, token: string): string {
           setVideoRunning(false);
         }
       });
-      card.append(text,actions,videoStatus,image);
+      card.append(text,actions,videoStatus);
       return card;
     }
     async function load(){
@@ -234,7 +209,7 @@ export function promptBookHtml(id: string, token: string): string {
           cardElements.push(card);
           cards.append(card);
         });
-        updateRemaining(book.remaining,book.videosRemaining);
+        updateRemaining(book.videosRemaining);
         const video=book.video||{};
         if(Number.isInteger(video.index)&&cardElements[video.index]){
           const card=cardElements[video.index];

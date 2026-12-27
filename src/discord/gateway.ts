@@ -3614,7 +3614,7 @@ export class BotClient {
       await reply('image needs OPENROUTER_API_KEY', true);
       return;
     }
-    if (!(await this.canGenerateMedia(channelId, reply))) return;
+    if (!(await this.canGenerateMedia(channelId, reply, false))) return;
     const blocked = await this.runImageGuard(userId, async () => {
       await acknowledge();
       try {
@@ -3622,13 +3622,11 @@ export class BotClient {
         log('image', {
           bot: this.bot.name,
           style: result.style,
-          model: result.model,
-          bytes: result.bytes.length,
+          promptLength: result.prompt.length,
         });
-        await this.postRenderedImage(
+        await this.sendChannelMessage(
           channelId,
-          `Image prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`,
-          result,
+          `Midjourney prompt (${result.style}):\n\`\`\`\n${result.prompt}\n\`\`\``,
         );
       } catch (error) {
         log('image failed', { bot: this.bot.name, style: input.style ?? 'auto', error: errorMessage(error) });
@@ -3638,20 +3636,6 @@ export class BotClient {
       }
     });
     if (blocked) await reply(imageBlockedMessage(blocked), true);
-  }
-
-  async postRenderedImage(
-    channelId: string,
-    content: string,
-    result: Pick<ImageResult, 'model' | 'extension' | 'bytes'>,
-  ): Promise<void> {
-    const channel = await this.client.channels.fetch(channelId);
-    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-    await channel.send({
-      content,
-      files: [{ attachment: result.bytes, name: `image.${result.extension}` }],
-      allowedMentions: { parse: [] },
-    });
   }
 
   async postPromptBookVideo(channelId: string, result: VideoResult, url: string): Promise<void> {
@@ -3666,7 +3650,11 @@ export class BotClient {
     });
   }
 
-  private async canGenerateMedia(channelId: string, reply: VideoReply): Promise<boolean> {
+  private async canGenerateMedia(
+    channelId: string,
+    reply: VideoReply,
+    needsAttachments = true,
+  ): Promise<boolean> {
     let channel;
     try {
       channel = await this.client.channels.fetch(channelId);
@@ -3683,11 +3671,14 @@ export class BotClient {
         : null;
     if (
       permissions?.has(sendPermission) &&
-      permissions.has(PermissionFlagsBits.AttachFiles)
+      (!needsAttachments || permissions.has(PermissionFlagsBits.AttachFiles))
     ) {
       return true;
     }
-    await reply('I need Attach Files permission here', true);
+    await reply(
+      needsAttachments ? 'I need Attach Files permission here' : 'I need Send Messages permission here',
+      true,
+    );
     return false;
   }
 

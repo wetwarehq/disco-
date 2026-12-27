@@ -179,7 +179,6 @@ describe('MemoryService & ContextGate integration', () => {
       defaults: {
         model: 'test/model',
         video: { producer: 'm', photoreal: 'm', pseudoreal: 'm', anime: 'm' },
-        image: { photoreal: 'm', pseudoreal: 'm', anime: 'm' },
         specbases: [],
         linearTeam: null,
       },

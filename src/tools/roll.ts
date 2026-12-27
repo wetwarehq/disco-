@@ -1,5 +1,6 @@
 import type { Fetch } from '../context/github.js';
 import type { ImageStyle } from './image.js';
+import { midjourneyFlags } from './midjourney.js';
 
 export type RollStyle = ImageStyle;
 export type RollMedium = 'image' | 'video';
@@ -183,13 +184,8 @@ function formatRollPrompt(description: string, stylePhrase: string, style: RollS
   if (medium === 'video') {
     return `${description}, ${stylePhrase}, smooth cinematic camera motion`;
   }
-  if (style === 'photoreal') {
-    return `${description}, ${stylePhrase} --ar 239:100 --style raw`;
-  }
-  if (style === 'pseudoreal') {
-    return `${description}, ${stylePhrase} --ar 16:9`;
-  }
-  return `${description}, ${stylePhrase} --niji --ar 2:3`;
+  const aspectRatio = style === 'photoreal' ? '239:100' : style === 'anime' ? '2:3' : '16:9';
+  return `${description}, ${stylePhrase} ${midjourneyFlags(style, aspectRatio)}`;
 }
 
 export async function rollImages(input: RollInput, opts: RollOpts): Promise<string[]> {

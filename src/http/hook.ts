@@ -234,13 +234,7 @@ function parseStyle(value: string | undefined, name: string): 'photoreal' | 'pse
   throw new HttpError(400, `invalid ${name}`);
 }
 
-function imageMime(extension: string): string {
-  const normalized = extension.toLowerCase();
-  if (!/^[a-z0-9]{1,8}$/.test(normalized)) throw new HttpError(502, 'image failed');
-  return normalized === 'jpg' ? 'image/jpeg' : `image/${normalized}`;
-}
-
-function mediaFilename(cmd: 'image' | 'video', extension: string): string {
+function mediaFilename(cmd: 'video', extension: string): string {
   const timestamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.\d{3}Z$/, '');
   return `disco-${cmd}-${timestamp}-${randomBytes(2).toString('hex')}.${extension}`;
 }
@@ -718,29 +712,12 @@ async function runCommand(
     } catch (error) {
       return toolFailed(cmd, error);
     }
-    const extension = result.extension.toLowerCase();
-    const mime = imageMime(extension);
-    const filename = mediaFilename('image', extension);
+    const copypasta = `Midjourney prompt (${result.style}):\n\`\`\`\n${result.prompt}\n\`\`\``;
     return {
       status: 200,
-      fields: {
-        prompt: result.prompt,
-        model: result.model,
-        extension,
-        mime,
-        base64: result.bytes.toString('base64'),
-      },
-      primary: `Prompt: ${result.prompt} · Model: ${result.model}`,
-      media: { bytes: result.bytes, mime, filename },
-      ...(channel
-        ? {
-            echo: (channelId: string) =>
-              echoFile(deps, channelId, `Prompt: ${result.prompt} · Model: ${result.model}`, {
-                attachment: result.bytes,
-                name: filename,
-              }),
-          }
-        : {}),
+      fields: { prompt: result.prompt, style: result.style },
+      primary: result.prompt,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, copypasta) } : {}),
     };
   }
 

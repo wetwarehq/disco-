@@ -17,7 +17,7 @@ Usage:
     [--title T] [--description D] [--project P] [--cycle N] [--due D] [--estimate N] [--parent ID]
     [--team K] [--label L] [--comment REF] [--text T]
   disco build owner/repo "task"
-  disco image "prompt" [--style S] [--out FILE]
+  disco image "prompt" [--style S]
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
   disco wallet pay URL --channel ID
@@ -218,7 +218,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --out)
-      { [ "$command" = image ] || [ "$command" = video ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --out requires a file for image or video' >&2; exit 2; }
+      [ "$command" = video ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --out requires a file for video' >&2; exit 2; }
       out=$2
       shift 2
       ;;
@@ -586,7 +586,7 @@ request_body="${request_body}}"
 
 accept=text/plain
 if [ "$json" -eq 1 ] || [ -n "$md" ]; then accept=application/json; fi
-if [ "$command" = image ] || [ "$command" = video ]; then accept=application/octet-stream; fi
+if [ "$command" = video ]; then accept=application/octet-stream; fi
 
 response_file=$(mktemp "${TMPDIR:-/tmp}/disco-response.XXXXXX")
 headers_file=$(mktemp "${TMPDIR:-/tmp}/disco-headers.XXXXXX")
@@ -628,7 +628,7 @@ if awk '
   printf '%s\n' 'disco: Discord echo failed' >&2
 fi
 
-if [ "$command" = image ] || [ "$command" = video ]; then
+if [ "$command" = video ]; then
   if [ -n "$out" ]; then
     saved_path=$out
   else

@@ -2770,7 +2770,7 @@ describe('media permissions', () => {
     vi.restoreAllMocks();
   });
 
-  it.each(['video', 'image'] as const)('stops %s generation when guild permissions are missing', async (kind) => {
+  it('stops video generation when guild permissions are missing', async () => {
     const video = vi.fn();
     const image = vi.fn();
     client = new BotClient(
@@ -2801,16 +2801,9 @@ describe('media permissions', () => {
         acknowledge: () => Promise<unknown>,
         reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
       ) => Promise<void>;
-      runImageRequest: (
-        userId: string,
-        input: { text: string },
-        channelId: string,
-        acknowledge: () => Promise<unknown>,
-        reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
-      ) => Promise<void>;
     };
 
-    await internals[kind === 'video' ? 'runVideoRequest' : 'runImageRequest'](
+    await internals.runVideoRequest(
       'user-1',
       { text: 'a small blue bird' },
       'channel-1',
@@ -2824,6 +2817,59 @@ describe('media permissions', () => {
     expect(acknowledge).not.toHaveBeenCalled();
     expect(video).not.toHaveBeenCalled();
     expect(image).not.toHaveBeenCalled();
+  });
+
+  it('posts an image prompt as text without a file', async () => {
+    const image = vi.fn(async () => ({ style: 'anime' as const, prompt: 'a blue bird --niji --ar 16:9' }));
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      null,
+      vi.fn(),
+      image,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const send = vi.fn().mockResolvedValue(undefined);
+    const permissions = {
+      has: vi.fn((permission: bigint) => permission !== PermissionFlagsBits.AttachFiles),
+    };
+    const channel = {
+      isDMBased: () => false,
+      isThread: () => false,
+      isSendable: () => true,
+      permissionsFor: vi.fn(() => permissions),
+      send,
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const internals = client as unknown as {
+      runImageRequest: (
+        userId: string,
+        input: { text: string },
+        channelId: string,
+        acknowledge: () => Promise<unknown>,
+        reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
+      ) => Promise<void>;
+    };
+
+    await internals.runImageRequest(
+      'image-text-user',
+      { text: 'a blue bird' },
+      'channel-image-text',
+      vi.fn().mockResolvedValue(undefined),
+      vi.fn().mockResolvedValue(undefined),
+    );
+
+    expect(image).toHaveBeenCalledWith({ text: 'a blue bird' });
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessages);
+    expect(permissions.has).not.toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    expect(send).toHaveBeenCalledWith({
+      content: 'Midjourney prompt (anime):\n```\na blue bird --niji --ar 16:9\n```',
+      allowedMentions: { parse: [] },
+    });
+    expect(send.mock.calls[0]?.[0]).not.toHaveProperty('files');
   });
 
   it('allows media work in DMs without guild permission checks', async () => {

@@ -39,11 +39,6 @@ async function listen(setup?: SetupDeps): Promise<string> {
           pseudoreal: 'openrouter/alibaba/happywan',
           anime: 'kling/kling-4.5-preview',
         },
-        image: {
-          photoreal: 'openart/muse-image-2',
-          pseudoreal: 'openart/wan2-7-image',
-          anime: 'openart/kling-image-4',
-        },
       },
       concurrency: 1,
     },

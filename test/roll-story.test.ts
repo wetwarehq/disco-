@@ -754,7 +754,7 @@ describe('roll story sessions', () => {
     expect(started.beat.chapter).toBe(`You read the scene. It was worth 0 bits. The engine wrote universe ${started.beat.universe_id.slice(7, 19)}.`);
     expect(started.beat.prompts).toHaveLength(3);
     expect(started.beat.prompts[0]).toBe(
-      'cinematic film still, wide launch, a 2 kg copper ball, wooden floor, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field --ar 239:100 --style raw',
+      'cinematic film still, wide launch, a 2 kg copper ball, wooden floor, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field --ar 239:100 --raw',
     );
     expect(started.beat.bits).toBe(0);
     expect(started.beat.totalBits).toBe(0);

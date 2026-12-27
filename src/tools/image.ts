@@ -1,6 +1,7 @@
-import type { ImageModels } from '../fleet/config.js';
-import { generateOpenArtAsset, hasOpenArtCredentials, type OpenArtOpts } from './openart.js';
-import { VIDEO_PRODUCER_SYSTEM_PROMPT, type VideoStyle } from './video.js';
+import type { VideoStyle } from './video.js';
+import { midjourneyFlags } from './midjourney.js';
+
+export { midjourneyFlags, stripMidjourneyFlags } from './midjourney.js';
 
 export type ImageStyle = VideoStyle;
 
@@ -9,30 +10,16 @@ export interface ImageInput {
   style?: ImageStyle;
 }
 
-export interface ImageOpts extends OpenArtOpts {
+export interface ImageOpts {
   apiKey: string;
   producerModel: string;
-  models: ImageModels;
-}
-
-export interface ImageRenderOpts extends OpenArtOpts {
-  apiKey?: string;
-  style?: ImageStyle;
+  fetchFn?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 export interface ImageResult {
   style: ImageStyle;
   prompt: string;
-  model: string;
-  extension: string;
-  bytes: Buffer;
-}
-
-export interface ImageRenderResult {
-  model: string;
-  extension: string;
-  mimeType: string;
-  bytes: Buffer;
 }
 
 interface ProducerResult {
@@ -43,11 +30,9 @@ interface ProducerResult {
 
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const VALID_STYLES: readonly ImageStyle[] = ['photoreal', 'pseudoreal', 'anime'];
-const IMAGE_PRODUCER_SYSTEM_PROMPT = VIDEO_PRODUCER_SYSTEM_PROMPT
-  .replace(/\bvideo\b/gi, 'image')
-  .replace('camera movement, ', '')
-  .replace(' Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio', ' Pick aspect_ratio')
-  .replace('"duration":5,', '');
+const VALID_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '2:3', '3:2'] as const;
+const IMAGE_PRODUCER_SYSTEM_PROMPT =
+  'You are writing one Midjourney prompt. Pick its style: photoreal (looks like a real photograph or film still), pseudoreal (stylised CG, game-like or painterly, between real and cartoon), or anime (2D anime or cartoon). If the user names a style, keep it. Write the prompt as comma-separated descriptive phrases covering subject, setting, composition, lighting and mood, in at most 600 characters, with no meta text and no Midjourney parameters (no -- flags). Pick aspect_ratio from 16:9, 9:16, 1:1, 2:3 or 3:2 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","aspect_ratio":"16:9"}';
 
 function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -69,126 +54,17 @@ function parseProducer(content: string): ProducerResult {
 
 function boundedPrompt(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error('image producer returned an empty prompt');
-  const prompt = value.trim();
+  const prompt = value.trim().replace(/[\r\n]+/g, ' ');
   if (prompt.length <= 600) return prompt;
   const bounded = prompt.slice(0, 600);
   const space = bounded.lastIndexOf(' ');
   return (space > 0 ? bounded.slice(0, space) : bounded).trim();
 }
 
-const TRAILING_MIDJOURNEY_FLAGS = [
-  /(?:^|\s+)--(?:ar|aspect)\s+\d+(?:\.\d+)?:\d+(?:\.\d+)?\s*$/i,
-  /(?:^|\s+)--niji(?:\s+\d+)?\s*$/i,
-  /(?:^|\s+)--(?:version|v)\s+\d+(?:\.\d+)?\s*$/i,
-  /(?:^|\s+)--style\s+\S+\s*$/i,
-  /(?:^|\s+)--(?:stylize|s)\s+\d+(?:\.\d+)?\s*$/i,
-  /(?:^|\s+)--(?:chaos|c)\s+\d+(?:\.\d+)?\s*$/i,
-  /(?:^|\s+)--(?:quality|q)\s+\d+(?:\.\d+)?\s*$/i,
-  /(?:^|\s+)--seed\s+\d+\s*$/i,
-  /(?:^|\s+)--no(?:\s+(?!--)\S+)+\s*$/i,
-  /(?:^|\s+)--(?:weird|w)\s+\d+(?:\.\d+)?\s*$/i,
-  /(?:^|\s+)--tile\s*$/i,
-  /(?:^|\s+)--raw\s*$/i,
-  /(?:^|\s+)--iw\s+\d+(?:\.\d+)?\s*$/i,
-  /(?:^|\s+)--(?:sref|cref)(?:\s+(?!--)\S+)+\s*$/i,
-  /(?:^|\s+)--p(?:\s+\S+)?\s*$/i,
-];
-
-export function stripMidjourneyFlags(prompt: string): string {
-  let result = prompt;
-  while (true) {
-    const match = TRAILING_MIDJOURNEY_FLAGS.map((flag) => flag.exec(result)).find(Boolean);
-    if (!match) return result;
-    result = result.slice(0, match.index).trimEnd();
-  }
-}
-
-function extensionForMimeType(mimeType: string): string {
-  const subtype = mimeType.slice('image/'.length).toLowerCase();
-  if (subtype === 'jpeg') return 'jpg';
-  if (subtype === 'svg+xml') return 'svg';
-  return subtype;
-}
-
-function mimeTypeForExtension(extension: string): string {
-  if (extension === 'jpg' || extension === 'jpeg') return 'image/jpeg';
-  if (extension === 'svg') return 'image/svg+xml';
-  return `image/${extension}`;
-}
-
-async function openRouterImage(
-  prompt: string,
-  model: string,
-  opts: ImageRenderOpts,
-): Promise<ImageRenderResult> {
-  if (!opts.apiKey) throw new Error('image needs OPENROUTER_API_KEY');
-  const response = await (opts.fetchFn ?? fetch)(OPENROUTER_CHAT_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.apiKey}` },
-    body: JSON.stringify({
-      model: model.replace(/^openrouter\//, ''),
-      messages: [{ role: 'user', content: prompt }],
-      modalities: ['image', 'text'],
-    }),
-    redirect: 'error',
-    ...(opts.signal ? { signal: opts.signal } : {}),
-  });
-  if (!response.ok) throw new Error(`OpenRouter image render HTTP ${response.status}`);
-
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw new Error('OpenRouter image render returned invalid JSON');
-  }
-  const choices = record(body).choices;
-  const message = Array.isArray(choices) ? record(choices[0]).message : undefined;
-  const images = record(message).images;
-  const imageUrl = Array.isArray(images) ? record(images[0]).image_url : undefined;
-  const dataUrl = record(imageUrl).url;
-  if (typeof dataUrl !== 'string') throw new Error('OpenRouter image render returned no image data URL');
-  const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/]+={0,2})$/i.exec(dataUrl);
-  if (!match) throw new Error('OpenRouter image render returned an invalid image data URL');
-  const mimeType = match[1]!.toLowerCase();
-  return {
-    model,
-    extension: extensionForMimeType(mimeType),
-    mimeType,
-    bytes: Buffer.from(match[2]!, 'base64'),
-  };
-}
-
-export async function renderImagePrompt(
-  prompt: string,
-  models: string | string[],
-  opts: ImageRenderOpts,
-): Promise<ImageRenderResult> {
-  if (!prompt.trim()) throw new Error('image prompt is required');
-  const cleanPrompt = stripMidjourneyFlags(prompt);
-  const preferences = Array.isArray(models) ? models : [models];
-  let lastError: unknown;
-  for (const model of preferences) {
-    if (model.startsWith('openart/') && !hasOpenArtCredentials(opts)) continue;
-    try {
-      if (model.startsWith('openrouter/')) {
-        return await openRouterImage(cleanPrompt, model, opts);
-      }
-      if (model.startsWith('openart/')) {
-        const asset = await generateOpenArtAsset({ media: 'image', model, prompt: cleanPrompt }, opts);
-        const extension = new URL(asset.url).pathname.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? 'png';
-        return { model, extension, mimeType: mimeTypeForExtension(extension), bytes: asset.bytes };
-      }
-      throw new Error(`unsupported image model: ${model}`);
-    } catch (error) {
-      lastError = error;
-      logImageProvider(opts.style ?? 'photoreal', model, error);
-      if (opts.signal?.aborted) throw error;
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error('image has no available provider model');
-}
-
-async function produce(input: ImageInput, opts: ImageOpts): Promise<{ style: ImageStyle; prompt: string }> {
+async function produce(
+  input: ImageInput,
+  opts: ImageOpts,
+): Promise<{ style: ImageStyle; prompt: string }> {
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, AbortSignal.timeout(30_000)])
     : AbortSignal.timeout(30_000);
@@ -199,7 +75,10 @@ async function produce(input: ImageInput, opts: ImageOpts): Promise<{ style: Ima
       model: opts.producerModel.replace(/^openrouter\//, ''),
       messages: [
         { role: 'system', content: IMAGE_PRODUCER_SYSTEM_PROMPT },
-        { role: 'user', content: input.text },
+        {
+          role: 'user',
+          content: input.style ? `${input.text}\n\nStyle: ${input.style}` : input.text,
+        },
       ],
     }),
     redirect: 'error',
@@ -223,30 +102,21 @@ async function produce(input: ImageInput, opts: ImageOpts): Promise<{ style: Ima
       : typeof produced.style === 'string' && VALID_STYLES.includes(produced.style as ImageStyle)
         ? (produced.style as ImageStyle)
         : 'photoreal';
-  return { style, prompt: boundedPrompt(produced.prompt) };
+  const aspectRatio =
+    typeof produced.aspect_ratio === 'string' && VALID_ASPECT_RATIOS.includes(produced.aspect_ratio as (typeof VALID_ASPECT_RATIOS)[number])
+      ? produced.aspect_ratio
+      : '16:9';
+  const prompt = boundedPrompt(
+    typeof produced.prompt === 'string'
+      ? produced.prompt.trim().replace(/\s--[a-z][\s\S]*$/i, '')
+      : produced.prompt,
+  ).replace(/`/g, 'ˋ');
+  return { style, prompt: `${prompt} ${midjourneyFlags(style, aspectRatio)}` };
 }
 
 export async function makeImage(input: ImageInput, opts: ImageOpts): Promise<ImageResult> {
   if (!opts.apiKey) throw new Error('image needs OPENROUTER_API_KEY');
   if (!input.text.trim()) throw new Error('image prompt is required');
-  const job = await produce(input, opts);
-  const configured = opts.models[job.style];
-  const models = Array.isArray(configured) ? configured : [configured];
-  if (models.every((model) => model.startsWith('openart/')) && !hasOpenArtCredentials(opts)) {
-    throw new Error('image needs OPENART_TOKEN or OpenArt CLI credentials');
-  }
-  const result = await renderImagePrompt(job.prompt, models, { ...opts, style: job.style });
-  return { ...job, model: result.model, extension: result.extension, bytes: result.bytes };
-}
-
-function logImageProvider(style: ImageStyle, model: string, error: unknown): void {
-  console.log(
-    JSON.stringify({
-      t: new Date().toISOString(),
-      msg: 'image provider failed',
-      style,
-      model,
-      error: error instanceof Error ? error.message : String(error),
-    }),
-  );
+  const { style, prompt } = await produce(input, opts);
+  return { style, prompt };
 }

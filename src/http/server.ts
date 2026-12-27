@@ -3,19 +3,17 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { Envelope } from '../envelope.js';
-import type { FleetConfig, ImageModels } from '../fleet/config.js';
+import type { FleetConfig } from '../fleet/config.js';
 import { formatGitHubEvent } from '../integrations/github-events.js';
 import { formatLinearEvent } from '../integrations/linear-events.js';
 import { formatLumaEvent } from '../integrations/luma-events.js';
 import {
-  MAX_PROMPT_BOOK_RENDERS,
   MAX_PROMPT_BOOK_VIDEOS,
   type PromptBookStyle,
   type PromptBookVideoResult,
   type Queue,
 } from '../queue/queue.js';
 import type { Route } from '../router/rules.js';
-import type { ImageRenderResult } from '../tools/image.js';
 import type { ParseResult } from '../tools/parse.js';
 import type { VideoResult } from '../tools/video.js';
 import { runHttpAsk } from './ask.js';
@@ -41,19 +39,9 @@ export interface HttpDeps {
     books: Pick<
       Queue,
       | 'getPromptBook'
-      | 'claimPromptBookRender'
-      | 'finishPromptBookRender'
       | 'claimPromptBookVideo'
       | 'finishPromptBookVideo'
     >;
-    models: ImageModels;
-    render: (prompt: string, models: string | string[], style: PromptBookStyle) => Promise<ImageRenderResult>;
-    postImage: (
-      bot: string,
-      channelId: string,
-      content: string,
-      image: ImageRenderResult,
-    ) => Promise<void>;
     video: (prompt: string, style: PromptBookStyle) => Promise<VideoResult>;
     publishVideo: (bytes: Buffer) => Promise<{ id: string; url: string }>;
     postVideo: (bot: string, channelId: string, video: VideoResult, url: string) => Promise<void>;
@@ -262,18 +250,20 @@ async function handleActivityBook(
     sendJson(res, 401, { error: 'unauthorized' });
     return;
   }
-  const match = /^\/activity\/books\/([a-z0-9]{16,40})(?:\/(render|video))?$/.exec(pathname);
+  const match = /^\/activity\/books\/([a-z0-9]{16,40})(?:\/(video))?$/.exec(pathname);
   if (!match) {
+    if (/^\/activity\/books\/[a-z0-9]{16,40}\/render$/.test(pathname)) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
     sendJson(res, 400, { error: 'invalid book id' });
     return;
   }
   const id = match[1]!;
   const action = match[2] ?? null;
-  const render = action === 'render';
   const video = action === 'video';
   if (
     (!action && req.method !== 'GET') ||
-    (render && req.method !== 'POST') ||
     (video && !['GET', 'POST'].includes(req.method ?? ''))
   ) {
     sendJson(res, 405, { error: 'method not allowed' });
@@ -293,8 +283,6 @@ async function handleActivityBook(
       prompts: access.book.prompts,
       style: access.book.style,
       medium: access.book.medium,
-      renders: access.book.renders,
-      remaining: Math.max(0, MAX_PROMPT_BOOK_RENDERS - access.book.renders),
       video: {
         status: access.book.videoStatus,
         index: access.book.videoIndex,
@@ -393,48 +381,6 @@ async function handleActivityBook(
     return;
   }
 
-  const claim = activity.books.claimPromptBookRender(id, bookToken, index);
-  if (claim.status !== 'ok') {
-    const status = {
-      'not-found': 404,
-      forbidden: 403,
-      expired: 410,
-      'bad-index': 400,
-      cap: 429,
-      busy: 409,
-    }[claim.status];
-    sendJson(res, status, { error: claim.status });
-    return;
-  }
-
-  let image: ImageRenderResult;
-  try {
-    image = await activity.render(claim.prompt, activity.models[claim.book.style], claim.book.style);
-  } catch (error) {
-    activity.books.finishPromptBookRender(id, false);
-    sendJson(res, 502, { error: error instanceof Error ? error.message : String(error) });
-    return;
-  }
-  activity.books.finishPromptBookRender(id, true);
-
-  let posted = true;
-  try {
-    await activity.postImage(
-      claim.book.bot,
-      claim.book.channelId,
-      `Image prompt: ${claim.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${image.model}`,
-      image,
-    );
-  } catch (error) {
-    posted = false;
-    console.error('http activity post failed:', error instanceof Error ? error.message : String(error));
-  }
-  sendJson(res, 200, {
-    image: `data:${image.mimeType};base64,${image.bytes.toString('base64')}`,
-    model: image.model,
-    remaining: claim.remaining,
-    posted,
-  });
 }
 
 async function handle(

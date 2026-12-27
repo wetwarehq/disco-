@@ -670,17 +670,13 @@ describe('POST /hook', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it('returns image JSON and octet-stream bytes with attachment metadata', async () => {
-    const bytes = Buffer.from([0, 1, 2, 255]);
-    const image = vi.fn(async (_input: ImageInput): Promise<ImageResult> => ({
-      style: 'photoreal',
+  it('returns Midjourney prompt JSON and echoes the copypasta as text', async () => {
+    const image = vi.fn(async (input: ImageInput): Promise<ImageResult> => ({
+      style: input.style ?? 'photoreal',
       prompt: 'generated image prompt',
-      model: 'openart/image',
-      extension: 'png',
-      bytes,
     }));
-    const notifyFile = vi.fn(async () => {});
-    const { url } = await listen({ hook: { image, notifyFile } });
+    const notify = vi.fn(async () => {});
+    const { url } = await listen({ hook: { image, notify } });
 
     const json = await postHook(url, { cmd: 'image', args: { prompt: 'blue bird' } });
     expect(json.status).toBe(200);
@@ -688,29 +684,40 @@ describe('POST /hook', () => {
       ok: true,
       cmd: 'image',
       prompt: 'generated image prompt',
-      model: 'openart/image',
-      extension: 'png',
-      mime: 'image/png',
-      base64: bytes.toString('base64'),
+      style: 'photoreal',
     });
     expect(image).toHaveBeenCalledWith({ text: 'blue bird' });
 
-    const binary = await postHook(
+    const echoed = await postHook(
       url,
       { cmd: 'image', args: { prompt: 'blue bird', style: 'anime' }, channel: defaultChannel },
       { accept: 'application/octet-stream' },
     );
-    expect(binary.status).toBe(200);
-    expect(binary.headers.get('content-type')).toContain('image/png');
-    const imageFilename = binary.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1];
-    expect(imageFilename).toMatch(/^disco-image-\d{8}-\d{6}-[0-9a-f]{4}\.png$/);
-    expect(binary.headers.get('x-disco-echo')).toBe('sent');
-    expect(Buffer.from(await binary.arrayBuffer())).toEqual(bytes);
-    expect(notifyFile).toHaveBeenCalledWith(defaultChannel, 'Prompt: generated image prompt · Model: openart/image', {
-      attachment: bytes,
-      name: imageFilename,
+    expect(echoed.status).toBe(200);
+    expect(echoed.headers.get('content-type')).toContain('application/json');
+    const echoedJson = await echoed.json();
+    expect(echoedJson).toEqual({
+      ok: true,
+      cmd: 'image',
+      prompt: 'generated image prompt',
+      style: 'anime',
+      echo: 'sent',
     });
+    expect(echoedJson).not.toHaveProperty('base64');
+    expect(echoedJson).not.toHaveProperty('mime');
+    expect(notify).toHaveBeenCalledWith(defaultChannel, 'Midjourney prompt (anime):\n```\ngenerated image prompt\n```');
     expect(image).toHaveBeenLastCalledWith({ text: 'blue bird', style: 'anime' });
+    const primary = await postHook(
+      url,
+      {
+        cmd: 'image',
+        args: { prompt: 'blue bird', style: 'anime' },
+        channel: defaultChannel,
+      },
+      { accept: 'text/plain' },
+    );
+    expect(primary.headers.get('x-disco-echo')).toBe('sent');
+    expect(await primary.text()).toBe('generated image prompt');
   });
 
   it('returns video metadata and supports octet-stream output', async () => {

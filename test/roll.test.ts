@@ -117,7 +117,7 @@ describe('rollImages', () => {
       response('["35mm anamorphic film still"]'),
     ]);
     const photoreal = await rollImages({ text: 'rain', count: 1, style: 'photoreal', medium: 'image' }, opts(photoFetch));
-    expect(photoreal).toEqual(['neon alley rain, 35mm anamorphic film still --ar 239:100 --style raw']);
+    expect(photoreal).toEqual(['neon alley rain, 35mm anamorphic film still --ar 239:100 --raw']);
 
     const { fetchFn: pseudoFetch } = stubFetch([
       response('floating shrine'),
