@@ -1835,6 +1835,24 @@ describe('/roll story gateway', () => {
     );
   });
 
+  it('caps long staging text within Discord content limits and keeps all four choices', () => {
+    const loglines = [1, 2, 3, 4].map((index) => ({ logline: `Logline ${index}: ${'story '.repeat(100)}` }));
+    const concept = `${'heist '.repeat(500)}\n${'moon '.repeat(599)}moon`;
+    expect(concept.length).toBe(6000);
+    const payload = rollStagePayload('session-1', concept, loglines);
+    const lines = payload.content.split('\n');
+
+    expect(payload.content.length).toBeLessThanOrEqual(2000);
+    expect(lines).toHaveLength(6);
+    expect(lines[0]).toContain('**heist heist');
+    expect(lines[0]).toContain('…**');
+    for (const index of [1, 2, 3, 4]) {
+      expect(lines[index + 1]).toContain(`${index}. Logline ${index}:`);
+      expect(lines[index + 1]?.length).toBeLessThanOrEqual(303);
+      expect(lines[index + 1]?.endsWith('…')).toBe(true);
+    }
+  });
+
   it('acknowledges a staging choice before waiting for its simulation', async () => {
     let resolveChoice!: (value: { status: 'beat'; beat: typeof beat }) => void;
     const order: string[] = [];

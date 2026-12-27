@@ -142,6 +142,17 @@ function stageButtonLabel(logline: string): string {
   return `${label}…`;
 }
 
+function stageMenuText(value: string): string {
+  const compact = value.trim().replace(/\s+/g, ' ');
+  if (compact.length <= 300) return compact;
+  let text = '';
+  for (const character of compact) {
+    if (`${text}${character}…`.length > 300) break;
+    text += character;
+  }
+  return `${text.trimEnd()}…`;
+}
+
 function rollStageButtons(
   sessionId: string,
   stagings: Pick<RollStageTrace, 'logline'>[],
@@ -161,8 +172,11 @@ export function rollStagePayload(
   concept: string,
   stagings: Pick<RollStageTrace, 'logline'>[],
 ): RollMessagePayload {
+  const loglines = stagings
+    .map((staging, index) => `${index + 1}. ${stageMenuText(staging.logline)}`)
+    .join('\n');
   return {
-    content: `**${concept}**\n\n${stagings.map((staging, index) => `${index + 1}. ${staging.logline}`).join('\n')}`,
+    content: `**${stageMenuText(concept)}**\n\n${loglines}`,
     allowedMentions: { parse: [] },
     components: rollStageButtons(sessionId, stagings),
   };
