@@ -274,7 +274,7 @@ describe('BotClient read-write emojis & /emote command', () => {
     expect(removeUser).toHaveBeenCalledWith('111111111111111111');
   });
 
-  it('rejects /emote create when user lacks ManageGuildExpressions permission', async () => {
+  it('rejects /emote create when user lacks CreateGuildExpressions permission', async () => {
     const bot = makeBot();
     const reply = vi.fn(async () => {});
     const interaction = {
@@ -285,8 +285,8 @@ describe('BotClient read-write emojis & /emote command', () => {
       guildId: '222222222222222222',
       channelId: '444444444444444444',
       user: { id: '999', username: 'mc' },
-      memberPermissions: { has: () => false },
-      appPermissions: { has: (p: bigint) => p === PermissionFlagsBits.ManageGuildExpressions },
+      memberPermissions: { has: (p: bigint) => p === PermissionFlagsBits.ManageGuildExpressions },
+      appPermissions: { has: (p: bigint) => p === PermissionFlagsBits.CreateGuildExpressions },
       options: {
         getSubcommand: () => 'create',
       },
@@ -296,7 +296,7 @@ describe('BotClient read-write emojis & /emote command', () => {
     bot.client.emit(Events.InteractionCreate, interaction);
     await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(1));
     expect(reply).toHaveBeenCalledWith({
-      content: 'You need the **Manage Expressions** permission to modify server emojis.',
+      content: 'You need the **Create Expressions** permission to create server emojis.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });

@@ -1661,17 +1661,22 @@ export class BotClient {
         return;
       }
       if (guildWrite) {
-        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuildExpressions)) {
+        const requiredPerm =
+          sub === 'create'
+            ? PermissionFlagsBits.CreateGuildExpressions
+            : PermissionFlagsBits.ManageGuildExpressions;
+        const permLabel = sub === 'create' ? 'Create Expressions' : 'Manage Expressions';
+        if (!interaction.memberPermissions?.has(requiredPerm)) {
           await interaction.reply({
-            content: 'You need the **Manage Expressions** permission to modify server emojis.',
+            content: `You need the **${permLabel}** permission to ${sub === 'create' ? 'create' : 'modify'} server emojis.`,
             flags: MessageFlags.Ephemeral,
             allowedMentions: { parse: [] },
           });
           return;
         }
-        if (!interaction.appPermissions?.has(PermissionFlagsBits.ManageGuildExpressions)) {
+        if (!interaction.appPermissions?.has(requiredPerm)) {
           await interaction.reply({
-            content: 'I need the **Manage Expressions** permission to modify server emojis.',
+            content: `I need the **${permLabel}** permission to ${sub === 'create' ? 'create' : 'modify'} server emojis.`,
             flags: MessageFlags.Ephemeral,
             allowedMentions: { parse: [] },
           });
