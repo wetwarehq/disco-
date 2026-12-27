@@ -120,6 +120,20 @@ function consumeCodeFile(path: string): boolean {
   }
 }
 
+function restoreCodeRecord(path: string, record: CodeRecord, now: number): void {
+  if (record.expiresAt <= now) return;
+  try {
+    writeFileSync(path, `${record.hash}:${record.expiresAt}:${record.failedAttempts}`, {
+      encoding: 'utf8',
+      flag: 'wx',
+      mode: 0o600,
+    });
+    chmodSync(path, 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+}
+
 function sendHtml(res: ServerResponse, status: number, content: string): void {
   res.writeHead(status, SECURITY_HEADERS);
   res.end(content);
@@ -269,12 +283,17 @@ export async function handleSetupRequest(req: IncomingMessage, res: ServerRespon
       sendHtml(res, 403, failureHtml(403));
       return;
     }
-    if (deps.openbao) {
-      await sealIntoOpenBao(deps.openbao, Object.fromEntries(values));
-    } else if (deps.keystoreFile && existsSync(deps.keystoreFile)) {
-      sealInto(deps.keystoreFile, Object.fromEntries(values));
-    } else {
-      mergeSecrets(deps.secretsFile, values);
+    try {
+      if (deps.openbao) {
+        await sealIntoOpenBao(deps.openbao, Object.fromEntries(values));
+      } else if (deps.keystoreFile && existsSync(deps.keystoreFile)) {
+        sealInto(deps.keystoreFile, Object.fromEntries(values));
+      } else {
+        mergeSecrets(deps.secretsFile, values);
+      }
+    } catch (error) {
+      restoreCodeRecord(deps.codeFile, record, deps.now?.() ?? Date.now());
+      throw error;
     }
     sendHtml(res, 200, messageHtml(`Saved: ${[...values.keys()].join(', ')}`));
   } catch (error) {
