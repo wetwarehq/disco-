@@ -55,6 +55,15 @@ export interface Venue {
   swap(target: InvestTarget, amount: bigint, quote: Quote, floor: bigint, hooks: SwapHooks): Promise<SwapOutcome>;
 }
 
+/** A venue that can also sell a target back to USDC, paid straight to a fixed wallet. USDC amounts are millionths. */
+export interface SellVenue extends Venue {
+  /** The wallet's balance of the target, in base units. */
+  holding(target: InvestTarget): Promise<bigint>;
+  quoteSell(target: InvestTarget, tokens: bigint, slippageBps: number): Promise<Quote>;
+  /** Signs at most one swap, and only if it pays at least `floor` USDC to `payout`. */
+  sell(target: InvestTarget, tokens: bigint, quote: Quote, floor: bigint, payout: string, hooks: SwapHooks): Promise<SwapOutcome>;
+}
+
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
 const API_TIMEOUT_MS = 15_000;

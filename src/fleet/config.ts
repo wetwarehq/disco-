@@ -590,6 +590,13 @@ function validateAutoInvest(config: unknown, maxPaymentUsd: number): void {
   if (config.channel !== undefined && !(typeof config.channel === 'string' && /^\d+$/.test(config.channel))) {
     throw new Error(`${at}.channel" must be a Discord channel ID (digits)`);
   }
+  const payouts = config.payoutAddresses;
+  if (
+    payouts !== undefined &&
+    !(Array.isArray(payouts) && payouts.length <= 10 && payouts.every((address) => typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address)))
+  ) {
+    throw new Error(`${at}.payoutAddresses" must be a list of up to 10 EVM addresses`);
+  }
   const chains = ['base', 'polygon', 'ethereum', 'bsc', 'solana'];
   if (config.rpcUrls !== undefined) {
     if (!isObject(config.rpcUrls)) throw new Error(`${at}.rpcUrls" must be an object`);

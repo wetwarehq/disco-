@@ -202,6 +202,17 @@ export const COMMANDS = [
     )
     .addSubcommand((sub) =>
       sub
+        .setName('harvest')
+        .setDescription("Sell all of a ticker Disco holds for USDC, paid to the main wallet once you approve")
+        .addStringOption((option) =>
+          option.setName('ticker').setDescription('What to sell').setRequired(true).setMaxLength(12).setAutocomplete(true),
+        )
+        .addStringOption((option) =>
+          option.setName('address').setDescription('Another allowed payout wallet; leave empty for the main wallet').setMaxLength(42),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
         .setName('balance')
         .setDescription("Show what Disco's wallet holds on each chain")
         .addStringOption((option) =>

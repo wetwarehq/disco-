@@ -236,10 +236,10 @@ function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
   ];
 }
 
-function investButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
+function investButtons(id: string, approve = 'Approve and buy'): ActionRowBuilder<ButtonBuilder>[] {
   return [
     new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(`invest:approve:${id}`).setLabel('Approve and buy').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`invest:approve:${id}`).setLabel(approve).setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`invest:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
     ),
   ];
@@ -2306,6 +2306,16 @@ export class BotClient {
         await show(autoinvest.formatRequest(run), [], investButtons(run.id));
         return;
       }
+      if (sub === 'harvest') {
+        const { autoinvest } = this.wallet;
+        const run = await autoinvest.requestHarvest(
+          interaction.options.getString('ticker', true),
+          interaction.user.id,
+          interaction.options.getString('address'),
+        );
+        await show(autoinvest.formatRequest(run), [], investButtons(run.id, 'Approve and sell'));
+        return;
+      }
       if (sub === 'balance') {
         await show(await this.wallet.chains.balances(interaction.options.getString('chain')));
         return;
@@ -2400,13 +2410,13 @@ export class BotClient {
     }
     if (action === 'cancel') {
       if (autoinvest.cancel(id, interaction.user.id)) {
-        await interaction.update({ content: 'Purchase cancelled.', components: [], allowedMentions: { parse: [] } });
+        await interaction.update({ content: 'Cancelled.', components: [], allowedMentions: { parse: [] } });
       } else {
-        await refuse('This purchase can no longer be cancelled.');
+        await refuse('This can no longer be cancelled.');
       }
       return;
     }
-    await interaction.update({ content: 'Buying…', components: [], allowedMentions: { parse: [] } });
+    await interaction.update({ content: 'Working…', components: [], allowedMentions: { parse: [] } });
     let content: string;
     try {
       content = autoinvest.formatResult(await autoinvest.approve(id, interaction.user.id));

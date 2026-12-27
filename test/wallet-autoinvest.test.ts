@@ -1,7 +1,7 @@
 import { encodeFunctionData, parseAbi } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseFleet } from '../src/fleet/config.js';
-import { AUTO_USER, AutoInvestService, type AutoInvestConfig } from '../src/tools/wallet/autoinvest/index.js';
+import { AUTO_USER, AutoInvestService, MAIN_PAYOUT, type AutoInvestConfig } from '../src/tools/wallet/autoinvest/index.js';
 import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction } from 'discord.js';
 import { BotClient } from '../src/discord/gateway.js';
 import { EvmVenue, KYBER_ROUTER, checkSwapCalldata } from '../src/tools/wallet/autoinvest/evm.js';
@@ -362,6 +362,119 @@ describe('/wallet invest', () => {
   });
 });
 
+describe('/wallet harvest', () => {
+  const PAYOUT = MAIN_PAYOUT;
+  const seller = (over: Record<string, unknown> = {}) => ({
+    ...venue(),
+    holding: vi.fn(async () => 2000n),
+    quoteSell: vi.fn(async (target: { address: string }, _tokens: bigint, slippageBps: number): Promise<Quote> => ({
+      expectedOut: 4_000_000n,
+      minOut: (4_000_000n * BigInt(10_000 - slippageBps)) / 10_000n,
+      hops: [{ from: target.address.toLowerCase(), to: USDC.toLowerCase(), via: 'pool' }],
+      impactBps: 5,
+      raw: null,
+    })),
+    sell: vi.fn(async (_target, _tokens, _quote, _floor, _payout, hooks) => {
+      hooks.signing();
+      hooks.sent(TX);
+      return { transaction: TX, received: 3_990_000n };
+    }),
+    ...over,
+  });
+
+  it('sells the whole holding to the payout wallet once approved, outside the spend cap', async () => {
+    const base = seller();
+    const invest = service(base, [USER], { payoutAddresses: [PAYOUT] });
+    const run = await invest.requestHarvest('weth', USER);
+    expect(run.terms).toMatchObject({ amount: 0, expectedOut: '4000000', minOut: '3960000', sell: { tokens: '2000', payout: PAYOUT } });
+    const card = invest.formatRequest(run);
+    expect(card).toContain('**Sell ');
+    expect(card).toContain('Expected: $4.00 USDC, at least $3.96.');
+    expect(card).toContain(`Paid to: \`${PAYOUT}\``);
+    expect(card).toContain('- WETH → USDC (pool)');
+    expect(base.sell).not.toHaveBeenCalled();
+
+    const result = await invest.approve(run.id, USER);
+    expect(result.record).toMatchObject({ status: 'paid', transaction: TX, received: '3990000' });
+    const call = vi.mocked(base.sell).mock.calls[0]!;
+    expect([call[1], call[3], call[4]]).toEqual([2000n, 3_960_000n, PAYOUT]);
+    expect(base.swap).not.toHaveBeenCalled();
+    expect(invest.formatResult(result)).toContain(`for $3.99 USDC, paid to \`${PAYOUT}\``);
+    expect(invest.status()).toContain('sold for $3.99');
+    expect(store.spentLastDay()).toBe(0);
+    await expect(invest.approve(run.id, USER)).rejects.toThrow('already paid');
+  });
+
+  it('fails closed without a listed payout wallet, a holding, a selling venue or authorization', async () => {
+    expect((await service(seller()).requestHarvest('WETH', USER)).terms.sell?.payout).toBe(MAIN_PAYOUT);
+    await expect(service(venue(), [USER], { payoutAddresses: [PAYOUT] }).requestHarvest('WETH', USER)).rejects.toThrow('not available on Base');
+    const on = (over: Record<string, unknown> = {}) => service(seller(over), [USER], { payoutAddresses: [PAYOUT] });
+    await expect(on({ holding: async () => 0n }).requestHarvest('WETH', USER)).rejects.toThrow('holds no WETH');
+    await expect(on().requestHarvest('PEPE', USER)).rejects.toThrow('not on the allowlist');
+    await expect(on().requestHarvest('WETH', '999')).rejects.toThrow('not authorized');
+    await expect(on().requestHarvest('WETH', USER, MID)).rejects.toThrow('not an allowed payout wallet');
+    const two = service(seller(), [USER], { payoutAddresses: [PAYOUT, MID.toUpperCase().replace('0X', '0x')] });
+    expect((await two.requestHarvest('WETH', USER, ` ${MID} `)).terms.sell?.payout.toLowerCase()).toBe(MID);
+    expect((await two.requestHarvest('WETH', USER)).terms.sell?.payout).toBe(PAYOUT);
+    const backwards = { quoteSell: async () => ({ expectedOut: 1n, minOut: 1n, hops: [{ from: USDC, to: WETH, via: 'a' }], impactBps: 0, raw: null }) };
+    await expect(on(backwards).requestHarvest('WETH', USER)).rejects.toThrow('does not start from WETH');
+  });
+
+  it('signs nothing when the payout wallet, the holding or the price changed after the quote', async () => {
+    const base = seller();
+    const run = await service(base, [USER], { payoutAddresses: [MID] }).requestHarvest('WETH', USER, MID);
+    const moved = await service(base, [USER]).approve(run.id, USER);
+    expect(moved).toMatchObject({ record: { status: 'failed' }, detail: expect.stringContaining('not an allowed payout wallet') });
+
+    const less = seller();
+    const invest = service(less, [USER], { payoutAddresses: [PAYOUT] });
+    const second = await invest.requestHarvest('WETH', USER);
+    less.holding.mockResolvedValue(1999n);
+    expect((await invest.approve(second.id, USER)).detail).toContain('no longer holds');
+
+    const cheap = seller();
+    const third = await service(cheap, [USER], { payoutAddresses: [PAYOUT] }).requestHarvest('WETH', USER);
+    cheap.quoteSell.mockImplementation(async () => ({ expectedOut: 3_000_000n, minOut: 2_970_000n, hops: [{ from: WETH.toLowerCase(), to: USDC.toLowerCase(), via: 'pool' }], impactBps: 5, raw: null }));
+    expect((await service(cheap, [USER], { payoutAddresses: [PAYOUT] }).approve(third.id, USER)).detail).toContain('price moved');
+    expect(base.sell).not.toHaveBeenCalled();
+    expect(less.sell).not.toHaveBeenCalled();
+    expect(cheap.sell).not.toHaveBeenCalled();
+  });
+
+  it('marks a signed but unconfirmed sale uncertain', async () => {
+    const base = seller({
+      sell: vi.fn(async (_t, _n, _q, _f, _p, hooks) => {
+        hooks.signing();
+        throw new Error('timeout');
+      }),
+    });
+    const invest = service(base, [USER], { payoutAddresses: [PAYOUT] });
+    const result = await invest.approve((await invest.requestHarvest('WETH', USER)).id, USER);
+    expect(result.record.status).toBe('uncertain');
+    expect(invest.formatResult(result)).toContain('signed but not confirmed');
+  });
+
+  it('quotes a BNB Chain sale in USDC millionths and rejects a bad payout address', async () => {
+    const usdc = '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d';
+    const fetchFn = vi.fn(async (url: string) => {
+      const amountIn = new URL(url).searchParams.get('amountIn');
+      const routeSummary = {
+        tokenIn: WETH, tokenOut: usdc, amountIn, amountOut: '4999999999999999999', amountInUsd: '5', amountOutUsd: '4.99',
+        route: [[{ tokenIn: WETH, tokenOut: usdc, exchange: 'pancake' }]],
+      };
+      return new Response(JSON.stringify({ data: { routeSummary, routerAddress: KYBER_ROUTER } }));
+    });
+    const bnb = new EvmVenue({ chain: 'bsc', evmKey: `0x${'11'.repeat(32)}`, fetchFn });
+    const quote = await bnb.quoteSell({ ticker: 'X', chain: 'bsc', address: WETH, decimals: 18 }, 7n, 100);
+    expect(new URL(fetchFn.mock.calls[0]![0]).searchParams.get('tokenIn')).toBe(WETH);
+    expect(quote).toMatchObject({ expectedOut: 4_999_999n, minOut: 4_949_999n });
+    const parse = (payoutAddress: unknown) => parseFleet({ bots: [{ name: 'disco', tokenEnv: 'TOKEN' }], integrations: { wallet: { autoinvest: { payoutAddresses: payoutAddress } } } });
+    expect(parse([PAYOUT]).integrations?.wallet?.autoinvest?.payoutAddresses).toEqual([PAYOUT]);
+    expect(() => parse(['0x123'])).toThrow('payoutAddresses');
+    expect(() => parse(PAYOUT)).toThrow('payoutAddresses');
+  });
+});
+
 describe('BNB Chain USDC', () => {
   it('is quoted in its own 18 decimals', async () => {
     const usdc = '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d';
@@ -414,11 +527,11 @@ describe('router calldata check', () => {
         },
       ],
     });
-  const expected = { usdc: USDC, token: WETH, owner, amount: 5_000_000n, floor: 990n };
+  const expected = { src: USDC, dst: WETH, receiver: owner, amount: 5_000_000n, floor: 990n };
 
   it('accepts only the approved swap', () => {
     expect(() => checkSwapCalldata(data(), expected)).not.toThrow();
-    expect(() => checkSwapCalldata(data({ dstReceiver: MID }), expected)).toThrow("does not pay Disco's wallet");
+    expect(() => checkSwapCalldata(data({ dstReceiver: MID }), expected)).toThrow('pays a different wallet');
     expect(() => checkSwapCalldata(data({ amount: 6_000_000n }), expected)).toThrow('different amount');
     expect(() => checkSwapCalldata(data({ minReturnAmount: 989n }), expected)).toThrow('price moved');
     expect(() => checkSwapCalldata(data({ dstToken: MID }), expected)).toThrow('different tokens');

@@ -3,7 +3,7 @@ import { WalletError, assertWalletUser } from '../policy.js';
 import type { InvestChain, InvestRecord, InvestTerms, WalletStore } from '../store.js';
 import { EvmVenue } from './evm.js';
 import { SolanaVenue } from './solana.js';
-import { SwapReverted, hopDepth, type FetchFn, type InvestTarget, type Quote, type Venue } from './venue.js';
+import { SwapReverted, hopDepth, type FetchFn, type InvestTarget, type Quote, type SellVenue, type SwapHooks, type Venue } from './venue.js';
 
 const USDC_UNITS = 1_000_000;
 const DEFAULT_CAP_USD = 50;
@@ -12,6 +12,8 @@ const HOUR_MS = 60 * 60 * 1000;
 /** The requester and approver recorded for scheduled runs. */
 export const AUTO_USER = 'auto';
 const ALL = '*';
+/** The operator's main wallet: where `/wallet harvest` pays unless another listed address is picked. */
+export const MAIN_PAYOUT = '0x88A177F34a005B25Cd52D76b1Cc1440E66069F9c';
 
 export interface AutoInvestTargetConfig {
   chain: InvestChain;
@@ -34,6 +36,8 @@ export interface AutoInvestConfig {
   /** Channel where scheduled runs are reported. */
   channel?: string;
   rpcUrls?: Partial<Record<InvestChain, string>>;
+  /** Further wallets `/wallet harvest` may pay when asked to (EVM addresses), besides the main wallet. */
+  payoutAddresses?: string[];
 }
 
 export interface AutoInvestOptions {
@@ -73,6 +77,7 @@ export class AutoInvestService {
   /** Swaps run one at a time, so two never share an account nonce. */
   private swapping: Promise<unknown> = Promise.resolve();
   private lastSkip = new Map<string, string>();
+  private payouts: string[];
 
   constructor(
     private store: WalletStore,
@@ -85,6 +90,7 @@ export class AutoInvestService {
     this.maxHops = config.maxHops ?? 3;
     this.slippageBps = config.maxSlippageBps ?? 100;
     this.impactBps = config.maxPriceImpactBps ?? 200;
+    this.payouts = [MAIN_PAYOUT, ...(config.payoutAddresses ?? [])];
     this.targets = new Map(
       Object.entries(config.targets ?? {}).map(([ticker, target]) => [ticker.toUpperCase(), { ticker: ticker.toUpperCase(), ...target }]),
     );
@@ -155,6 +161,30 @@ export class AutoInvestService {
     return this.store.createInvest(randomUUID(), terms, requestedBy, APPROVAL_TTL_MS);
   }
 
+  /** Quotes selling everything Disco holds of the ticker for USDC paid to a listed payout wallet, and stores it for approval. */
+  async requestHarvest(ticker: string, requestedBy: string, address?: string | null): Promise<InvestRecord> {
+    assertWalletUser(requestedBy, this.allowedUsers);
+    const { target, venue, payout } = this.resolveSell(ticker, address);
+    const tokens = await venue.holding(target);
+    if (tokens <= 0n) throw new WalletError(`Disco's wallet holds no ${target.ticker} on ${venue.name}.`);
+    const quote = await venue.quoteSell(target, tokens, this.slippageBps);
+    const hops = this.vet(quote, target, venue, this.maxHops, true);
+    if (quote.minOut <= 0n) throw new WalletError(`The ${target.ticker} held is worth too little to sell.`);
+    const terms: InvestTerms = {
+      ticker: target.ticker,
+      chain: target.chain,
+      token: target.address,
+      decimals: target.decimals,
+      amount: 0,
+      expectedOut: quote.expectedOut.toString(),
+      minOut: quote.minOut.toString(),
+      maxHops: this.maxHops,
+      hops,
+      sell: { tokens: tokens.toString(), payout },
+    };
+    return this.store.createInvest(randomUUID(), terms, requestedBy, APPROVAL_TTL_MS);
+  }
+
   cancel(id: string, userId: string): boolean {
     assertWalletUser(userId, this.allowedUsers);
     return this.store.cancelInvest(id);
@@ -182,15 +212,20 @@ export class AutoInvestService {
       if (claimed.requestedBy === AUTO_USER && this.paused) throw new WalletError('Scheduled buying was paused before this run started.');
       const { target, venue } = this.resolve(terms.ticker);
       if (target.address !== terms.token || target.chain !== terms.chain) throw new WalletError('The target changed after the quote.');
-      let quote = await venue.quote(target, amount, this.slippageBps);
+      const { sell } = terms;
+      const seller = sell ? this.resolveSell(terms.ticker, sell.payout) : null;
+      const tokens = BigInt(sell?.tokens ?? 0);
+      if (seller && (await seller.venue.holding(target)) < tokens) throw new WalletError(`Disco's wallet no longer holds the ${terms.ticker} that was quoted.`);
+      const requote = (slippageBps: number) => (seller ? seller.venue.quoteSell(target, tokens, slippageBps) : venue.quote(target, amount, slippageBps));
+      let quote = await requote(this.slippageBps);
       // Leave half the allowed slippage for the swap itself, and never go below the approved minimum.
       const room = quote.expectedOut > floor ? Number(((quote.expectedOut - floor) * 10_000n) / quote.expectedOut) - 1 : 0;
       const slippage = Math.min(Math.ceil(this.slippageBps / 2), room);
       if (slippage < 5) throw new WalletError('The price moved past the approved minimum. Nothing was signed.');
-      quote = await venue.quote(target, amount, slippage);
-      this.vet(quote, target, venue, terms.maxHops);
+      quote = await requote(slippage);
+      this.vet(quote, target, venue, terms.maxHops, Boolean(sell));
       if (quote.minOut < floor) throw new WalletError('The price moved past the approved minimum. Nothing was signed.');
-      const outcome = await venue.swap(target, amount, quote, floor, {
+      const hooks: SwapHooks = {
         signing: () => {
           if (signed) throw new WalletError('This swap was already signed once.');
           this.store.noteInvestSigning(id);
@@ -200,7 +235,10 @@ export class AutoInvestService {
           transaction = sent;
           this.store.noteInvestTransaction(id, sent);
         },
-      });
+      };
+      const outcome = seller
+        ? await seller.venue.sell(target, tokens, quote, floor, seller.payout, hooks)
+        : await venue.swap(target, amount, quote, floor, hooks);
       return { record: this.store.finishInvest(id, 'paid', outcome.transaction, outcome.received.toString()), detail: null };
     } catch (error) {
       const reverted = error instanceof SwapReverted;
@@ -263,6 +301,18 @@ export class AutoInvestService {
 
   formatRequest(record: InvestRecord): string {
     const { terms } = record;
+    if (terms.sell) {
+      return [
+        `**Sell ${formatToken(terms.sell.tokens, terms.decimals)} ${terms.ticker} on ${this.venues[terms.chain]?.name ?? terms.chain}?**`,
+        `Expected: ${formatUsd(Number(terms.expectedOut))} USDC, at least ${formatUsd(Number(terms.minOut))}.`,
+        `Paid to: \`${terms.sell.payout}\``,
+        `Token: \`${terms.token}\``,
+        `Route (${terms.hops.length} step${terms.hops.length === 1 ? '' : 's'}, one transaction):`,
+        ...terms.hops.map((hop) => `- ${hop}`),
+        `From: Disco's wallet. Requested by <@${record.requestedBy}>.`,
+        `Expires <t:${Math.floor(record.expiresAt / 1000)}:R>.`,
+      ].join('\n');
+    }
     const venue = this.venues[terms.chain];
     return [
       `**Buy ${terms.ticker} with ${formatUsd(terms.amount)} on ${venue?.name ?? terms.chain}?**`,
@@ -278,8 +328,13 @@ export class AutoInvestService {
   formatResult({ record, detail }: InvestResult): string {
     const { terms } = record;
     const venue = this.venues[terms.chain];
-    const headline =
-      record.status === 'paid'
+    const headline = terms.sell
+      ? record.status === 'paid'
+        ? `**Sold ${formatToken(terms.sell.tokens, terms.decimals)} ${terms.ticker} for ${formatUsd(Number(record.received ?? 0))} USDC, paid to \`${terms.sell.payout}\`.**`
+        : record.status === 'uncertain'
+          ? `**The sale of ${terms.ticker} was signed but not confirmed.** It may still go through. Check both wallets before harvesting again.`
+          : `**${terms.ticker} not sold.** Nothing moved.`
+      : record.status === 'paid'
         ? `**Bought ${formatToken(record.received ?? '0', terms.decimals)} ${terms.ticker} for ${formatUsd(terms.amount)}.**`
         : record.status === 'uncertain'
           ? `**The ${formatUsd(terms.amount)} swap into ${terms.ticker} was signed but not confirmed.** It may still go through. Check Disco's wallet before buying again.`
@@ -296,6 +351,10 @@ export class AutoInvestService {
 
   private summary(record: InvestRecord): string {
     const { terms } = record;
+    if (terms.sell) {
+      const sold = record.status === 'paid' ? `sold for ${formatUsd(Number(record.received ?? 0))}` : `sale ${record.status}`;
+      return `${terms.ticker} ${formatToken(terms.sell.tokens, terms.decimals)}: ${sold}`;
+    }
     const what = record.status === 'paid' ? `bought ${formatToken(record.received ?? '0', terms.decimals)}` : record.status;
     return `${terms.ticker} ${formatUsd(terms.amount)}: ${what}${record.requestedBy === AUTO_USER ? ' (auto)' : ''}`;
   }
@@ -333,12 +392,23 @@ export class AutoInvestService {
     return { target, venue };
   }
 
-  /** Checks a quote against the hop and price limits, and returns its hops as display lines. */
-  private vet(quote: Quote, target: InvestTarget, venue: Venue, maxHops: number): string[] {
+  /** `address` must be the main wallet or one listed in fleet.json; without it the main wallet is used. */
+  private resolveSell(ticker: string, address?: string | null): { target: InvestTarget; venue: SellVenue; payout: string } {
+    const { target, venue } = this.resolve(ticker);
+    if (!('sell' in venue)) throw new WalletError(`Harvesting is not available on ${venue.name} yet.`);
+    const wanted = address?.trim().toLowerCase();
+    const payout = wanted ? this.payouts.find((listed) => listed.toLowerCase() === wanted) : this.payouts[0];
+    if (!payout) throw new WalletError('That address is not an allowed payout wallet. Nothing can be sent to it.');
+    return { target, venue: venue as SellVenue, payout };
+  }
+
+  /** Checks a quote against the hop and price limits, and returns its hops as display lines. A sale runs from the target to USDC. */
+  private vet(quote: Quote, target: InvestTarget, venue: Venue, maxHops: number, selling = false): string[] {
     const fold = (address: string) => (target.chain === 'solana' ? address : address.toLowerCase());
     const hops = quote.hops.map((hop) => ({ ...hop, from: fold(hop.from), to: fold(hop.to) }));
-    if (hops[0]?.from !== fold(venue.usdc)) throw new WalletError('The quoted route does not start from USDC.');
-    const depth = hopDepth(hops, fold(target.address));
+    const [start, end] = selling ? [target.address, venue.usdc] : [venue.usdc, target.address];
+    if (hops[0]?.from !== fold(start)) throw new WalletError(`The quoted route does not start from ${selling ? target.ticker : 'USDC'}.`);
+    const depth = hopDepth(hops, fold(end));
     if (depth > maxHops) throw new WalletError(`The best route takes ${depth} hops, over the limit of ${maxHops}.`);
     if (quote.expectedOut <= 0n) throw new WalletError('The quote returns nothing.');
     if (quote.impactBps > this.impactBps) {

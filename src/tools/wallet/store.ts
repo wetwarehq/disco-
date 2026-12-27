@@ -52,6 +52,11 @@ export interface InvestTerms {
   maxHops: number;
   /** One line per market hop, e.g. `USDC → WETH (uniswapv3)`. */
   hops: string[];
+  /**
+   * Set when the run sells the target instead: `tokens` base units go, USDC is paid to `payout`.
+   * Then `amount` is 0, because nothing is spent, and the amounts out are USDC in millionths.
+   */
+  sell?: { tokens: string; payout: string };
 }
 
 export interface InvestRecord {
