@@ -216,7 +216,9 @@ export class ThreadSheafService {
       createdAt: ts,
       author: e.userName,
     };
-    const atoms = [...(existing?.atoms ?? []), newAtom].slice(-MAX_ATOMS_PER_THREAD);
+    const cutoff = ts - this.config.ttlDays * 24 * 60 * 60 * 1000;
+    const retainedAtoms = (existing?.atoms ?? []).filter((atom) => atom.createdAt >= cutoff);
+    const atoms = [...retainedAtoms, newAtom].slice(-MAX_ATOMS_PER_THREAD);
 
     // Aggregate exact nomenclature and pre-masked prose across retained atoms
     const mergedSymbols = new Set<string>();
