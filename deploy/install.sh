@@ -9,7 +9,7 @@ chmod 640 /etc/disco/env && chown root:disco /etc/disco/env
 docker build -t disco-pi -f deploy/Dockerfile.pi deploy
 rsync -a --delete --exclude node_modules --exclude .git --exclude data --exclude vendor/ ./ /opt/disco/
 chown -R disco:disco /opt/disco
-WATER_SHA=f62ba697e7c4e2341e2cab87ca614f99a6f9ff2a971a68090655d5158e6bcde
+WATER_SHA=f62ba697e7c4e2341e2cab87ca614f99a6f9ff2a971a68090655d5158e6bcde8
 WATER_DIR=/opt/disco/vendor/water
 mkdir -p /opt/disco/vendor
 if [ -d "$WATER_DIR/.git" ]; then
