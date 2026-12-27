@@ -1,10 +1,26 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { describe, expect, it, vi } from 'vitest';
-import { CHECK_PROMPT, CONFIRM_PROMPT, EXPLAIN_PROMPT } from '../src/tools/analyze-prompts.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHECK_PROMPT, CHECK_TOOLS_NOTE, CONFIRM_PROMPT, EXPLAIN_PROMPT } from '../src/tools/analyze-prompts.js';
 import { check, confirm, explain, extractUrl } from '../src/tools/analyze.js';
 import { fetchPublicText, nodeFetchForTest } from '../src/tools/fetch-url.js';
 import type { ParseResult } from '../src/tools/parse.js';
+import { RESEARCH_TOOLS_NOTE } from '../src/tools/research-agent.js';
+
+const { repoToolsMock, withRepoCheckoutMock } = vi.hoisted(() => ({
+  repoToolsMock: vi.fn(),
+  withRepoCheckoutMock: vi.fn(),
+}));
+
+vi.mock('../src/tools/repo-tools.js', () => ({
+  repoTools: repoToolsMock,
+  withRepoCheckout: withRepoCheckoutMock,
+}));
+
+beforeEach(() => {
+  repoToolsMock.mockReset();
+  withRepoCheckoutMock.mockReset();
+});
 
 function chatResponse(content: string): Response {
   return Response.json({ choices: [{ message: { content } }] });
@@ -74,6 +90,40 @@ describe('analyze tools', () => {
     ]);
     expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe('Bearer github-token');
     expect(parse).not.toHaveBeenCalled();
+  });
+
+  it('uses web search when a GitHub repository README is missing', async () => {
+    const calls: string[] = [];
+    let chatBody: Record<string, unknown> | undefined;
+    const readmeUrl = 'https://api.github.com/repos/acme/project/readme';
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === readmeUrl) return new Response('not found', { status: 404 });
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('Fallback explanation.');
+    }) as typeof fetch;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(
+        explain('Explain https://github.com/acme/project', {
+          apiKey: 'key',
+          model: 'conversation',
+          fetchFn,
+        }),
+      ).resolves.toEqual({ text: 'Fallback explanation.' });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    const messages = chatBody?.messages as { role: string; content: string }[];
+    expect(calls).toEqual([readmeUrl, 'https://openrouter.ai/api/v1/chat/completions']);
+    expect(messages[1]?.content).toContain(
+      'linked page could not be fetched directly; use web results for it.',
+    );
+    expect(messages[1]?.content).not.toContain('TARGET (repo:');
+    expect(chatBody).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
   });
 
   it('uses parsed Markdown for a URL in a sentence and returns its context without web search', async () => {
@@ -478,6 +528,137 @@ describe('analyze tools', () => {
     expect(chatBody).not.toHaveProperty('plugins');
   });
 
+  it('checks a GitHub pull request through a private checkout and repository tools', async () => {
+    const chatBodies: Record<string, unknown>[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://api.github.com/')) {
+        return new Headers(init?.headers).get('accept') === 'application/vnd.github.diff'
+          ? new Response('diff')
+          : Response.json({ title: 'A pull request', body: 'PR body' });
+      }
+      chatBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return chatResponse('### check: no issues found');
+    }) as typeof fetch;
+    const listTool = {
+      name: 'list_files',
+      description: 'List files',
+      parameters: { type: 'object' },
+      execute: async () => '',
+    };
+    repoToolsMock.mockReturnValue([listTool]);
+    withRepoCheckoutMock.mockImplementation(async (_repo, _opts, run) =>
+      run('/tmp/private-checkout', { env: {} }),
+    );
+
+    await expect(
+      check('https://github.com/org/repo/pull/27', {
+        apiKey: 'openrouter-key',
+        githubToken: 'github-secret',
+        model: 'openrouter/engineering-model',
+        workDir: '/tmp/analyze-work',
+        fetchFn,
+      }),
+    ).resolves.toEqual({ text: '### check: no issues found' });
+
+    expect(withRepoCheckoutMock).toHaveBeenCalledWith(
+      { owner: 'org', name: 'repo', pr: 27 },
+      { workDir: '/tmp/analyze-work', token: 'github-secret' },
+      expect.any(Function),
+    );
+    expect(repoToolsMock).toHaveBeenCalledWith('/tmp/private-checkout', { env: {} });
+    expect(chatBodies).toHaveLength(1);
+    expect(chatBodies[0]).toMatchObject({
+      model: 'engineering-model',
+      tools: [{ type: 'function', function: { name: 'list_files' } }],
+      usage: { include: true },
+    });
+    const messages = chatBodies[0]?.messages as { role: string; content: string }[];
+    expect(messages[0]).toEqual({ role: 'system', content: `${CHECK_PROMPT}\n\n${CHECK_TOOLS_NOTE}` });
+    expect(messages[1]?.content).toContain('TARGET (pr: org/repo#27):');
+    expect(chatBodies[0]).not.toHaveProperty('plugins');
+  });
+
+  it('checks a repository with a missing README through its checkout', async () => {
+    let chatBody: Record<string, unknown> | undefined;
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input) === 'https://api.github.com/repos/org/repo/readme') {
+        return new Response('not found', { status: 404 });
+      }
+      chatBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return chatResponse('### check: no issues found');
+    }) as typeof fetch;
+    const listTool = {
+      name: 'list_files',
+      description: 'List files',
+      parameters: { type: 'object' },
+      execute: async () => '',
+    };
+    repoToolsMock.mockReturnValue([listTool]);
+    withRepoCheckoutMock.mockImplementation(async (_repo, _opts, run) =>
+      run('/tmp/private-checkout', { env: {} }),
+    );
+
+    await expect(
+      check('https://github.com/org/repo', {
+        apiKey: 'key',
+        model: 'engineering',
+        workDir: '/tmp/analyze-work',
+        fetchFn,
+      }),
+    ).resolves.toEqual({ text: '### check: no issues found' });
+
+    expect(withRepoCheckoutMock).toHaveBeenCalledWith(
+      { owner: 'org', name: 'repo' },
+      { workDir: '/tmp/analyze-work' },
+      expect.any(Function),
+    );
+    expect(repoToolsMock).toHaveBeenCalledWith('/tmp/private-checkout', { env: {} });
+    expect(chatBody).toMatchObject({
+      model: 'engineering',
+      tools: [{ type: 'function', function: { name: 'list_files' } }],
+    });
+  });
+
+  it('falls back to the direct checker when creating a repository checkout fails', async () => {
+    const chatBodies: Record<string, unknown>[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://api.github.com/')) {
+        return new Headers(init?.headers).get('accept') === 'application/vnd.github.diff'
+          ? new Response('diff')
+          : Response.json({ title: 'A pull request', body: 'PR body' });
+      }
+      chatBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return chatResponse('Fallback review');
+    }) as typeof fetch;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    withRepoCheckoutMock.mockRejectedValue(new Error('clone failed'));
+
+    try {
+      await expect(
+        check('https://github.com/org/repo/pull/27', {
+          apiKey: 'openrouter-key',
+          model: 'engineering-model',
+          workDir: '/tmp/analyze-work',
+          fetchFn,
+        }),
+      ).resolves.toEqual({ text: 'Fallback review' });
+      expect(errorSpy).toHaveBeenCalledWith('engineering agent failed, falling back', {
+        error: 'clone failed',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(chatBodies).toHaveLength(1);
+    expect(chatBodies[0]?.messages).toEqual([
+      { role: 'system', content: CHECK_PROMPT },
+      expect.objectContaining({ role: 'user' }),
+    ]);
+    expect(chatBodies[0]).not.toHaveProperty('tools');
+  });
+
   it('checks a parsed URL as a page target and returns context', async () => {
     let chatBody: Record<string, unknown> | undefined;
     const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
@@ -528,12 +709,52 @@ describe('analyze tools', () => {
     const messages = chatBody?.messages as { role: string; content: string }[];
     expect(chatBody).toMatchObject({
       model: 'planning-model',
-      temperature: 0,
       plugins: [{ id: 'web', max_results: 8 }],
     });
-    expect(messages[0]).toEqual({ role: 'system', content: CONFIRM_PROMPT });
+    expect(messages[0]).toEqual({ role: 'system', content: `${CONFIRM_PROMPT}\n\n${RESEARCH_TOOLS_NOTE}` });
     expect(messages[1]?.content).toContain('CLAIM: Neural systems improve planning\nDATE: 2025-10-02\n\nSOURCES:');
     expect(messages[1]?.content).toContain('[arXiv 2401.12345] A relevant paper');
+    expect(chatBody).toHaveProperty('usage', { include: true });
+    expect(chatBody).toHaveProperty('tools');
+  });
+
+  it('falls back to direct confirmation when the agent request fails', async () => {
+    const chatBodies: Record<string, unknown>[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(`<feed>${atomEntry('2401.12345', 'A relevant paper', 'Evidence.')}</feed>`);
+      }
+      chatBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return chatBodies.length === 1
+        ? new Response('', { status: 500 })
+        : chatResponse('Fallback confirmation');
+    }) as typeof fetch;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(
+        confirm('Neural systems improve planning', {
+          apiKey: 'openrouter-key',
+          model: 'planning-model',
+          fetchFn,
+        }),
+      ).resolves.toEqual({ text: 'Fallback confirmation' });
+      expect(errorSpy).toHaveBeenCalledWith('research agent failed, falling back', {
+        error: 'OpenRouter 500',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(chatBodies).toHaveLength(2);
+    const agentMessages = chatBodies[0]?.messages as { role: string; content: string }[];
+    const fallbackMessages = chatBodies[1]?.messages as { role: string; content: string }[];
+    expect(agentMessages[0]).toEqual({ role: 'system', content: `${CONFIRM_PROMPT}\n\n${RESEARCH_TOOLS_NOTE}` });
+    expect(chatBodies[0]).toHaveProperty('tools');
+    expect(fallbackMessages[0]).toEqual({ role: 'system', content: CONFIRM_PROMPT });
+    expect(chatBodies[1]).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
+    expect(chatBodies[1]).not.toHaveProperty('tools');
   });
 
   it('prepends a cited parsed page to confirmation sources and returns context', async () => {
