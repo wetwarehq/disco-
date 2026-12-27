@@ -8,6 +8,7 @@ import { routeIndex, selectNodes, SpecbaseCache } from '../context/specbase.js';
 import type { Envelope } from '../envelope.js';
 import { classify } from '../router/classify.js';
 import type { Route } from '../router/rules.js';
+import type { ThreadSheafService } from '../sheaf/index.js';
 import { DEFAULT_SPEC_OWNERS, type FleetConfig, type Runtime } from './config.js';
 
 export function specbaseRefreshMs(token?: string): number {
@@ -18,11 +19,13 @@ export class ContextGate {
   private specbases: SpecbaseCache;
   private runtimeRepos: OwnerRepos;
   private linear: LinearDigest | null;
+  private sheaf: ThreadSheafService | null;
 
   constructor(
     private rt: Runtime,
     fleet: FleetConfig,
     fetchFn: typeof fetch = fetch,
+    sheaf: ThreadSheafService | null = null,
   ) {
     this.specbases = new SpecbaseCache(
       new GitHubReader(rt.githubToken, fetchFn),
@@ -42,6 +45,7 @@ export class ContextGate {
           })
         : null;
     this.fetchFn = fetchFn;
+    this.sheaf = sheaf;
   }
   private fetchFn: typeof fetch;
 
@@ -73,6 +77,13 @@ export class ContextGate {
       runtimeSections.push([...selectNodes(b, e.text, ids), routeIndex(b)].filter(Boolean).join('\n\n'));
     }
     const issues = this.linear ? await this.linear.issues().then((all) => formatIssues(selectIssues(all, e.text))).catch(() => '') : '';
+    const sheafContext =
+      this.sheaf && !e.ephemeral
+        ? await this.sheaf
+            .mutualContext(e)
+            .then((res) => res.markdown)
+            .catch(() => '')
+        : '';
     const runtimeContext = runtimeSections.length ? `Runtime specs:\n${runtimeSections.join('\n\n')}` : '';
     const escapeTurnContextTags = (value: string) => value.replace(/<(\/?)turn-context/gi, '&lt;$1turn-context');
     const parsedPageContext = e.context
@@ -84,7 +95,10 @@ export class ContextGate {
       routeIndexes: staticBases.map(routeIndex),
       nodes,
       issues,
-      budgetedContext: runtimeContext ? [runtimeContext] : [],
+      budgetedContext: [
+        ...(runtimeContext ? [runtimeContext] : []),
+        ...(sheafContext ? [sheafContext] : []),
+      ],
       turnContext: [
         ...(e.ephemeral
           ? [
