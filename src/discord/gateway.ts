@@ -13,6 +13,7 @@ import {
   ModalBuilder,
   PermissionFlagsBits,
   Partials,
+  ReactionType,
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
@@ -1587,9 +1588,30 @@ export class BotClient {
         : (emoji.name ?? emoji.toString());
       let users: string[] | undefined;
       if (includeUsers) {
-        const fetchedUsers = await reaction.users.fetch({ limit: 25 }).catch(() => null);
-        if (fetchedUsers) {
-          users = [...fetchedUsers.values()].map((u) => u.username);
+        const names = new Set<string>();
+        const hasNormal = reaction.countDetails ? reaction.countDetails.normal > 0 : true;
+        const hasBurst = (reaction.countDetails?.burst ?? 0) > 0;
+        let fetchedAny = false;
+        if (hasNormal) {
+          const normalUsers = await reaction.users
+            .fetch({ type: ReactionType.Normal, limit: 25 })
+            .catch(() => null);
+          if (normalUsers) {
+            fetchedAny = true;
+            for (const u of normalUsers.values()) names.add(u.username);
+          }
+        }
+        if (hasBurst) {
+          const burstUsers = await reaction.users
+            .fetch({ type: ReactionType.Burst, limit: 25 })
+            .catch(() => null);
+          if (burstUsers) {
+            fetchedAny = true;
+            for (const u of burstUsers.values()) names.add(u.username);
+          }
+        }
+        if (fetchedAny) {
+          users = [...names];
         }
       }
       results.push({

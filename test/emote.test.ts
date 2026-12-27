@@ -241,9 +241,14 @@ describe('BotClient read-write emojis & /emote command', () => {
     const reactionEntry = {
       emoji: { id: null, name: '🪩', animated: false, toString: () => '🪩' },
       count: 2,
+      countDetails: { normal: 1, burst: 1 },
       me: true,
       users: {
-        fetch: vi.fn(async () => new Map([['1', { username: 'mc' }]])),
+        fetch: vi.fn(async (opts?: { type?: number }) =>
+          opts?.type === 1
+            ? new Map([['2', { username: 'superfan' }]])
+            : new Map([['1', { username: 'mc' }]]),
+        ),
         remove: removeUser,
       },
     };
@@ -265,7 +270,7 @@ describe('BotClient read-write emojis & /emote command', () => {
 
     const reactions = await bot.getMessageReactions('444444444444444444', '333333333333333333', true);
     expect(reactions).toEqual([
-      { emoji: '🪩', id: null, name: '🪩', animated: false, count: 2, me: true, users: ['mc'] },
+      { emoji: '🪩', id: null, name: '🪩', animated: false, count: 2, me: true, users: ['mc', 'superfan'] },
     ]);
 
     const added = await bot.reactToMessage('444444444444444444', '333333333333333333', '🪩');
