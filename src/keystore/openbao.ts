@@ -138,8 +138,13 @@ export async function waitForOpenBaoReady(config: OpenBaoConfig): Promise<void> 
 
   let lastReason = 'unreachable';
   while (true) {
+    const remainingMs = deadline - Date.now();
     try {
-      const response = await fetcher(url, { method: 'GET', headers: baseHeaders(config) });
+      const response = await fetcher(url, {
+        method: 'GET',
+        headers: baseHeaders(config),
+        signal: AbortSignal.timeout(Math.max(1, remainingMs)),
+      });
       // 200 = initialized & unsealed & active, 429 = unsealed & standby, 472/473 = DR/perf standby
       if (response.status === 200 || response.status === 429 || response.status === 472 || response.status === 473) {
         return;
@@ -152,10 +157,11 @@ export async function waitForOpenBaoReady(config: OpenBaoConfig): Promise<void> 
       if (error instanceof Error && error.message.startsWith('openbao is not initialized')) throw error;
       lastReason = error instanceof Error ? error.message : String(error);
     }
-    if (Date.now() >= deadline) {
+    const sleepMs = Math.min(pollMs, deadline - Date.now());
+    if (sleepMs <= 0) {
       throw new Error(`openbao not ready at ${config.addr}: ${lastReason}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
   }
 }
 
