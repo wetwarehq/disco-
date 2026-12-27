@@ -1301,6 +1301,16 @@ export class BotClient {
         });
         return;
       }
+      if (sub === 'tunnel' || sub === 'terminal') {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+          await interaction.reply({
+            content: 'Only server managers (`Manage Server`) can start bore tunnels or sshx terminals.',
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+      }
       if (sub === 'tunnel') {
         await interaction.deferReply();
         const port = interaction.options.getInteger('port', true);
