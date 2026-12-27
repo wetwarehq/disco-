@@ -646,7 +646,8 @@ async function run(job: Job): Promise<void> {
     let activeRoom = e.ephemeral
       ? null
       : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
-    if ((!activeRoom || activeRoom.status !== 'active') && !e.ephemeral && parsed.delegations.length > 0 && ensemble.isEnabled()) {
+    const hadActiveRoom = Boolean(activeRoom && activeRoom.status === 'active');
+    if (!e.ephemeral && parsed.delegations.length > 0 && ensemble.isEnabled()) {
       try {
         activeRoom = ensemble.ensureRoom({
           channelId: e.parentChannelId,
@@ -654,7 +655,9 @@ async function run(job: Job): Promise<void> {
           topic: e.text.slice(0, 300),
           createdBy: e.bot,
         });
-        if (activeRoom) log('ensemble room auto-started', { room: activeRoom.id, bot: e.bot, channel: e.parentChannelId });
+        if (activeRoom && !hadActiveRoom) {
+          log('ensemble room auto-started', { room: activeRoom.id, bot: e.bot, channel: e.parentChannelId });
+        }
       } catch (error) {
         log('ensemble background room failed', { error: error instanceof Error ? error.message : String(error) });
       }
