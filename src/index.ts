@@ -23,7 +23,7 @@ import {
   explain as analyzeExplain,
   type AnalyzeRunners,
 } from './tools/analyze.js';
-import { makeImage, renderImagePrompt, type ImageInput } from './tools/image.js';
+import { makeImage, renderImagePrompt, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
@@ -641,6 +641,21 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
               if (!bot) throw new Error(`unknown prompt book bot: ${botName}`);
               return bot.postRenderedImage(channelId, content, image);
             },
+            video: async (prompt, style) => {
+              if (!videoRunner) throw new Error('video needs OPENROUTER_API_KEY');
+              return videoRunner({ text: stripMidjourneyFlags(prompt), style });
+            },
+            publishVideo: async (bytes) => {
+              if (!publishVideo) throw new Error('video publishing is disabled');
+              return publishVideo(bytes);
+            },
+            postVideo: (botName, channelId, result, url) => {
+              const bot = bots.get(botName);
+              if (!bot) throw new Error(`unknown prompt book bot: ${botName}`);
+              return bot.postPromptBookVideo(channelId, result, url);
+            },
+            reserveVideoSlot: () => BotClient.reserveVideoSlot(),
+            releaseVideoSlot: () => BotClient.releaseVideoSlot(),
           },
         }
       : {}),
