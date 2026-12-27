@@ -2289,6 +2289,15 @@ export class BotClient {
         await show(autoinvest.formatRequest(run), [], investButtons(run.id));
         return;
       }
+      if (sub === 'balance') {
+        await show(await this.wallet.chains.balances(interaction.options.getString('chain')));
+        return;
+      }
+      if (sub === 'receive') {
+        const found = this.wallet.chains.receive(interaction.options.getString('chain'));
+        await show(found.map(({ chain, address }) => `**${chain}**: \`${address}\``).join('\n'));
+        return;
+      }
       if (sub === 'status') {
         const info = await this.wallet.status(interaction.user.id);
         await show(info ? formatWalletInfo(info) : 'No wallet is linked. Run `/wallet connect`.');

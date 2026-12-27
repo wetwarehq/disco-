@@ -66,6 +66,7 @@ const walletService = new WalletService({
   },
   autoinvest: fleet.integrations?.wallet?.autoinvest,
   solanaKey: rt.discoWalletSolanaKey,
+  chains: fleet.integrations?.wallet?.chains,
   createClient: createWalletConnectClient({
     projectId: rt.walletConnectProjectId,
     origin: rt.walletConnectOrigin ?? 'https://getwetware.xyz',

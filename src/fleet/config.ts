@@ -9,6 +9,7 @@ import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 
 import type { AutoInvestConfig } from '../tools/wallet/autoinvest/index.js';
+import { validateChains, type ChainConfig } from '../tools/wallet/chains.js';
 
 export interface WalletIntegrationConfig {
   /** Discord user IDs that may use /wallet; nobody when empty. Add a bot's ID to let it request payments. */
@@ -19,6 +20,8 @@ export interface WalletIntegrationConfig {
   maxDailyUsd?: number;
   /** Buys allowlisted tickers with USDC through `/wallet autoinvest`; off without targets. */
   autoinvest?: AutoInvestConfig;
+  /** Extra chains for `/wallet balance` and `/wallet receive`, beside base, polygon and solana. */
+  chains?: Record<string, ChainConfig>;
 }
 
 export type TaskModels = Partial<Record<Task, string>>;
@@ -365,6 +368,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     }
   }
   validateAutoInvest(walletIntegration?.autoinvest, walletIntegration?.maxPaymentUsd ?? 50);
+  validateChains(walletIntegration?.chains);
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
     ...(eventsChannelId !== undefined || linearUsers !== undefined
