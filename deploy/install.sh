@@ -13,20 +13,20 @@ WATER_SHA=f62ba697e7c4e2341e2cab87ca614f99a6f9ff2a971a68090655d5158e6bcde8
 WATER_DIR=/opt/disco/vendor/water
 mkdir -p /opt/disco/vendor
 if [ -d "$WATER_DIR/.git" ]; then
-  if [ "$(git -C "$WATER_DIR" rev-parse HEAD)" != "$WATER_SHA" ]; then
-    [ -z "$(git -C "$WATER_DIR" status --porcelain --untracked-files=all)" ] || {
+  if [ "$(git -c safe.directory="$WATER_DIR" -C "$WATER_DIR" rev-parse HEAD)" != "$WATER_SHA" ]; then
+    [ -z "$(git -c safe.directory="$WATER_DIR" -C "$WATER_DIR" status --porcelain --untracked-files=all)" ] || {
       echo "water checkout has local changes: $WATER_DIR" >&2
       exit 1
     }
-    git -C "$WATER_DIR" fetch --depth 1 origin "$WATER_SHA"
-    git -C "$WATER_DIR" checkout --detach "$WATER_SHA"
+    git -c safe.directory="$WATER_DIR" -C "$WATER_DIR" fetch --depth 1 origin "$WATER_SHA"
+    git -c safe.directory="$WATER_DIR" -C "$WATER_DIR" checkout --detach "$WATER_SHA"
   fi
 elif [ -e "$WATER_DIR" ]; then
   echo "water path exists but is not a Git checkout: $WATER_DIR" >&2
   exit 1
 else
-  git clone --no-checkout https://github.com/wetwareorg/water.git "$WATER_DIR"
-  git -C "$WATER_DIR" checkout --detach "$WATER_SHA"
+  git -c safe.directory="$WATER_DIR" clone --no-checkout https://github.com/wetwareorg/water.git "$WATER_DIR"
+  git -c safe.directory="$WATER_DIR" -C "$WATER_DIR" checkout --detach "$WATER_SHA"
 fi
 chown -R root:root /opt/disco/vendor
 chmod -R a-w /opt/disco/vendor
