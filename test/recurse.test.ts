@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Envelope } from '../src/envelope.js';
 import { blake3 } from '../src/ledger/blake3.js';
 import { join as joinGraph, parseRecord } from '../src/ledger/git1.js';
+import type { BuildReservation, BuildRequest } from '../src/tools/build.js';
 import { RecurseService, slugify, writeGit1Ledger, writeLessonHistory } from '../src/tools/recurse.js';
 
 const directories: string[] = [];
@@ -97,7 +98,12 @@ describe('RecurseService', () => {
       apiKey: 'test',
       researchModel: 'test/model',
       conversationModel: 'test/model',
-      builds: { preflight: () => null, start },
+      builds: {
+        preflight: () => null,
+        reserve: () => ({ status: 'reserved', reservation: Symbol('test') }),
+        releaseReservation: vi.fn(),
+        start,
+      },
       check: vi.fn(async () => ({ text: '' })),
       fetchFn: fetchFn as unknown as typeof fetch,
     });
@@ -114,5 +120,236 @@ describe('RecurseService', () => {
     expect(result).toEqual({ status: 'temp' });
     expect(fetchFn).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it('returns busy for an overlapping research run and transfers the build reservation', async () => {
+    let resolveChat!: (response: Response) => void;
+    let notifyChatStarted!: () => void;
+    const chatResponse = new Promise<Response>((resolve) => {
+      resolveChat = resolve;
+    });
+    const chatStarted = new Promise<void>((resolve) => {
+      notifyChatStarted = resolve;
+    });
+    const spec = '# Skills\n\n## Sources\nhttps://antigravity.google/docs\n';
+    const reservation = Symbol('recurse-build');
+    const buildStart = vi.fn(
+      async (_request: BuildRequest, _ack: () => Promise<unknown>, _token?: BuildReservation) =>
+        ({ status: 'started' as const }),
+    );
+    const reserve = vi.fn(() => ({ status: 'reserved' as const, reservation }));
+    const releaseReservation = vi.fn();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://openrouter.ai/api/v1/chat/completions') {
+        notifyChatStarted();
+        return chatResponse;
+      }
+      return new Response(null, { status: 404 });
+    });
+    const fetchFn = fetchMock as typeof fetch;
+    const service = new RecurseService({
+      apiKey: 'test',
+      researchModel: 'test/model',
+      conversationModel: 'test/model',
+      builds: {
+        preflight: () => null,
+        reserve,
+        releaseReservation,
+        start: buildStart,
+      },
+      check: vi.fn(async () => ({ text: '' })),
+      fetchFn,
+    });
+    const request = {
+      feature: 'skills',
+      source: 'antigravity' as const,
+      username: 'tester',
+      channelId: 'channel',
+      envelope: { ephemeral: false, voice: false, parentChannelId: 'channel' } as unknown as Envelope,
+    };
+    const openThread = vi.fn(async () => ({ channelId: 'thread', send: vi.fn(async () => {}) }));
+
+    const first = service.start(request, openThread);
+    await chatStarted;
+    await expect(service.start(request, openThread)).resolves.toEqual({ status: 'busy' });
+    expect(reserve).toHaveBeenCalledOnce();
+    expect(
+      fetchMock.mock.calls.filter(([input]) => String(input) === 'https://openrouter.ai/api/v1/chat/completions'),
+    )
+      .toHaveLength(1);
+
+    resolveChat(
+      Response.json({
+        choices: [{ message: { content: spec } }],
+        usage: { cost: 0.12 },
+      }),
+    );
+    await expect(first).resolves.toEqual({ status: 'started' });
+    expect(buildStart.mock.calls[0]?.[2]).toBe(reservation);
+    expect(releaseReservation).toHaveBeenCalledWith(reservation);
+    expect(openThread).toHaveBeenCalledOnce();
+  });
+
+  it('logs research-loop failure and reports fallback metadata', async () => {
+    const spec = '# Skills\n\n## Sources\nhttps://antigravity.google/docs';
+    let chatCalls = 0;
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://openrouter.ai/api/v1/chat/completions') {
+        chatCalls += 1;
+        if (chatCalls === 1) return Response.json({ error: 'failed' }, { status: 502 });
+        return Response.json({
+          choices: [{ message: { content: spec } }],
+          usage: { cost: 0.08 },
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const log = vi.fn();
+    const buildStart = vi.fn(
+      async (_request: BuildRequest, _ack: () => Promise<unknown>, _token?: BuildReservation) =>
+        ({ status: 'started' as const }),
+    );
+    const researchResult = vi.fn();
+    const service = new RecurseService({
+      apiKey: 'test-secret',
+      researchModel: 'test/model',
+      conversationModel: 'test/model',
+      builds: {
+        preflight: () => null,
+        reserve: () => ({ status: 'reserved', reservation: Symbol('recurse-build') }),
+        releaseReservation: vi.fn(),
+        start: buildStart,
+      },
+      check: vi.fn(async () => ({ text: '' })),
+      fetchFn,
+      log,
+      onResearchResult: researchResult,
+    });
+    const openThread = vi.fn(async () => ({ channelId: 'thread', send: vi.fn(async () => {}) }));
+    const result = await service.start(
+      {
+        feature: 'skills',
+        source: 'antigravity',
+        username: 'tester',
+        channelId: 'channel',
+        envelope: { ephemeral: false, voice: false, parentChannelId: 'channel' } as unknown as Envelope,
+      },
+      openThread,
+    );
+
+    expect(result).toEqual({ status: 'started' });
+    expect(log).toHaveBeenCalledWith('recurse research loop failed', { error: 'OpenRouter 502' });
+    expect(JSON.stringify(log.mock.calls)).not.toContain(spec);
+    expect(researchResult).toHaveBeenCalledWith({
+      spec,
+      research: { costUsd: 0.08, steps: 1, fellBack: true },
+    });
+    expect(openThread).toHaveBeenCalledWith(
+      'recurse-skills',
+      expect.any(String),
+      spec,
+      { costUsd: 0.08, steps: 1, fellBack: true },
+    );
+  });
+
+  it('reports the exact 24,000-character spec limit', async () => {
+    const spec = 'x'.repeat(24_001);
+    const reservation = Symbol('recurse-build');
+    const buildStart = vi.fn(
+      async (_request: BuildRequest, _ack: () => Promise<unknown>, _token?: BuildReservation) =>
+        ({ status: 'started' as const }),
+    );
+    const releaseReservation = vi.fn();
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://openrouter.ai/api/v1/chat/completions') {
+        return Response.json({ choices: [{ message: { content: spec } }], usage: { cost: 0.12 } });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const openThread = vi.fn(async () => ({ channelId: 'thread', send: vi.fn(async () => {}) }));
+    const service = new RecurseService({
+      apiKey: 'test',
+      researchModel: 'test/model',
+      conversationModel: 'test/model',
+      builds: {
+        preflight: () => null,
+        reserve: () => ({ status: 'reserved', reservation }),
+        releaseReservation,
+        start: buildStart,
+      },
+      check: vi.fn(async () => ({ text: '' })),
+      fetchFn,
+    });
+
+    await expect(
+      service.start(
+        {
+          feature: 'skills',
+          source: 'antigravity',
+          username: 'tester',
+          channelId: 'channel',
+          envelope: { ephemeral: false, voice: false, parentChannelId: 'channel' } as unknown as Envelope,
+        },
+        openThread,
+      ),
+    ).resolves.toEqual({
+      status: 'invalid',
+      error: 'research spec exceeded 24,000 characters (24001)',
+    });
+    expect(openThread).not.toHaveBeenCalled();
+    expect(buildStart).not.toHaveBeenCalled();
+    expect(releaseReservation).toHaveBeenCalledWith(reservation);
+  });
+
+  it('returns a distinct empty-spec error after an empty fallback response', async () => {
+    let chatCalls = 0;
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://openrouter.ai/api/v1/chat/completions') {
+        chatCalls += 1;
+        if (chatCalls === 1) return Response.json({ error: 'failed' }, { status: 502 });
+        return Response.json({
+          choices: [{ message: { content: '' } }],
+          usage: { cost: 0.04 },
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const researchResult = vi.fn();
+    const buildStart = vi.fn(
+      async (_request: BuildRequest, _ack: () => Promise<unknown>, _token?: BuildReservation) =>
+        ({ status: 'started' as const }),
+    );
+    const service = new RecurseService({
+      apiKey: 'test',
+      researchModel: 'test/model',
+      conversationModel: 'test/model',
+      builds: {
+        preflight: () => null,
+        reserve: () => ({ status: 'reserved', reservation: Symbol('recurse-build') }),
+        releaseReservation: vi.fn(),
+        start: buildStart,
+      },
+      check: vi.fn(async () => ({ text: '' })),
+      fetchFn,
+      onResearchResult: researchResult,
+    });
+
+    await expect(
+      service.start(
+        {
+          feature: 'skills',
+          source: 'antigravity',
+          username: 'tester',
+          channelId: 'channel',
+          envelope: { ephemeral: false, voice: false, parentChannelId: 'channel' } as unknown as Envelope,
+        },
+        vi.fn(),
+      ),
+    ).resolves.toEqual({ status: 'invalid', error: 'research spec was empty' });
+    expect(researchResult).toHaveBeenCalledWith({
+      spec: '',
+      research: { costUsd: 0.04, steps: 1, fellBack: true },
+    });
+    expect(buildStart).not.toHaveBeenCalled();
   });
 });

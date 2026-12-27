@@ -42,6 +42,12 @@ export type BuildStartResult =
   | { status: 'unconfigured' }
   | { status: 'disallowed'; allowed: string[] };
 
+export type BuildReservation = symbol;
+
+export type BuildReservationResult =
+  | { status: 'reserved'; reservation: BuildReservation }
+  | Exclude<BuildStartResult, { status: 'started' }>;
+
 export interface BuildDeps {
   runtime: Runtime;
   fleet: FleetConfig;
@@ -171,6 +177,7 @@ async function githubJson(
 
 export class GitHubBuilds {
   private running = false;
+  private reservation: BuildReservation | null = null;
 
   constructor(private deps: BuildDeps) {}
 
@@ -178,18 +185,39 @@ export class GitHubBuilds {
     return this.deps.fleet.integrations?.github?.repos ?? this.deps.fleet.defaults.specbases;
   }
 
-  preflight(repo: string): Exclude<BuildStartResult, { status: 'started' }> | null {
+  preflight(
+    repo: string,
+    reservation?: BuildReservation,
+  ): Exclude<BuildStartResult, { status: 'started' }> | null {
     const allowed = this.allowedRepos();
     if (!isGitHubRepo(repo) || !allowed.includes(repo)) return { status: 'disallowed', allowed };
     if (!this.deps.runtime.githubToken || !this.deps.runtime.frontendSandboxImage) return { status: 'unconfigured' };
-    if (this.running) return { status: 'busy' };
+    if (this.running || (this.reservation && this.reservation !== reservation)) return { status: 'busy' };
     return null;
   }
 
-  async start(request: BuildRequest, acknowledge: () => Promise<unknown>): Promise<BuildStartResult> {
-    const preflight = this.preflight(request.repo);
+  reserve(repo: string): BuildReservationResult {
+    const preflight = this.preflight(repo);
     if (preflight) return preflight;
+    const reservation = Symbol('github-build');
+    this.reservation = reservation;
+    return { status: 'reserved', reservation };
+  }
 
+  releaseReservation(reservation: BuildReservation): void {
+    if (this.reservation === reservation) this.reservation = null;
+  }
+
+  async start(
+    request: BuildRequest,
+    acknowledge: () => Promise<unknown>,
+    reservation?: BuildReservation,
+  ): Promise<BuildStartResult> {
+    const preflight = this.preflight(request.repo, reservation);
+    if (preflight) return preflight;
+    if (reservation && this.reservation !== reservation) return { status: 'busy' };
+
+    if (reservation) this.reservation = null;
     this.running = true;
     try {
       await acknowledge();

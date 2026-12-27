@@ -5,7 +5,7 @@ import { runAgentLoop, untrusted } from '../agent/loop.js';
 import { GitHubReader } from '../context/github.js';
 import { loadSpecbase, routeIndex, selectNodes } from '../context/specbase.js';
 import type { Envelope } from '../envelope.js';
-import type { BuildStartResult, GitHubBuilds } from './build.js';
+import type { BuildReservation, BuildStartResult, GitHubBuilds } from './build.js';
 import { blake3 } from '../ledger/blake3.js';
 import {
   buildRecord,
@@ -32,7 +32,7 @@ import {
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_REPO = 'wetwareorg/web';
-const SPEC_LIMIT = 12_000;
+const SPEC_LIMIT = 24_000;
 const SEED_URLS = {
   antigravity: ['https://antigravity.google/docs', 'https://antigravity.google/docs/cli'],
   'prime-intellect': [
@@ -65,8 +65,10 @@ export interface RecurseDeps {
   alphaxivApiKey?: string;
   fetchFn?: typeof fetch;
   parse?: ResearchDeps['parse'];
-  builds: Pick<GitHubBuilds, 'start' | 'preflight'>;
+  builds: Pick<GitHubBuilds, 'start' | 'preflight' | 'reserve' | 'releaseReservation'>;
   check: (prUrl: string) => Promise<ParsedTextResult>;
+  log?: (message: string, extra: Record<string, unknown>) => void;
+  onResearchResult?: (result: { spec: string; research: ResearchMetadata }) => void;
   nameThread?: (subject: string) => Promise<string>;
 }
 
@@ -148,8 +150,18 @@ async function directModel(
   if (!response.ok) throw new Error(`OpenRouter ${response.status}`);
   const data = (await response.json()) as DirectResponse;
   const text = data.choices?.[0]?.message?.content;
-  if (typeof text !== 'string' || !text.trim()) throw new Error('empty OpenRouter response');
-  return { text: text.trim(), costUsd: typeof data.usage?.cost === 'number' ? data.usage.cost : 0 };
+  return {
+    text: typeof text === 'string' ? text.trim() : '',
+    costUsd: typeof data.usage?.cost === 'number' ? data.usage.cost : 0,
+  };
+}
+
+function redactedError(error: unknown, secrets: (string | undefined)[]): string {
+  let message = error instanceof Error ? error.message : String(error);
+  for (const secret of secrets) {
+    if (secret) message = message.replaceAll(secret, '[REDACTED]');
+  }
+  return message.replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]');
 }
 
 function lessonLine(
@@ -301,6 +313,7 @@ export async function writeGit1Ledger(
 
 export class RecurseService {
   private fetchFn: typeof fetch;
+  private running = false;
 
   constructor(private deps: RecurseDeps) {
     this.fetchFn = deps.fetchFn ?? fetch;
@@ -312,6 +325,16 @@ export class RecurseService {
 
   async start(request: RecurseRequest, openThread: RecurseThreadOpener): Promise<RecurseResult> {
     if (request.tempMode || request.envelope.ephemeral || request.envelope.voice) return { status: 'temp' };
+    if (this.running) return { status: 'busy' };
+    this.running = true;
+    try {
+      return await this.startExclusive(request, openThread);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async startExclusive(request: RecurseRequest, openThread: RecurseThreadOpener): Promise<RecurseResult> {
     const feature = request.feature.trim();
     if (!feature || feature.length > 500) return { status: 'invalid', error: 'feature must be 1–500 characters' };
     if (!Object.hasOwn(SEED_URLS, request.source)) return { status: 'invalid', error: 'invalid source' };
@@ -319,7 +342,30 @@ export class RecurseService {
     const repo = request.repo?.trim() || DEFAULT_REPO;
     const preflight = this.preflight(repo);
     if (preflight) return preflight;
+    const reserved = this.deps.builds.reserve(repo);
+    if (reserved.status !== 'reserved') return reserved;
+    try {
+      return await this.runResearchAndBuild(
+        request,
+        openThread,
+        feature,
+        source,
+        repo,
+        reserved.reservation,
+      );
+    } finally {
+      this.deps.builds.releaseReservation(reserved.reservation);
+    }
+  }
 
+  private async runResearchAndBuild(
+    request: RecurseRequest,
+    openThread: RecurseThreadOpener,
+    feature: string,
+    source: RecurseSource,
+    repo: string,
+    reservation: BuildReservation,
+  ): Promise<RecurseResult> {
     const slug = slugify(feature);
     const namePromise = this.deps.nameThread
       ? this.deps.nameThread(`${feature} ${SOURCE_NAMES[source]}`)
@@ -370,7 +416,12 @@ export class RecurseService {
       });
       spec = result.text.trim();
       research = { costUsd: result.costUsd, steps: result.steps, fellBack: false };
-    } catch {
+    } catch (error) {
+      try {
+        this.deps.log?.('recurse research loop failed', {
+          error: redactedError(error, [this.deps.apiKey]),
+        });
+      } catch {}
       const fallback = await directModel(
         this.deps.apiKey,
         this.deps.researchModel,
@@ -382,7 +433,13 @@ export class RecurseService {
       spec = fallback.text;
       research = { costUsd: fallback.costUsd, steps: 1, fellBack: true };
     }
-    if (!spec || spec.length > SPEC_LIMIT) return { status: 'invalid', error: 'research spec was empty or too long' };
+    try {
+      this.deps.onResearchResult?.({ spec, research });
+    } catch {}
+    if (!spec) return { status: 'invalid', error: 'research spec was empty' };
+    if (spec.length > SPEC_LIMIT) {
+      return { status: 'invalid', error: `research spec exceeded 24,000 characters (${spec.length})` };
+    }
 
     let threadName = `recurse-${slug}`;
     try {
@@ -402,7 +459,7 @@ export class RecurseService {
       text: task,
       attachments: [],
     };
-    return this.deps.builds.start(
+    return await this.deps.builds.start(
       {
         repo,
         task,
@@ -471,6 +528,7 @@ export class RecurseService {
         },
       },
       async () => {},
+      reservation,
     );
   }
 }

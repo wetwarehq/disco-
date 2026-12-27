@@ -42,11 +42,12 @@ cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
+const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
 const researchRunner = rt.openrouterApiKey
   ? (subject: string, options?: ResearchOptions) =>
       research(subject, {
         apiKey: rt.openrouterApiKey!,
-        model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+        model: researchModel,
         alphaxivApiKey: rt.alphaxivApiKey,
         parse: parseUrl,
       }, options)
@@ -79,7 +80,7 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
           claim,
           {
             apiKey: rt.openrouterApiKey!,
-            model: fleet.defaults.models?.planning ?? fleet.defaults.model,
+            model: researchModel,
             ...(rt.alphaxivApiKey ? { alphaxivApiKey: rt.alphaxivApiKey } : {}),
             parse: parseUrl,
           },
@@ -180,13 +181,14 @@ const recurseRunner =
     ? new RecurseService({
         githubToken: rt.githubToken,
         apiKey: rt.openrouterApiKey,
-        researchModel: fleet.defaults.models?.planning ?? fleet.defaults.model,
+        researchModel,
         conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
         alphaxivApiKey: rt.alphaxivApiKey,
         fetchFn: fetch,
         parse: parseUrl,
         builds: githubBuilds,
         check: analyzeRunners.check,
+        log: (message, extra) => log(message, extra),
         ...(nameThreadRunner ? { nameThread: nameThreadRunner } : {}),
       })
     : null;

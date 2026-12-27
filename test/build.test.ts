@@ -125,6 +125,42 @@ describe('GitHubBuilds', () => {
     expect(acknowledge).not.toHaveBeenCalled();
   });
 
+  it('reserves the build lock during research and transfers it to the build', async () => {
+    let agentStarted!: () => void;
+    let resumeAgent!: () => void;
+    const started = new Promise<void>((resolve) => {
+      agentStarted = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      resumeAgent = resolve;
+    });
+    const runAgent = vi.fn(async () => {
+      agentStarted();
+      await blocked;
+      return 'done';
+    });
+    const d = deps({ runAgent });
+    const runner = new GitHubBuilds(d);
+    const result = runner.reserve('wetwareorg/helix');
+    expect(result.status).toBe('reserved');
+    if (result.status !== 'reserved') return;
+
+    const competingAck = vi.fn(async () => {});
+    await expect(runner.start(request({ task: 'Competing build' }), competingAck)).resolves.toEqual({
+      status: 'busy',
+    });
+    expect(competingAck).not.toHaveBeenCalled();
+    await expect(runner.start(request(), vi.fn(async () => {}), result.reservation)).resolves.toEqual({
+      status: 'started',
+    });
+    await started;
+    expect(runner.preflight('wetwareorg/helix')).toEqual({ status: 'busy' });
+
+    resumeAgent();
+    await vi.waitFor(() => expect(d.notify).toHaveBeenCalledWith('channel-1', 'No changes for Add health endpoint.'));
+    await vi.waitFor(() => expect(runner.preflight('wetwareorg/helix')).toBeNull());
+  });
+
   it.each([
     ['without token', { githubToken: undefined }],
     ['without sandbox image', { frontendSandboxImage: undefined }],
