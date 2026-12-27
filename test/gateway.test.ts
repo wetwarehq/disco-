@@ -213,6 +213,81 @@ describe('/ask permissions', () => {
     expect(onMessage.mock.calls[0]?.[0]).toMatchObject({ context: { markdown: parsed.markdown } });
   });
 
+  it('caps the parsed page title in the slash /ask follow-up', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'T'.repeat(151),
+      pages: [{ url: 'https://example.com/page', title: 'Page', markdown: 'Page body' }],
+      markdown: 'Page body',
+      truncated: false,
+    };
+    (client as unknown as { parse: (url: string) => Promise<ParseResult> }).parse = async () => parsed;
+    const followUp = vi.fn().mockResolvedValue(undefined);
+    const interaction = {
+      id: 'interaction-3',
+      commandName: 'ask',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: vi.fn().mockReturnValue(false) },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+      followUp,
+    } as unknown as ChatInputCommandInteraction;
+    const handle = (
+      client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> }
+    ).handleChatInput.bind(client);
+
+    await handle(interaction);
+
+    expect(followUp).toHaveBeenCalledWith({
+      content: `Parsed ${'T'.repeat(149)}… (1 pages)`,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('queues slash /ask context when the parsed-page follow-up fails', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'Example page',
+      pages: [{ url: 'https://example.com/page', title: 'Example page', markdown: 'Page body' }],
+      markdown: 'Page body',
+      truncated: false,
+    };
+    (client as unknown as { parse: (url: string) => Promise<ParseResult> }).parse = async () => parsed;
+    const followUp = vi.fn().mockRejectedValue(new Error('Discord unavailable'));
+    const interaction = {
+      id: 'interaction-4',
+      commandName: 'ask',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: vi.fn().mockReturnValue(false) },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+      followUp,
+    } as unknown as ChatInputCommandInteraction;
+    const handle = (
+      client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> }
+    ).handleChatInput.bind(client);
+
+    await handle(interaction);
+
+    expect(followUp).toHaveBeenCalledOnce();
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ context: { url: parsed.url, title: parsed.title, markdown: parsed.markdown } }),
+      true,
+    );
+    expect(output.mock.calls.flat().join(' ')).toContain('Discord unavailable');
+  });
+
   it('continues slash /ask without parsed context when parsing fails', async () => {
     const onMessage = vi.fn();
     client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);

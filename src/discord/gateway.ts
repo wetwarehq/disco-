@@ -525,13 +525,19 @@ export class BotClient {
       }
       if (parsed) {
         const canAttach = interaction.appPermissions?.has(PermissionFlagsBits.AttachFiles) ?? false;
-        await interaction.followUp({
-          content: `Parsed ${parsed.title} (${parsed.pages.length} pages)`,
-          allowedMentions: { parse: [] },
-          ...(canAttach
-            ? { files: [{ attachment: Buffer.from(parsed.markdown, 'utf8'), name: contextFileName(parsed) }] }
-            : {}),
-        });
+        const title = Array.from(parsed.title);
+        const displayTitle = title.length > 150 ? `${title.slice(0, 149).join('')}…` : parsed.title;
+        try {
+          await interaction.followUp({
+            content: `Parsed ${displayTitle} (${parsed.pages.length} pages)`,
+            allowedMentions: { parse: [] },
+            ...(canAttach
+              ? { files: [{ attachment: Buffer.from(parsed.markdown, 'utf8'), name: contextFileName(parsed) }] }
+              : {}),
+          });
+        } catch (error) {
+          log('parsed page follow-up failed', { bot: this.bot.name, error: errorMessage(error) });
+        }
       }
       const envelope = slashEnvelope(this.bot.name, {
           id: interaction.id,
