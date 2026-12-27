@@ -30,6 +30,8 @@ import {
 /** KyberSwap MetaAggregationRouterV2, the same address on every chain. */
 export const KYBER_ROUTER = '0x6131B5fae19EA4f9D964eAc0408E4408b66337b5';
 const KYBER_API = 'https://aggregator-api.kyberswap.com';
+/** KyberSwap allows some hosts as few as 4 requests a minute, so a refused request waits for the next window. */
+const KYBER_PATIENCE_MS = 65_000;
 const CONFIRM_TIMEOUT_MS = 120_000;
 
 export const EVM_CHAINS = {
@@ -218,9 +220,7 @@ export class EvmVenue implements Venue {
 
   private async route(target: InvestTarget, tokenIn: string, tokenOut: string, amount: bigint, slippageBps: number): Promise<Quote> {
     const query = new URLSearchParams({ tokenIn, tokenOut, amountIn: amount.toString() });
-    const answer = await fetchJson(this.fetchFn, `${KYBER_API}/${this.info.slug}/api/v1/routes?${query}`, undefined, {
-      'x-client-id': 'disco',
-    });
+    const answer = await fetchJson(this.fetchFn, `${KYBER_API}/${this.info.slug}/api/v1/routes?${query}`, undefined, { 'x-client-id': 'disco' }, KYBER_PATIENCE_MS);
     const summary = answer?.data?.routeSummary;
     if (!summary) throw new WalletError(`No route between USDC and ${target.ticker} on ${this.name}.`);
     if (!same(answer.data.routerAddress, KYBER_ROUTER)) throw new WalletError('The quote names an unknown router.');
@@ -265,6 +265,7 @@ export class EvmVenue implements Venue {
       `${KYBER_API}/${this.info.slug}/api/v1/route/build`,
       { routeSummary: summary, sender: account.address, recipient: trade.receiver, slippageTolerance: slippageBps },
       { 'x-client-id': 'disco' },
+      KYBER_PATIENCE_MS,
     );
     const call = built?.data;
     if (!call || !same(call.routerAddress, KYBER_ROUTER) || typeof call.data !== 'string' || String(call.transactionValue ?? '0') !== '0') {
