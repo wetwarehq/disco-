@@ -151,7 +151,13 @@ const githubBuilds = new GitHubBuilds({
     withFallback(
       (model) =>
         runHarness(
-          { ...rt, githubToken: undefined, githubWebhookSecret: undefined, sandboxImage: rt.frontendSandboxImage! },
+          {
+            ...rt,
+            githubToken: undefined,
+            githubWebhookSecret: undefined,
+            ledgerSigningKey: undefined,
+            sandboxImage: rt.frontendSandboxImage!,
+          },
           options.harness,
           {
             workdir: options.workdir,
@@ -182,6 +188,7 @@ const recurseRunner =
     ? new RecurseService({
         githubToken: rt.githubToken,
         apiKey: rt.openrouterApiKey,
+        ledgerSigningKey: rt.ledgerSigningKey,
         researchModel,
         conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
         alphaxivApiKey: rt.alphaxivApiKey,

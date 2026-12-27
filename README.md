@@ -149,6 +149,14 @@ sudo systemctl restart disco
 journalctl -u disco -n 50 --no-pager  # verify "keystore loaded"
 ```
 
+Provision the `/recurse` Git1 signing key into the sealed store as the service user:
+
+```sh
+sudo -u disco -H env HOME=/opt/disco node dist/ledger-key.js --store /var/lib/disco/keystore.sealed
+```
+
+The command prints the public-key fingerprint and PEM, then seals the private key as `LEDGER_SIGNING_KEY`. It refuses to replace an existing key unless `--rotate` is provided. New ledger records use separate `.git1.sig` files and publish the matching public key under `ledger/recurse/keys/`.
+
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
 ### Master key

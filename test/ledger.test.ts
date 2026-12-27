@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { blake3 } from '../src/ledger/blake3.js';
@@ -18,6 +19,7 @@ import {
   type Graph,
   type Vertex,
 } from '../src/ledger/git1.js';
+import { fingerprint, publicKeyPem, signRecord, verifySignature } from '../src/ledger/sign.js';
 
 const officialVectors = JSON.parse(
   readFileSync(new URL('./fixtures/blake3-test-vectors.json', import.meta.url), 'utf8'),
@@ -37,6 +39,47 @@ describe('BLAKE3-256', () => {
       expect(hex(blake3(input))).toBe(testCase!.hash.slice(0, 64));
     },
   );
+});
+
+describe('ML-DSA-87 ledger signatures', () => {
+  it('round-trips signatures with canonical sorted JSON', () => {
+    const pair = generateKeyPairSync('ml-dsa-87');
+    const privateKey = Buffer.from(pair.privateKey.export({ format: 'der', type: 'pkcs8' })).toString('base64');
+    const publicDer = Buffer.from(pair.publicKey.export({ format: 'der', type: 'spki' }));
+    const publicPem = publicKeyPem(privateKey);
+    const record = Buffer.from('canonical git1 record\n');
+    const sigText = signRecord(record, privateKey);
+    const parsed = JSON.parse(sigText) as Record<string, string>;
+    const canonical = `${JSON.stringify(
+      Object.fromEntries(
+        Object.entries(parsed).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+      ),
+      null,
+      2,
+    )}\n`;
+
+    expect(verifySignature(record, sigText, publicPem)).toBe(true);
+    expect(parsed.key).toBe(fingerprint(publicDer));
+    expect(Object.keys(parsed)).toEqual(['alg', 'format', 'key', 'record_sha256', 'sig']);
+    expect(sigText).toBe(canonical);
+  });
+
+  it('rejects tampered records and signatures from a different key', () => {
+    const signer = generateKeyPairSync('ml-dsa-87');
+    const other = generateKeyPairSync('ml-dsa-87');
+    const privateKey = Buffer.from(signer.privateKey.export({ format: 'der', type: 'pkcs8' })).toString('base64');
+    const record = Buffer.from('record bytes');
+    const sigText = signRecord(record, privateKey);
+
+    expect(verifySignature(Buffer.from('tampered record'), sigText, publicKeyPem(privateKey))).toBe(false);
+    expect(
+      verifySignature(
+        record,
+        sigText,
+        other.publicKey.export({ format: 'pem', type: 'spki' }).toString(),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe('git/1 and bit/1', () => {

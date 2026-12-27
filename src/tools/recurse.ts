@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createPublicKey, randomBytes } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
@@ -22,6 +22,7 @@ import {
   type Graph,
   type Vertex,
 } from '../ledger/git1.js';
+import { fingerprint, publicKeyDer, publicKeyPem, signRecord, verifySignature } from '../ledger/sign.js';
 import { researchTools } from './research-agent.js';
 import type { ResearchDeps } from './research.js';
 import type { ParsedTextResult } from './parse-run.js';
@@ -62,6 +63,7 @@ export type RecurseThreadOpener = (
 export interface RecurseDeps {
   githubToken?: string;
   apiKey: string;
+  ledgerSigningKey?: string;
   researchModel: string;
   conversationModel: string;
   alphaxivApiKey?: string;
@@ -394,6 +396,15 @@ async function changedPathPayload(changedFiles: string[], readStaged: StagedFile
   return blake3(Buffer.from(parts.join(''), 'utf8'));
 }
 
+function signatureFingerprint(sigText: string): string | null {
+  try {
+    const value = JSON.parse(sigText) as { key?: unknown };
+    return typeof value.key === 'string' && /^[0-9a-f]{64}$/.test(value.key) ? value.key : null;
+  } catch {
+    return null;
+  }
+}
+
 function sourcesFromSpec(spec: string): string[] {
   const heading = /^## Sources\r?\n/m.exec(spec);
   if (!heading || heading.index === undefined) return [];
@@ -433,6 +444,7 @@ export async function writeGit1Ledger(
   spec: string,
   changedFiles: string[],
   readStaged: StagedFileReader = (path) => readTreeFile(tree, path),
+  signingKey?: string,
 ): Promise<Git1LedgerResult> {
   const basename = repo.slice(repo.indexOf('/') + 1);
   try {
@@ -446,7 +458,8 @@ export async function writeGit1Ledger(
     const text = await readTreeFile(tree, `${basename}.json`);
     if (text === null) return { files: [], note: `Ledger skipped: ${basename}.json does not declare git/1.` };
     manifest = JSON.parse(text.toString('utf8')) as unknown;
-  } catch {
+  } catch (error) {
+    if (error instanceof UnsafeTreePath) return { files: [], note: ledgerPathNote(error) };
     return { files: [], note: `Ledger skipped: ${basename}.json does not declare git/1.` };
   }
   if (
@@ -459,6 +472,17 @@ export async function writeGit1Ledger(
   ) {
     return { files: [], note: `Ledger skipped: ${basename}.json does not declare git/1.` };
   }
+
+  let signer: { fingerprint: string; publicPem: string } | null = null;
+  if (signingKey) {
+    try {
+      signer = {
+        fingerprint: fingerprint(publicKeyDer(signingKey)),
+        publicPem: publicKeyPem(signingKey),
+      };
+    } catch {}
+  }
+  if (!signer) return { files: [], note: 'Ledger skipped: no ML-DSA signing key' };
 
   const slug = slugify(feature);
   const sourceUrls = sourcesFromSpec(spec);
@@ -473,18 +497,37 @@ export async function writeGit1Ledger(
   let base = emptyGraph();
   for (const recordFile of recordFiles) {
     const path = `ledger/recurse/${recordFile.file}`;
+    let recordBytes: Buffer | null = null;
+    let parsed: ReturnType<typeof parseRecord> | null = null;
     try {
-      const text = await readTreeFile(tree, path);
-      if (text === null) throw new Error('record disappeared');
-      const parsed = parseRecord(text.toString('utf8'));
-      verifyRecord(text.toString('utf8'));
-      base = join(base, join(parsed.base, parsed.delta));
-    } catch {
+      recordBytes = await readTreeFile(tree, path);
+      if (recordBytes === null) throw new Error('record disappeared');
+      const text = recordBytes.toString('utf8');
+      parsed = parseRecord(text);
+      verifyRecord(text);
+    } catch (error) {
+      if (error instanceof UnsafeTreePath) return { files: [], note: ledgerPathNote(error) };
       return {
         files: [],
         note: `Ledger skipped: existing record ${path} failed validation.`,
       };
     }
+    const signaturePath = path.replace(/\.git1\.txt$/, '.git1.sig');
+    const signatureNote = `Ledger skipped: existing record ${path} has an invalid signature.`;
+    try {
+      const signatureBytes = await readTreeFile(tree, signaturePath);
+      const sigText = signatureBytes?.toString('utf8') ?? '';
+      const keyId = signatureFingerprint(sigText);
+      if (!signatureBytes || !keyId) return { files: [], note: signatureNote };
+      const publicPem = await readTreeFile(tree, `ledger/recurse/keys/${keyId}.pem`);
+      if (!publicPem || !verifySignature(recordBytes!, sigText, publicPem.toString('utf8'))) {
+        return { files: [], note: signatureNote };
+      }
+    } catch (error) {
+      if (error instanceof UnsafeTreePath) return { files: [], note: ledgerPathNote(error) };
+      return { files: [], note: signatureNote };
+    }
+    if (parsed && recordBytes) base = join(base, join(parsed.base, parsed.delta));
   }
 
   const number = (recordFiles.at(-1)?.number ?? 0) + 1;
@@ -498,19 +541,44 @@ export async function writeGit1Ledger(
   const stamp = mintGit1Stamp(delta, randomBytes(32));
   const record = buildRecord(base, delta, stamp);
   const nextRoot = hex(root(join(base, delta)));
+  const signaturePath = recordPath.replace(/\.git1\.txt$/, '.git1.sig');
+  const keyPath = `ledger/recurse/keys/${signer.fingerprint}.pem`;
+  const signature = signRecord(Buffer.from(record, 'utf8'), signingKey!);
+  const existingKey = await readTreeFile(tree, keyPath);
+  if (existingKey) {
+    try {
+      const publicKey = createPublicKey(existingKey.toString('utf8'));
+      const existingFingerprint = fingerprint(
+        Buffer.from(publicKey.export({ format: 'der', type: 'spki' })),
+      );
+      if (publicKey.asymmetricKeyType !== 'ml-dsa-87' || existingFingerprint !== signer.fingerprint) {
+        return { files: [], note: `Ledger skipped: public key ${keyPath} does not match the signing key.` };
+      }
+    } catch (error) {
+      if (error instanceof UnsafeTreePath) return { files: [], note: ledgerPathNote(error) };
+      return { files: [], note: `Ledger skipped: public key ${keyPath} is invalid.` };
+    }
+  }
 
-  for (const path of [specPath, recordPath]) {
+  for (const path of [specPath, recordPath, signaturePath]) {
     if ((await inspectTreePath(tree, path)).exists) {
       return { files: [], note: `Ledger skipped: ${path} already exists.` };
     }
   }
   await ensureTreeDirectory(tree, 'ledger/recurse');
+  if (!existingKey) {
+    await ensureTreeDirectory(tree, 'ledger/recurse/keys');
+    await writeTreeFile(tree, keyPath, signer.publicPem, true);
+  }
   await writeTreeFile(tree, specPath, specBytes, true);
   await writeTreeFile(tree, recordPath, record, true);
+  await writeTreeFile(tree, signaturePath, signature, true);
+  const files = [specPath, recordPath, signaturePath];
+  if (!existingKey) files.push(keyPath);
   return {
-    files: [specPath, recordPath],
+    files,
     root: nextRoot,
-    note: `## Git1 ledger\nRecord: ${recordPath}\nRoot: ${nextRoot}`,
+    note: `## Git1 ledger\nRecord: ${recordPath}\nRoot: ${nextRoot}\nKey fingerprint: ${signer.fingerprint}`,
   };
 }
 
@@ -706,7 +774,25 @@ export class RecurseService {
             }
             throw error;
           }
-          const ledger = await writeGit1Ledger(tree, repo, feature, source, spec, changedFiles, readStaged);
+          let ledger: Git1LedgerResult;
+          try {
+            ledger = await writeGit1Ledger(
+              tree,
+              repo,
+              feature,
+              source,
+              spec,
+              changedFiles,
+              readStaged,
+              this.deps.ledgerSigningKey,
+            );
+          } catch (error) {
+            if (error instanceof UnsafeTreePath) {
+              ledgerNote = ledgerPathNote(error);
+              return [];
+            }
+            throw error;
+          }
           ledgerNote = ledger.note;
           return ['skills/recurse.md', ...ledger.files];
         },

@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,11 +6,28 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Envelope } from '../src/envelope.js';
 import { blake3 } from '../src/ledger/blake3.js';
 import { join as joinGraph, parseRecord } from '../src/ledger/git1.js';
+import { verifySignature } from '../src/ledger/sign.js';
 import type { BuildReservation, BuildRequest } from '../src/tools/build.js';
 import { RECURSE_CHECK_HEADER } from '../src/tools/recurse-prompts.js';
 import { recentLessonText, RecurseService, slugify, writeGit1Ledger, writeLessonHistory } from '../src/tools/recurse.js';
 
 const directories: string[] = [];
+const testSigningKeyPair = generateKeyPairSync('ml-dsa-87');
+const testSigningKey = Buffer.from(
+  testSigningKeyPair.privateKey.export({ format: 'der', type: 'pkcs8' }),
+).toString('base64');
+
+function writeSignedLedger(
+  tree: string,
+  repo: string,
+  feature: string,
+  source: 'antigravity' | 'prime-intellect',
+  spec: string,
+  changedFiles: string[],
+  readStaged?: (path: string) => Promise<Buffer | null>,
+) {
+  return writeGit1Ledger(tree, repo, feature, source, spec, changedFiles, readStaged, testSigningKey);
+}
 
 async function scratch(): Promise<string> {
   const path = await mkdtemp(join(tmpdir(), 'disco-recurse-'));
@@ -38,15 +56,35 @@ describe('recurse artifacts', () => {
     ).toEqual([]);
     await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
     const firstSpec = '# Spec 1\n\n## Sources\nhttps://docs.example/skills\n';
-    const first = await writeGit1Ledger(tree, 'org/web', 'Skills', 'antigravity', firstSpec, []);
-    expect(first.files).toEqual([
+    const first = await writeSignedLedger(tree, 'org/web', 'Skills', 'antigravity', firstSpec, []);
+    expect(first.files.slice(0, 3)).toEqual([
       'ledger/recurse/0001-skills.md',
       'ledger/recurse/0001-skills.git1.txt',
+      'ledger/recurse/0001-skills.git1.sig',
     ]);
+    expect(first.files[3]).toMatch(/^ledger\/recurse\/keys\/[0-9a-f]{64}\.pem$/);
     expect(first.root).toMatch(/^[0-9a-f]{64}$/);
     const firstRecord = parseRecord(await readFile(join(tree, first.files[1]!), 'utf8'));
+    expect(
+      verifySignature(
+        await readFile(join(tree, first.files[1]!)),
+        await readFile(join(tree, first.files[2]!), 'utf8'),
+        await readFile(join(tree, first.files[3]!), 'utf8'),
+      ),
+    ).toBe(true);
+    const signatureText = await readFile(join(tree, first.files[2]!), 'utf8');
+    const signatureFields = JSON.parse(signatureText) as Record<string, unknown>;
+    expect(signatureText).toBe(
+      `${JSON.stringify(
+        Object.fromEntries(
+          Object.entries(signatureFields).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+        ),
+        null,
+        2,
+      )}\n`,
+    );
     expect(firstRecord.delta.vertices[0]?.payload).toEqual(blake3(Buffer.from('https://docs.example/skills')));
-    const second = await writeGit1Ledger(
+    const second = await writeSignedLedger(
       tree,
       'org/web',
       'Skills next',
@@ -68,7 +106,7 @@ describe('recurse artifacts', () => {
       return staged;
     });
 
-    const result = await writeGit1Ledger(
+    const result = await writeSignedLedger(
       tree,
       'org/web',
       'Skills',
@@ -92,7 +130,7 @@ describe('recurse artifacts', () => {
     const records = join(tree, 'ledger', 'recurse');
     await mkdir(records, { recursive: true });
     await writeFile(join(records, '0001-invalid.git1.txt'), '{bad');
-    const result = await writeGit1Ledger(
+    const result = await writeSignedLedger(
       tree,
       'org/web',
       'Skills',
@@ -104,12 +142,34 @@ describe('recurse artifacts', () => {
     expect(result.note).toContain('failed validation');
   });
 
-  it('joins records from the same parent and numbers after the highest record', async () => {
+  it.each(['absent', 'invalid'] as const)(
+    'skips a detected Git1 ledger with an %s signing key and writes no artifacts',
+    async (keyState) => {
+      const tree = await scratch();
+      await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
+
+      const result = await writeGit1Ledger(
+        tree,
+        'org/web',
+        'Skills',
+        'antigravity',
+        '# Spec\n\n## Sources\nhttps://docs.example/skills\n',
+        [],
+        undefined,
+        keyState === 'invalid' ? 'not-base64' : undefined,
+      );
+
+      expect(result).toEqual({ files: [], note: 'Ledger skipped: no ML-DSA signing key' });
+      await expect(readFile(join(tree, 'ledger/recurse/0001-skills.md'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    },
+  );
+
+  it.each(['missing', 'invalid'] as const)('skips existing records with a %s signature', async (signatureState) => {
     const tree = await scratch();
-    const forkTree = await scratch();
     await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
-    await writeFile(join(forkTree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
-    const first = await writeGit1Ledger(
+    const first = await writeSignedLedger(
       tree,
       'org/web',
       'first',
@@ -117,7 +177,64 @@ describe('recurse artifacts', () => {
       '# First\n\n## Sources\nhttps://docs.example/first\n',
       [],
     );
-    const fork = await writeGit1Ledger(
+    const signaturePath = join(tree, first.files[2]!);
+    if (signatureState === 'missing') await rm(signaturePath);
+    else await writeFile(signaturePath, '{}');
+
+    const next = await writeSignedLedger(
+      tree,
+      'org/web',
+      'second',
+      'antigravity',
+      '# Second\n\n## Sources\nhttps://docs.example/second\n',
+      [],
+    );
+
+    expect(next.files).toEqual([]);
+    expect(next.note).toContain('invalid signature');
+    await expect(readFile(join(tree, 'ledger/recurse/0002-second.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('skips existing records when the referenced public key is missing', async () => {
+    const tree = await scratch();
+    await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
+    const first = await writeSignedLedger(
+      tree,
+      'org/web',
+      'first',
+      'antigravity',
+      '# First\n\n## Sources\nhttps://docs.example/first\n',
+      [],
+    );
+    await rm(join(tree, first.files[3]!));
+
+    const next = await writeSignedLedger(
+      tree,
+      'org/web',
+      'second',
+      'antigravity',
+      '# Second\n\n## Sources\nhttps://docs.example/second\n',
+      [],
+    );
+
+    expect(next.files).toEqual([]);
+    expect(next.note).toContain('invalid signature');
+  });
+
+  it('joins records from the same parent and numbers after the highest record', async () => {
+    const tree = await scratch();
+    const forkTree = await scratch();
+    await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
+    await writeFile(join(forkTree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
+    const first = await writeSignedLedger(
+      tree,
+      'org/web',
+      'first',
+      'antigravity',
+      '# First\n\n## Sources\nhttps://docs.example/first\n',
+      [],
+    );
+    const fork = await writeSignedLedger(
       forkTree,
       'org/web',
       'fork',
@@ -127,10 +244,12 @@ describe('recurse artifacts', () => {
     );
     const firstRecord = parseRecord(await readFile(join(tree, first.files[1]!), 'utf8'));
     const forkRecordText = await readFile(join(forkTree, fork.files[1]!), 'utf8');
+    const forkSignature = await readFile(join(forkTree, fork.files[2]!), 'utf8');
     const records = join(tree, 'ledger', 'recurse');
     await writeFile(join(records, '0004-fork.git1.txt'), forkRecordText);
+    await writeFile(join(records, '0004-fork.git1.sig'), forkSignature);
 
-    const third = await writeGit1Ledger(
+    const third = await writeSignedLedger(
       tree,
       'org/web',
       'third',
@@ -292,7 +411,7 @@ describe('RecurseService', () => {
     expect(requestBody.messages.find((message) => message.role === 'system')?.content).toContain(
       'Feature: skills $& $$',
     );
-    expect(buildStart.mock.calls[0]?.[0].task).toContain(spec);
+    expect(buildStart.mock.calls[0]?.[0].task).toContain(spec.trim());
     expect(releaseReservation).toHaveBeenCalledWith(reservation);
     expect(openThread).toHaveBeenCalledOnce();
   });
