@@ -88,21 +88,44 @@ describe('repository tools', () => {
     }
   });
 
-  it('greps text files while skipping binary, oversized, and generated files', async () => {
+  it('uses git grep with binary and generated-file exclusions', async () => {
     const root = await temporaryDirectory('repo-tools-grep-');
-    try {
-      await mkdir(join(root, '.git'));
-      await mkdir(join(root, 'node_modules'));
-      await writeFile(join(root, 'source.ts'), 'needle on line 1\nother\nneedle on line 3\n');
-      await writeFile(join(root, 'binary.dat'), Buffer.from([0, 1, 2]));
-      await writeFile(join(root, 'large.txt'), 'needle'.repeat(200_000));
-      await writeFile(join(root, '.git', 'hidden.txt'), 'needle');
-      await writeFile(join(root, 'node_modules', 'hidden.txt'), 'needle');
+    const invocation: { command: string; args: string[]; options: Record<string, unknown> }[] = [];
+    execFileMock.mockImplementation((command, args, options, callback) => {
+      invocation.push({ command, args, options });
+      callback(null, 'source.ts:1:needle on line 1\nsource.ts:3:needle on line 3\n', '');
+      return undefined;
+    });
 
+    try {
       const result = await tool(root, 'grep').execute({ pattern: 'needle' });
 
       expect(result.split('\n')).toEqual(['source.ts:1: needle on line 1', 'source.ts:3: needle on line 3']);
-      await expect(tool(root, 'grep').execute({ pattern: '[' })).resolves.toBe('invalid regular expression');
+      expect(invocation).toHaveLength(1);
+      expect(invocation[0]?.command).toBe('git');
+      expect(invocation[0]?.args).toEqual([
+        'grep',
+        '-n',
+        '-I',
+        '-E',
+        '--no-color',
+        '-e',
+        'needle',
+        '--',
+        '.',
+        ':(exclude,glob)**/node_modules/**',
+      ]);
+      const options = invocation[0]?.options;
+      expect(options).toMatchObject({
+        cwd: root,
+        env: {
+          PATH: process.env.PATH ?? '',
+          HOME: root,
+          GIT_TERMINAL_PROMPT: '0',
+        },
+        timeout: 10_000,
+        maxBuffer: 2 * 1024 * 1024,
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -130,10 +153,61 @@ describe('repository tools', () => {
 
   it('returns at most 200 grep matches', async () => {
     const root = await temporaryDirectory('repo-tools-grep-cap-');
+    execFileMock.mockImplementation((_command, _args, _options, callback) => {
+      callback(
+        null,
+        Array.from({ length: 250 }, (_, index) => `many.txt:${index + 1}:match`).join('\n'),
+        '',
+      );
+      return undefined;
+    });
+
     try {
-      await writeFile(join(root, 'many.txt'), Array.from({ length: 250 }, () => 'match').join('\n'));
       const result = await tool(root, 'grep').execute({ pattern: 'match' });
+
       expect(result.split('\n')).toHaveLength(200);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('truncates each matched line at 1,000 characters', async () => {
+    const root = await temporaryDirectory('repo-tools-grep-line-');
+    execFileMock.mockImplementation((_command, _args, _options, callback) => {
+      callback(null, `large.txt:1:${'x'.repeat(1_001)}`, '');
+      return undefined;
+    });
+
+    try {
+      const result = await tool(root, 'grep').execute({ pattern: 'x' });
+
+      expect(result).toBe(`large.txt:1: ${'x'.repeat(1_000)}[truncated]`);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('maps git grep no-match, invalid-pattern, and timeout outcomes', async () => {
+    const root = await temporaryDirectory('repo-tools-grep-errors-');
+    try {
+      const grep = tool(root, 'grep');
+      execFileMock.mockImplementationOnce((_command, _args, _options, callback) => {
+        callback(Object.assign(new Error('no matches'), { code: 1 }), '', '');
+        return undefined;
+      });
+      await expect(grep.execute({ pattern: 'missing' })).resolves.toBe('no matches');
+
+      execFileMock.mockImplementationOnce((_command, _args, _options, callback) => {
+        callback(Object.assign(new Error('invalid pattern'), { code: 2 }), '', '');
+        return undefined;
+      });
+      await expect(grep.execute({ pattern: '[' })).resolves.toBe('grep failed');
+
+      execFileMock.mockImplementationOnce((_command, _args, _options, callback) => {
+        callback(Object.assign(new Error('timeout'), { code: null, killed: true }), '', '');
+        return undefined;
+      });
+      await expect(grep.execute({ pattern: 'slow' })).resolves.toBe('grep timed out');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -201,6 +275,7 @@ describe('withRepoCheckout', () => {
 
       const env = execFileMock.mock.calls[0]![2].env as NodeJS.ProcessEnv;
       expect(Object.keys(env).sort()).toEqual(['GIT_TERMINAL_PROMPT', 'HOME', 'PATH']);
+      expect(env.HOME).toBe(checkout);
       expect(existsSync(checkout)).toBe(false);
     } finally {
       await rm(workspace, { recursive: true, force: true });

@@ -8,7 +8,8 @@ const MAX_LIST_ENTRIES = 500;
 const MAX_READ_LINES = 400;
 const MAX_READ_BYTES = 40 * 1024;
 const MAX_GREP_MATCHES = 200;
-const MAX_GREP_FILE_BYTES = 1024 * 1024;
+const GREP_TIMEOUT_MS = 10_000;
+const MAX_GREP_BUFFER_BYTES = 2 * 1024 * 1024;
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules']);
 
 interface RepoPathEntry {
@@ -60,7 +61,9 @@ function isSkippedPath(root: string, path: string): boolean {
 }
 
 function toolError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message === 'outside repository' ? error.message : fallback;
+  return error instanceof Error && ['outside repository', 'grep timed out'].includes(error.message)
+    ? error.message
+    : fallback;
 }
 
 function numberedLines(lines: string[], start: number, end: number): string {
@@ -124,47 +127,63 @@ async function grepRepository(
   pattern: string,
   path: string,
 ): Promise<string> {
-  let regex: RegExp;
-  try {
-    regex = new RegExp(pattern);
-  } catch {
-    return 'invalid regular expression';
-  }
   const target = await containedPath(root, path);
   if (isSkippedPath(target.root, target.path)) return 'path unavailable';
   const info = await stat(target.path);
-  const matches: string[] = [];
-  const scanFile = async (file: string): Promise<void> => {
-    if (matches.length >= MAX_GREP_MATCHES) return;
-    const fileInfo = await stat(file);
-    if (!fileInfo.isFile() || fileInfo.size > MAX_GREP_FILE_BYTES) return;
-    const bytes = await readFile(file);
-    if (bytes.subarray(0, 8_192).includes(0)) return;
-    const lines = bytes.toString('utf8').split(/\r\n?|\n/);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index]!;
-      if (regex.test(line)) {
-        const text = line.length > 1_000 ? `${line.slice(0, 1_000)}[truncated]` : line;
-        matches.push(`${relativePath(target.root, file)}:${index + 1}: ${text}`);
-        if (matches.length >= MAX_GREP_MATCHES) break;
-      }
-    }
-  };
-  if (info.isFile()) {
-    await scanFile(target.path);
-  } else {
-    for await (const file of filePaths(target.path)) {
-      if (matches.length >= MAX_GREP_MATCHES) break;
-      await scanFile(file);
-    }
-  }
+  if (!info.isFile() && !info.isDirectory()) return 'path unavailable';
+  const searchPath = relativePath(target.root, target.path) || '.';
+  const output = await new Promise<string>((resolvePromise, rejectPromise) => {
+    execFile(
+      'git',
+      [
+        'grep',
+        '-n',
+        '-I',
+        '-E',
+        '--no-color',
+        '-e',
+        pattern,
+        '--',
+        searchPath,
+        ':(exclude,glob)**/node_modules/**',
+      ],
+      {
+        cwd: target.root,
+        env: {
+          PATH: process.env.PATH ?? '',
+          HOME: target.root,
+          GIT_TERMINAL_PROMPT: '0',
+        },
+        timeout: GREP_TIMEOUT_MS,
+        maxBuffer: MAX_GREP_BUFFER_BYTES,
+      },
+      (error, stdout) => {
+        if (!error) {
+          resolvePromise(stdout);
+        } else if (error.code === 1) {
+          resolvePromise('');
+        } else if (
+          error.code === 'ETIMEDOUT' ||
+          (error.killed && (error.code === null || error.code === undefined))
+        ) {
+          rejectPromise(new Error('grep timed out'));
+        } else {
+          rejectPromise(new Error('grep failed'));
+        }
+      },
+    );
+  });
+  const matches = output
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .slice(0, MAX_GREP_MATCHES)
+    .flatMap((match) => {
+      const parts = /^(.+?):(\d+):(.*)$/.exec(match);
+      if (!parts) return [];
+      const text = parts[3]!.length > 1_000 ? `${parts[3]!.slice(0, 1_000)}[truncated]` : parts[3]!;
+      return [`${parts[1]}:${parts[2]}: ${text}`];
+    });
   return matches.join('\n') || 'no matches';
-}
-
-async function* filePaths(path: string): AsyncGenerator<string> {
-  for await (const entry of walkTree(path)) {
-    if (!entry.directory) yield entry.path;
-  }
 }
 
 function runGit(
@@ -283,7 +302,7 @@ export function repoTools(root: string): LoopTool[] {
     },
     {
       name: 'grep',
-      description: 'Search repository text files with a JavaScript regular expression.',
+      description: 'Search repository text files with a POSIX extended regular expression.',
       parameters: {
         type: 'object',
         properties: {
