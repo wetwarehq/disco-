@@ -203,12 +203,13 @@ Slash commands are registered one at a time with `commands.create`, never with a
 
 ## Run locally
 
-Needs Node >= 22.19 and pnpm.
+Needs Node >= 24.7 and pnpm. The queue uses Node's built-in `node:sqlite`; `opusscript` remains installed as the Opus encoder loaded by `@discordjs/voice`.
 
 ```bash
 pnpm install
 cp .env.example .env && cp fleet.example.json fleet.json   # then fill both in
-pnpm add -g @earendil-works/pi-coding-agent@1.11.0         # or set PI_SANDBOX_IMAGE and build deploy/Dockerfile.pi
+npm i -g @earendil-works/pi-coding-agent@1.11.0            # local non-Docker runs; PI_BIN defaults to pi on PATH
+# or set PI_SANDBOX_IMAGE and build deploy/Dockerfile.pi
 node --env-file=.env --import tsx src/index.ts
 ```
 
