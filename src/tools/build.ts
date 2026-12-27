@@ -30,7 +30,11 @@ export interface BuildRequest {
   username: string;
   channelId: string;
   envelope: Envelope;
-  beforeCommit?: (tree: string, changedFiles: string[]) => Promise<string[] | void>;
+  beforeCommit?: (
+    tree: string,
+    changedFiles: string[],
+    readStaged: (path: string) => Promise<Buffer | null>,
+  ) => Promise<string[] | void>;
   onAgentSummary?: (summary: string) => void;
   prBody?: () => string;
   onOpened?: (prUrl: string) => Promise<void>;
@@ -53,6 +57,7 @@ export interface BuildDeps {
   fleet: FleetConfig;
   gate: Pick<ContextGate, 'prompt'>;
   git: (args: string[], opts: GitOptions) => Promise<string>;
+  gitBuffer?: (args: string[], opts: GitOptions) => Promise<Buffer>;
   fetchFn: typeof fetch;
   runAgent: (workPath: string, prompt: Prompt, options: BuildAgentOptions) => Promise<string>;
   notify: (channelId: string, content: string) => Promise<void>;
@@ -88,27 +93,53 @@ function authenticatedGitEnv(token: string): NodeJS.ProcessEnv {
   };
 }
 
-export function runGit(args: string[], options: GitOptions = {}): Promise<string> {
+function runGitBufferOutput(args: string[], options: GitOptions = {}): Promise<Buffer> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn('git', args, {
       cwd: options.cwd,
       env: { ...hostGitEnv(), ...options.env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
+    const stdout: Buffer[] = [];
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
+      stdout.push(chunk);
     });
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-4000);
     });
     child.on('error', reject);
     child.on('close', (code, signal) => {
-      if (code === 0) resolvePromise(stdout);
+      if (code === 0) resolvePromise(Buffer.concat(stdout));
       else reject(new Error(`git exited ${code ?? signal}: ${stderr.trim() || 'no output'}`));
     });
   });
+}
+
+export function runGit(args: string[], options: GitOptions = {}): Promise<string> {
+  return runGitBufferOutput(args, options).then((output) => output.toString('utf8'));
+}
+
+export function runGitBuffer(args: string[], options: GitOptions = {}): Promise<Buffer> {
+  return runGitBufferOutput(args, options);
+}
+
+function stagedPaths(output: string): { paths: string[]; deleted: Set<string> } {
+  const fields = output.split('\0');
+  const paths: string[] = [];
+  const deleted = new Set<string>();
+  for (let index = 0; index < fields.length; ) {
+    const status = fields[index++]!;
+    if (!status) continue;
+    const count = /^[RC]/.test(status) ? 2 : 1;
+    const changed = fields.slice(index, index + count).filter(Boolean);
+    index += count;
+    paths.push(...changed);
+    if (status[0] === 'D' || status[0] === 'R') {
+      if (changed[0]) deleted.add(changed[0]);
+    }
+  }
+  return { paths, deleted };
 }
 
 function taskTitle(task: string): string {
@@ -249,6 +280,22 @@ export class GitHubBuilds {
     );
   }
 
+  private repoGitBuffer(gitDir: string, tree: string, args: string[], env: NodeJS.ProcessEnv): Promise<Buffer> {
+    const gitArgs = [
+      `--git-dir=${gitDir}`,
+      `--work-tree=${tree}`,
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'core.fsmonitor=false',
+      ...args,
+    ];
+    const options = { cwd: tree, env };
+    return this.deps.gitBuffer
+      ? this.deps.gitBuffer(gitArgs, options)
+      : this.deps.git(gitArgs, options).then((output) => Buffer.from(output, 'utf8'));
+  }
+
   private log(message: string, extra: Record<string, unknown>): void {
     try {
       this.deps.log?.(message, extra);
@@ -315,15 +362,17 @@ export class GitHubBuilds {
 
       const env = hostGitEnv();
       if (job.beforeCommit) {
-        const initial = await this.repoGit(
-          gitDir,
-          tree,
-          ['ls-files', '--modified', '--deleted', '--others', '--exclude-standard', '-z'],
-          env,
+        await this.repoGit(gitDir, tree, ['add', '-A'], env);
+        const staged = stagedPaths(
+          await this.repoGit(gitDir, tree, ['diff', '--cached', '--name-status', '-z'], env),
         );
-        await job.beforeCommit(tree, initial.split('\0').filter((path) => path.length > 0));
+        const readStaged = async (path: string): Promise<Buffer | null> => {
+          if (staged.deleted.has(path)) return null;
+          return this.repoGitBuffer(gitDir, tree, ['show', `:${path}`], env);
+        };
+        await job.beforeCommit(tree, staged.paths, readStaged);
+        await this.repoGit(gitDir, tree, ['add', '-A'], env);
       }
-      await this.repoGit(gitDir, tree, ['add', '-A'], env);
       const staged = await this.repoGit(gitDir, tree, ['diff', '--cached', '--name-only'], env);
       const changedFiles = staged.split(/\r?\n/).filter((path) => path.length > 0);
       if (changedFiles.length === 0) {

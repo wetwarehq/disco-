@@ -23,7 +23,7 @@ import {
   type AnalyzeRunners,
 } from './tools/analyze.js';
 import { makeImage, type ImageInput } from './tools/image.js';
-import { GitHubBuilds, runGit } from './tools/build.js';
+import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
 import { planLinearWrites } from './tools/linear-intent.js';
@@ -145,6 +145,7 @@ const githubBuilds = new GitHubBuilds({
   fleet,
   gate,
   git: runGit,
+  gitBuffer: runGitBuffer,
   fetchFn: fetch,
   runAgent: (workPath, prompt, options) =>
     withFallback(

@@ -58,6 +58,33 @@ describe('recurse artifacts', () => {
     expect(secondRecord.base).toEqual(joinGraph(firstRecord.base, firstRecord.delta));
   });
 
+  it('hashes the staged bytes in the tree manifest', async () => {
+    const tree = await scratch();
+    await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));
+    const staged = Buffer.from([0, 255, 65, 10]);
+    const readStaged = vi.fn(async (path: string) => {
+      expect(path).toBe('src/staged.bin');
+      return staged;
+    });
+
+    const result = await writeGit1Ledger(
+      tree,
+      'org/web',
+      'Skills',
+      'antigravity',
+      '# Spec\n\n## Sources\nhttps://docs.example/skills\n',
+      ['src/staged.bin'],
+      readStaged,
+    );
+    const record = parseRecord(await readFile(join(tree, result.files[1]!), 'utf8'));
+    const treeVertex = record.delta.vertices.find((vertex) => vertex.id === 'tree:recurse:skills');
+
+    expect(readStaged).toHaveBeenCalledOnce();
+    expect(treeVertex?.payload).toEqual(
+      blake3(Buffer.from(`src/staged.bin\0${Buffer.from(blake3(staged)).toString('hex')}\n`)),
+    );
+  });
+
   it('skips a malformed latest record', async () => {
     const tree = await scratch();
     await writeFile(join(tree, 'web.json'), JSON.stringify({ git1: { format: 'git/1' } }));

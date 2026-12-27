@@ -100,6 +100,8 @@ export interface Git1LedgerResult {
   root?: string;
 }
 
+export type StagedFileReader = (path: string) => Promise<Buffer | null>;
+
 function slugify(feature: string): string {
   return (
     feature
@@ -367,10 +369,10 @@ export async function writeLessonHistory(path: string, entry: string, tree?: str
   }
 }
 
-async function changedPathPayload(tree: string, changedFiles: string[]): Promise<Uint8Array> {
+async function changedPathPayload(changedFiles: string[], readStaged: StagedFileReader): Promise<Uint8Array> {
   const parts: string[] = [];
   for (const path of [...new Set(changedFiles)].filter((file) => !file.startsWith('ledger/') && file !== 'skills/recurse.md').sort()) {
-    const contents = await readTreeFile(tree, path);
+    const contents = await readStaged(path);
     if (contents === null) {
       parts.push(`${path}\0deleted\n`);
       continue;
@@ -418,6 +420,7 @@ export async function writeGit1Ledger(
   source: RecurseSource,
   spec: string,
   changedFiles: string[],
+  readStaged: StagedFileReader = (path) => readTreeFile(tree, path),
 ): Promise<Git1LedgerResult> {
   const basename = repo.slice(repo.indexOf('/') + 1);
   try {
@@ -477,7 +480,7 @@ export async function writeGit1Ledger(
   const specPath = `ledger/recurse/${prefix}.md`;
   const recordPath = `ledger/recurse/${prefix}.git1.txt`;
   const specBytes = Buffer.from(spec, 'utf8');
-  const treePayload = await changedPathPayload(tree, changedFiles);
+  const treePayload = await changedPathPayload(changedFiles, readStaged);
   const rank = base.vertices.length === 0 ? 0 : Math.max(...base.vertices.map((vertex) => vertex.rank)) + 1;
   const delta = makeDelta(source, slug, sourceUrls, specBytes, treePayload, rank);
   const stamp = mintGit1Stamp(delta, randomBytes(32));
@@ -657,7 +660,7 @@ export class RecurseService {
         onAgentSummary: (summary) => {
           buildSummary = summary;
         },
-        beforeCommit: async (tree, changedFiles) => {
+        beforeCommit: async (tree, changedFiles, readStaged) => {
           try {
             await assertRecursePathsSafe(tree, repo, changedFiles);
           } catch (error) {
@@ -691,7 +694,7 @@ export class RecurseService {
             }
             throw error;
           }
-          const ledger = await writeGit1Ledger(tree, repo, feature, source, spec, changedFiles);
+          const ledger = await writeGit1Ledger(tree, repo, feature, source, spec, changedFiles, readStaged);
           ledgerNote = ledger.note;
           return ['skills/recurse.md', ...ledger.files];
         },
