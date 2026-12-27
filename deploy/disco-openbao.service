@@ -17,7 +17,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/openbao
+StateDirectory=openbao
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target
