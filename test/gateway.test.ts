@@ -1679,4 +1679,44 @@ describe('/linear and natural-language Linear writes', () => {
     release(null);
     await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
   });
+
+  it('keeps display names for user mentions in natural-language Linear requests', async () => {
+    const onMessage = vi.fn();
+    const ops = {
+      update: vi.fn(async () => ({
+        identifier: 'WET-1',
+        url: 'https://linear.app/issue/WET-1',
+        summary: ['assignee → Alice'],
+      })),
+    };
+    const plan = vi.fn(async (_request: string, _context: { today: string; requester: string }) => [
+      { op: 'update' as const, issue: 'WET-1', changes: { state: 'Done' } },
+    ]);
+    client = makeLinearBot(onMessage, ops, plan);
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123456' } });
+    const message = {
+      id: 'message-user-mention',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      author: { id: 'discord-user', bot: false, username: 'alice', globalName: 'Alice' },
+      member: { displayName: 'Alice' },
+      content: '<@123456> assign WET-1 to <@!987654>',
+      cleanContent: 'assign WET-1 to @Alice',
+      system: false,
+      mentions: {
+        has: vi.fn(() => true),
+        members: new Map([['987654', { displayName: 'Alice' }]]),
+        users: new Map([['987654', { globalName: 'Alice', username: 'alice' }]]),
+      },
+      attachments: new Map(),
+      reference: null,
+      channel: { isSendable: () => true, isThread: () => false },
+      reply: vi.fn(async () => ({ edit: vi.fn(async () => {}) })),
+    };
+
+    client.client.emit(Events.MessageCreate, message as never);
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
+    expect(plan.mock.calls[0]?.[0]).toBe('assign WET-1 to @Alice');
+    expect(onMessage).not.toHaveBeenCalled();
+  });
 });

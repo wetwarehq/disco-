@@ -881,9 +881,22 @@ export class BotClient {
     }
   }
 
+  private linearIntentRequest(message: Message): string {
+    const botId = this.client.user?.id;
+    const withUserNames = message.content.replace(/<@!?(\d+)>/g, (mention, id: string) => {
+      if (id === botId) return mention;
+      const member = message.mentions.members?.get(id);
+      const user = message.mentions.users?.get(id);
+      const name = member?.displayName ?? user?.globalName ?? user?.username;
+      return name ? `@${name}` : mention;
+    });
+    return stripMentions(withUserNames);
+  }
+
   private async handleNaturalLinearWrite(message: Message, request: string): Promise<void> {
     const linear = this.linear;
     if (!linear?.ops || !linear.plan) return;
+    request = this.linearIntentRequest(message);
     if (linearWriteUsers.has(message.author.id)) {
       await message.reply({ content: 'A Linear update is already running for you.', allowedMentions: { parse: [] } });
       return;
