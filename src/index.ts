@@ -309,7 +309,13 @@ const publishVideo = rt.appsToken
   }
   : null;
 const createPromptBook = rt.appsToken
-  ? async (input: { bot: string; channelId: string; prompts: string[]; style: 'photoreal' | 'pseudoreal' | 'anime' }) => {
+  ? async (input: {
+      bot: string;
+      channelId: string;
+      prompts: string[];
+      style: 'photoreal' | 'pseudoreal' | 'anime';
+      medium?: 'image' | 'video';
+    }) => {
       const { book, token } = queue.createPromptBook(input);
       return publishPromptBookApp(rt, { id: book.id, token });
     }

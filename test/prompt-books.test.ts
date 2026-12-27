@@ -196,7 +196,16 @@ describe('prompt books', () => {
       });
       queue.close();
       queue = new Queue(path);
-      expect(queue.getPromptBook(book.id, token)).toMatchObject({ status: 'ok', book: { videos: 0 } });
+      expect(queue.getPromptBook(book.id, token)).toMatchObject({
+        status: 'ok',
+        book: { videos: 0, medium: 'image' },
+      });
+
+      const videoBook = queue.createPromptBook({ ...promptBookInput, style: 'pseudoreal', medium: 'video' });
+      expect(queue.getPromptBook(videoBook.book.id, videoBook.token)).toMatchObject({
+        status: 'ok',
+        book: { style: 'pseudoreal', medium: 'video' },
+      });
     } finally {
       queue.close();
       rmSync(dir, { recursive: true, force: true });
