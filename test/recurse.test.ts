@@ -7,7 +7,7 @@ import { blake3 } from '../src/ledger/blake3.js';
 import { join as joinGraph, parseRecord } from '../src/ledger/git1.js';
 import type { BuildReservation, BuildRequest } from '../src/tools/build.js';
 import { RECURSE_CHECK_HEADER } from '../src/tools/recurse-prompts.js';
-import { RecurseService, slugify, writeGit1Ledger, writeLessonHistory } from '../src/tools/recurse.js';
+import { recentLessonText, RecurseService, slugify, writeGit1Ledger, writeLessonHistory } from '../src/tools/recurse.js';
 
 const directories: string[] = [];
 
@@ -161,6 +161,16 @@ describe('recurse artifacts', () => {
     expect(contents.split('\n').filter((line) => line.startsWith('- '))).toHaveLength(30);
     expect(contents).not.toContain('antigravity/old');
     expect(slugify('Create A! Feature')).toBe('create-a-feature');
+  });
+
+  it('trims recent lesson context at a line boundary within 4,000 characters', () => {
+    const lessons = Array.from({ length: 5 }, (_, index) => `- lesson ${index} ${'x'.repeat(1_000)}`).join('\n');
+    const recent = recentLessonText(lessons);
+
+    expect(recent.length).toBeLessThanOrEqual(4_000);
+    expect(recent).toContain('- lesson 4 ');
+    expect(recent).not.toContain('- lesson 0 ');
+    expect(recent.split('\n').every((line) => line.startsWith('- lesson '))).toBe(true);
   });
 
   it('does not follow a symlinked lesson file outside the checkout', async () => {

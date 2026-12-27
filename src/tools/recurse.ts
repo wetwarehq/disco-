@@ -287,6 +287,17 @@ function replaceAll(input: string, values: Record<string, string>): string {
   return Object.entries(values).reduce((text, [key, value]) => text.replaceAll(`{${key}}`, () => value), input);
 }
 
+export function recentLessonText(lessons: string, limit = 4_000): string {
+  if (lessons.length <= limit) return lessons;
+  let start = lessons.length - limit;
+  if (start > 0 && lessons[start - 1] !== '\n') {
+    const boundary = lessons.indexOf('\n', start);
+    if (boundary === -1) return '';
+    start = boundary + 1;
+  }
+  return lessons.slice(start);
+}
+
 interface DirectResponse {
   choices?: { message?: { content?: string | null } }[];
   usage?: { cost?: number };
@@ -583,7 +594,7 @@ export class RecurseService {
       REPO: repo,
       FEATURE: feature,
       SEED_URLS: SEED_URLS[source].join('\n'),
-      LESSONS: untrusted(lessons ?? '(none)', 4_000),
+      LESSONS: untrusted(lessons ? recentLessonText(lessons) || '(none)' : '(none)', 4_000),
     });
     const tools = researchTools({
       apiKey: this.deps.apiKey,
