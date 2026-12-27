@@ -282,6 +282,23 @@ function diffToTextOp(before, after) {
   if (suf > 0) op.push(suf);
   return normalizeOp(op);
 }
+function transformTextOp(a, b) {
+  if (baseLength(a) !== baseLength(b)) throw new Error('OT transform length mismatch');
+  const ap = [], bp = [];
+  let ia = 0, ib = 0, ca = a[ia++], cb = b[ib++];
+  while (ca !== undefined || cb !== undefined) {
+    if (typeof ca === 'string') { ap.push(ca); bp.push(ca.length); ca = a[ia++]; continue; }
+    if (typeof cb === 'string') { ap.push(cb.length); bp.push(cb); cb = b[ib++]; continue; }
+    if (ca === undefined || cb === undefined) throw new Error('OT transform exhausted');
+    const la = Math.abs(ca), lb = Math.abs(cb), m = Math.min(la, lb);
+    if (ca > 0 && cb > 0) { ap.push(m); bp.push(m); }
+    else if (ca < 0 && cb > 0) { ap.push(-m); }
+    else if (ca > 0 && cb < 0) { bp.push(-m); }
+    ca = la === m ? a[ia++] : (ca > 0 ? la - m : -(la - m));
+    cb = lb === m ? b[ib++] : (cb > 0 ? lb - m : -(lb - m));
+  }
+  return [normalizeOp(ap), normalizeOp(bp)];
+}
 function transformCursor(pos, op) {
   let next = pos, idx = 0;
   for (const p of op) {
@@ -314,6 +331,77 @@ function stripSC(src) {
   }
   return out.join('');
 }
+function collectPatternIdents(src, start, end, out) {
+  const isS = (c) => /[A-Za-z_$]/.test(c), isP = (c) => /[A-Za-z0-9_$]/.test(c);
+  let i = start;
+  const skipWs = () => { while (i < end && /\\s/.test(src[i])) i++; };
+  const skipDefault = () => {
+    let d = 0;
+    while (i < end) {
+      const c = src[i];
+      if (c === '{' || c === '(' || c === '[') d++;
+      else if (c === '}' || c === ')' || c === ']') { if (d === 0) break; d--; }
+      else if (c === ',' && d === 0) break;
+      i++;
+    }
+  };
+  const parsePattern = () => {
+    skipWs();
+    if (i >= end) return;
+    if (src.startsWith('...', i)) { i += 3; skipWs(); }
+    const c = src[i];
+    if (c === '{') {
+      i++;
+      while (i < end) {
+        skipWs();
+        if (src[i] === '}') { i++; break; }
+        if (src.startsWith('...', i)) {
+          i += 3; skipWs();
+          if (i < end && isS(src[i])) {
+            let e = i; while (e < end && isP(src[e])) e++;
+            const nm = src.slice(i, e); if (nm && !JS_KEYWORDS.has(nm)) out.add(nm);
+            i = e;
+          }
+          skipWs(); if (src[i] === ',') i++;
+          continue;
+        }
+        let keyName = null;
+        if (src[i] === '[') {
+          let d = 1; i++;
+          while (i < end && d > 0) { if (src[i] === '[') d++; else if (src[i] === ']') d--; i++; }
+        } else if (isS(src[i])) {
+          let e = i; while (e < end && isP(src[e])) e++;
+          keyName = src.slice(i, e); i = e;
+        } else { i++; continue; }
+        skipWs();
+        if (src[i] === ':') { i++; parsePattern(); }
+        else if (keyName && !JS_KEYWORDS.has(keyName)) out.add(keyName);
+        skipWs();
+        if (src[i] === '=') { i++; skipDefault(); }
+        skipWs();
+        if (src[i] === ',') i++;
+      }
+    } else if (c === '[') {
+      i++;
+      while (i < end) {
+        skipWs();
+        if (src[i] === ']') { i++; break; }
+        if (src[i] === ',') { i++; continue; }
+        parsePattern();
+        skipWs();
+        if (src[i] === '=') { i++; skipDefault(); }
+        skipWs();
+        if (src[i] === ',') i++;
+      }
+    } else if (isS(c)) {
+      let e = i; while (e < end && isP(src[e])) e++;
+      const nm = src.slice(i, e); if (nm && !JS_KEYWORDS.has(nm)) out.add(nm);
+      i = e;
+    }
+  };
+  parsePattern();
+  return i;
+}
 function extractDeclared(src) {
   const clean = stripSC(src), set = new Set();
   let depth = 0, i = 0, n = clean.length;
@@ -325,13 +413,29 @@ function extractDeclared(src) {
     if (depth === 0 && isS(c)) {
       let e = i; while (e < n && isP(clean[e])) e++;
       const w = clean.slice(i, e); i = e;
-      if (w === 'const' || w === 'let' || w === 'var' || w === 'function') {
+      if (w === 'function' || w === 'class') {
         while (i < n && /\\s/.test(clean[i])) i++;
         if (w === 'function' && clean[i] === '*') { i++; while (i < n && /\\s/.test(clean[i])) i++; }
         if (i < n && isS(clean[i])) {
           let ne = i; while (ne < n && isP(clean[ne])) ne++;
           const nm = clean.slice(i, ne); if (nm && !JS_KEYWORDS.has(nm)) set.add(nm);
           i = ne;
+        }
+      } else if (w === 'const' || w === 'let' || w === 'var') {
+        while (i < n) {
+          while (i < n && /\\s/.test(clean[i])) i++;
+          if (i >= n || clean[i] === ';') break;
+          i = collectPatternIdents(clean, i, n, set);
+          let d = 0;
+          while (i < n) {
+            const ch = clean[i];
+            if (ch === '{' || ch === '(' || ch === '[') d++;
+            else if (ch === '}' || ch === ')' || ch === ']') { if (d === 0) break; d--; }
+            else if (d === 0 && (ch === ',' || ch === ';' || ch === '\\n')) break;
+            i++;
+          }
+          if (clean[i] === ',') { i++; continue; }
+          break;
         }
       }
       continue;
@@ -810,6 +914,9 @@ const myName = 'Peer-' + clientId.slice(2, 6).toUpperCase();
 let peers = [];
 let ws = null;
 let rerunTimer = null;
+let welcomed = false;
+let inflight = null;
+const pendingQueue = [];
 
 function appIdFromPath() {
   const m = /\\/a\\/([a-z0-9-]{1,80})\\//.exec(window.location.pathname);
@@ -828,15 +935,44 @@ function renderPeers() {
   el.innerHTML = peers.map(p => '<span class="peer-badge" style="background:' + esc(p.color || '#7c8cff') + '">' + esc(p.name) + '</span>').join('');
 }
 
-function sendOp(op) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'op', revision, op }));
-  }
+function flushOps() {
+  if (inflight || !welcomed || !ws || ws.readyState !== WebSocket.OPEN || pendingQueue.length === 0) return;
+  inflight = pendingQueue.shift();
+  ws.send(JSON.stringify({ type: 'op', revision, op: inflight }));
 }
 
-function scheduleRender() {
+function sendOp(op) {
+  pendingQueue.push(op);
+  flushOps();
+}
+
+function scheduleRefresh() {
   if (rerunTimer) clearTimeout(rerunTimer);
-  rerunTimer = setTimeout(renderNotebook, 120);
+  rerunTimer = setTimeout(refreshOutputsOnly, 80);
+}
+
+function rebasePendingAgainstWelcome(serverSpec) {
+  const nextOps = [];
+  const serverCells = new Map((serverSpec.cells || []).map(c => [c.id, c]));
+  const localCells = new Map((spec.cells || []).map(c => [c.id, c]));
+  for (const [id, lc] of localCells) {
+    const sc = serverCells.get(id);
+    if (!sc) {
+      nextOps.push({ type: 'add_cell', cell: structuredClone(lc) });
+    } else if (sc.source !== lc.source) {
+      nextOps.push({ type: 'text', cellId: id, op: diffToTextOp(sc.source, lc.source) });
+    }
+  }
+  for (const [id] of serverCells) {
+    if (!localCells.has(id)) nextOps.push({ type: 'delete_cell', cellId: id });
+  }
+  const scControls = serverSpec.controls || {};
+  for (const [k, v] of Object.entries(spec.controls || {})) {
+    if (scControls[k] !== v) nextOps.push({ type: 'control', key: k, value: v });
+  }
+  pendingQueue.length = 0;
+  inflight = null;
+  for (const op of nextOps) pendingQueue.push(op);
 }
 
 function connectCollab(roomId) {
@@ -846,6 +982,7 @@ function connectCollab(roomId) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = proto + '//' + window.location.host + '/api/notebooks/' + encodeURIComponent(roomId) + '/ws';
     setSyncStatus('sync', 'Connecting…');
+    welcomed = false;
     try { ws = new WebSocket(url); } catch { setSyncStatus('local', 'Local'); return; }
     ws.addEventListener('open', () => {
       backoff = 800;
@@ -855,26 +992,63 @@ function connectCollab(roomId) {
     ws.addEventListener('message', (ev) => {
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'welcome') {
+        welcomed = true;
         revision = msg.revision;
-        if (msg.spec) spec = msg.spec;
         peers = msg.peers || [];
         renderPeers();
-        renderNotebook();
+        if (pendingQueue.length === 0 && !inflight) {
+          if (msg.spec) spec = msg.spec;
+          renderNotebook();
+        } else if (msg.spec) {
+          rebasePendingAgainstWelcome(msg.spec);
+          flushOps();
+        }
       } else if (msg.type === 'peers') {
         peers = msg.peers || [];
         renderPeers();
       } else if (msg.type === 'op') {
         revision = msg.revision;
-        if (msg.clientId === clientId) return;
-        applyRemoteOp(msg.op);
-        scheduleRender();
+        if (msg.clientId === clientId) {
+          inflight = null;
+          flushOps();
+          return;
+        }
+        let remote = msg.op;
+        if (remote && remote.type === 'text') {
+          try {
+            if (inflight && inflight.type === 'text' && inflight.cellId === remote.cellId) {
+              const [ni, nr] = transformTextOp(inflight.op, remote.op);
+              inflight = { ...inflight, op: ni };
+              remote = { ...remote, op: nr };
+            }
+            for (let i = 0; i < pendingQueue.length; i++) {
+              const q = pendingQueue[i];
+              if (q.type === 'text' && q.cellId === remote.cellId) {
+                const [nq, nr] = transformTextOp(q.op, remote.op);
+                pendingQueue[i] = { ...q, op: nq };
+                remote = { ...remote, op: nr };
+              }
+            }
+          } catch {
+            // Length mismatch fallback: request fresh snapshot on next op or resync.
+          }
+        }
+        const structural = applyRemoteOp(remote);
+        if (structural) renderNotebook(); else scheduleRefresh();
       } else if (msg.type === 'resync' && msg.spec) {
+        inflight = null;
+        pendingQueue.length = 0;
         revision = msg.revision;
         spec = msg.spec;
         renderNotebook();
       }
     });
     ws.addEventListener('close', () => {
+      welcomed = false;
+      if (inflight) {
+        pendingQueue.unshift(inflight);
+        inflight = null;
+      }
       setSyncStatus('local', 'Offline');
       setTimeout(open, backoff);
       backoff = Math.min(backoff * 1.8, 12000);
@@ -886,33 +1060,34 @@ function connectCollab(roomId) {
 function applyRemoteOp(op) {
   if (op.type === 'text') {
     const cell = spec.cells.find(c => c.id === op.cellId);
-    if (!cell) return;
+    if (!cell) return false;
     cell.source = applyTextOp(cell.source, op.op);
     const ta = document.querySelector('textarea[data-cell="' + CSS.escape(op.cellId) + '"]');
     if (ta) {
       const start = transformCursor(ta.selectionStart, op.op);
       const end = transformCursor(ta.selectionEnd, op.op);
       ta.value = cell.source;
-      ta.setSelectionRange(start, end);
+      if (document.activeElement === ta) ta.setSelectionRange(start, end);
     }
+    return false;
   } else if (op.type === 'add_cell') {
     if (!spec.cells.some(c => c.id === op.cell.id)) {
       const idx = op.index === undefined ? spec.cells.length : op.index;
       spec.cells.splice(idx, 0, op.cell);
+      return true;
     }
+    return false;
   } else if (op.type === 'delete_cell') {
     spec.cells = spec.cells.filter(c => c.id !== op.cellId);
+    return true;
   } else if (op.type === 'control') {
     spec.controls = { ...(spec.controls || {}), [op.key]: op.value };
+    return false;
   }
+  return false;
 }
 
-function renderNotebook() {
-  document.getElementById('nb-title').textContent = spec.title || 'Disco Notebook';
-  document.getElementById('nb-summary').textContent = spec.summary || '';
-  const evalRes = evaluateNotebook(spec.cells, spec.controls || {});
-  spec.controls = evalRes.controls;
-
+function updateDagBanner(evalRes) {
   const banner = document.getElementById('dag-banner');
   if (evalRes.dag.cycles.length || evalRes.dag.duplicateDefs.length) {
     banner.className = 'dag-banner error';
@@ -924,6 +1099,57 @@ function renderNotebook() {
     banner.className = 'dag-banner';
     banner.textContent = 'Reactive DAG · ' + spec.cells.length + ' cells · order: ' + evalRes.dag.order.join(' → ');
   }
+}
+
+function refreshOutputsOnly() {
+  const evalRes = evaluateNotebook(spec.cells, spec.controls || {});
+  spec.controls = evalRes.controls;
+  updateDagBanner(evalRes);
+
+  // Sync control value labels and non-focused control inputs without replacing DOM nodes.
+  for (const el of document.querySelectorAll('[data-control-val]')) {
+    const k = el.dataset.controlVal;
+    if (k && k in spec.controls) el.textContent = String(spec.controls[k]);
+  }
+  for (const el of document.querySelectorAll('[data-control-key]')) {
+    const k = el.dataset.controlKey;
+    if (!k || !(k in spec.controls) || document.activeElement === el) continue;
+    if (el.type === 'checkbox') el.checked = Boolean(spec.controls[k]);
+    else el.value = String(spec.controls[k]);
+  }
+
+  for (const cell of spec.cells) {
+    const sec = document.querySelector('section.cell[data-cell-id="' + CSS.escape(cell.id) + '"]');
+    if (!sec) { renderNotebook(); return; }
+    const res = evalRes.results.get(cell.id);
+    const outs = evalRes.dag.exportsByCell.get(cell.id) || [];
+    const deps = evalRes.dag.depsByCell.get(cell.id) || [];
+    const meta = sec.querySelector('.cell-meta');
+    if (meta) {
+      meta.innerHTML = '<span class="cell-title">' + esc(cell.title || cell.id) + '</span>' +
+        outs.map(v => '<span class="tag out">' + esc(v) + '</span>').join('') +
+        deps.map(d => '<span class="tag dep">← ' + esc(d) + '</span>').join('');
+    }
+    const outBox = sec.querySelector('.cell-output');
+    if (outBox) {
+      outBox.innerHTML = '';
+      if (res?.error) {
+        const err = document.createElement('div'); err.className = 'cell-error'; err.textContent = res.error;
+        outBox.append(err);
+      } else if (res?.value !== undefined) {
+        const rendered = renderOutput(res.value);
+        if (rendered) outBox.append(rendered);
+      }
+    }
+  }
+}
+
+function renderNotebook() {
+  document.getElementById('nb-title').textContent = spec.title || 'Disco Notebook';
+  document.getElementById('nb-summary').textContent = spec.summary || '';
+  const evalRes = evaluateNotebook(spec.cells, spec.controls || {});
+  spec.controls = evalRes.controls;
+  updateDagBanner(evalRes);
 
   const root = document.getElementById('cells');
   const focusedId = document.activeElement?.dataset?.cell;
@@ -936,7 +1162,7 @@ function renderNotebook() {
     const outs = evalRes.dag.exportsByCell.get(cell.id) || [];
     const deps = evalRes.dag.depsByCell.get(cell.id) || [];
 
-    const sec = document.createElement('section'); sec.className = 'cell';
+    const sec = document.createElement('section'); sec.className = 'cell'; sec.dataset.cellId = cell.id;
     const head = document.createElement('div'); head.className = 'cell-head';
     const meta = document.createElement('div'); meta.className = 'cell-meta';
     meta.innerHTML = '<span class="cell-title">' + esc(cell.title || cell.id) + '</span>' +
@@ -967,7 +1193,7 @@ function renderNotebook() {
       const op = diffToTextOp(cell.source, ta.value);
       cell.source = ta.value;
       sendOp({ type: 'text', cellId: cell.id, op });
-      scheduleRender();
+      scheduleRefresh();
     });
     edWrap.append(ta);
     sec.append(edWrap);
@@ -978,20 +1204,20 @@ function renderNotebook() {
       for (const ctrl of res.controls) {
         const cEl = document.createElement('div'); cEl.className = 'control';
         const lbl = document.createElement('label');
-        lbl.innerHTML = '<span>' + esc(ctrl.label) + '</span><strong>' + esc(ctrl.value) + '</strong>';
+        lbl.innerHTML = '<span>' + esc(ctrl.label) + '</span><strong data-control-val="' + esc(ctrl.key) + '">' + esc(ctrl.value) + '</strong>';
         cEl.append(lbl);
         if (ctrl.controlType === 'slider') {
-          const inp = document.createElement('input'); inp.type = 'range';
+          const inp = document.createElement('input'); inp.type = 'range'; inp.dataset.controlKey = ctrl.key;
           inp.min = ctrl.min; inp.max = ctrl.max; inp.step = ctrl.step ?? 1; inp.value = ctrl.value;
           inp.addEventListener('input', () => {
             const v = Number(inp.value);
             spec.controls[ctrl.key] = v;
             sendOp({ type: 'control', key: ctrl.key, value: v });
-            renderNotebook();
+            refreshOutputsOnly();
           });
           cEl.append(inp);
         } else if (ctrl.controlType === 'select') {
-          const sel = document.createElement('select');
+          const sel = document.createElement('select'); sel.dataset.controlKey = ctrl.key;
           for (const opt of ctrl.options || []) {
             const o = document.createElement('option'); o.value = opt; o.textContent = opt; o.selected = opt === ctrl.value;
             sel.append(o);
@@ -999,20 +1225,20 @@ function renderNotebook() {
           sel.addEventListener('change', () => {
             spec.controls[ctrl.key] = sel.value;
             sendOp({ type: 'control', key: ctrl.key, value: sel.value });
-            renderNotebook();
+            refreshOutputsOnly();
           });
           cEl.append(sel);
         } else if (ctrl.controlType === 'toggle') {
-          const inp = document.createElement('input'); inp.type = 'checkbox'; inp.checked = Boolean(ctrl.value);
+          const inp = document.createElement('input'); inp.type = 'checkbox'; inp.dataset.controlKey = ctrl.key; inp.checked = Boolean(ctrl.value);
           inp.style.width = '24px'; inp.style.height = '24px';
           inp.addEventListener('change', () => {
             spec.controls[ctrl.key] = inp.checked;
             sendOp({ type: 'control', key: ctrl.key, value: inp.checked });
-            renderNotebook();
+            refreshOutputsOnly();
           });
           cEl.append(inp);
         } else if (ctrl.controlType === 'number') {
-          const inp = document.createElement('input'); inp.type = 'number';
+          const inp = document.createElement('input'); inp.type = 'number'; inp.dataset.controlKey = ctrl.key;
           if (ctrl.min !== undefined) inp.min = ctrl.min;
           if (ctrl.max !== undefined) inp.max = ctrl.max;
           inp.step = ctrl.step ?? 1; inp.value = ctrl.value;
@@ -1020,7 +1246,7 @@ function renderNotebook() {
             const v = Number(inp.value);
             spec.controls[ctrl.key] = v;
             sendOp({ type: 'control', key: ctrl.key, value: v });
-            renderNotebook();
+            refreshOutputsOnly();
           });
           cEl.append(inp);
         }
@@ -1029,15 +1255,16 @@ function renderNotebook() {
       body.append(bar);
     }
 
+    const outBox = document.createElement('div'); outBox.className = 'cell-output';
     if (res?.error) {
       const err = document.createElement('div'); err.className = 'cell-error'; err.textContent = res.error;
-      body.append(err);
+      outBox.append(err);
     } else if (res?.value !== undefined) {
       const rendered = renderOutput(res.value);
-      if (rendered) body.append(rendered);
+      if (rendered) outBox.append(rendered);
     }
-
-    if (body.childNodes.length > 0) sec.append(body);
+    body.append(outBox);
+    sec.append(body);
     root.append(sec);
   }
 
