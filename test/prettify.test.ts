@@ -1,0 +1,99 @@
+import { REST } from 'discord.js';
+import { describe, expect, it } from 'vitest';
+import { chunk } from '../src/discord/chunk.js';
+import { prettify, prettifyOutgoing } from '../src/discord/prettify.js';
+
+const block = (lang: string, body: string) => `\`\`\`${lang}\n${body}\n\`\`\``;
+
+describe('prettify math', () => {
+  it.each([
+    ['$$E = mc^2$$', block('latex', 'E = mc^2')],
+    ['\\[\n\\int_0^1 x\\,dx\n\\]', block('latex', '\\int_0^1 x\\,dx')],
+    ['So $$a+b$$ holds', `So \n${block('latex', 'a+b')}\n holds`],
+    ['> $$a+b$$', '> ```latex\n> a+b\n> ```'],
+    ['\\begin{align}\na &= b\n\\end{align}', block('latex', '\\begin{align}\na &= b\n\\end{align}')],
+    ['Let $x$ and \\(y_1 \\in Y\\).', 'Let `x` and `y_1 \\in Y`.'],
+    ['pay $5 ($x=2$)', 'pay $5 (`x=2`)'],
+  ])('formats %j', (input, expected) => {
+    expect(prettify(input)).toBe(expected);
+    expect(prettify(expected)).toBe(expected);
+  });
+
+  it.each([
+    'costs $5 or $10',
+    'swap FROM$ 5 TO$ 10',
+    '$HOME/a_b:$PATH=1',
+    'buy $BTC and $ETH now',
+    '\\[cmd\\]( /roll ) and \\[snake_case\\] \\(see the note\\)',
+    'https://x.test/?a=$b=1$',
+    '`$x^2$` and ``$y^2$``',
+    '```js\nconst a = `$$x=1$$`;\n```',
+    '```\n$$x=1$$',
+    'it is $5 when a=1 but then less$',
+  ])('leaves %j alone', (input) => {
+    expect(prettify(input)).toBe(input);
+  });
+});
+
+describe('prettify block DSLs', () => {
+  it.each([
+    ['mermaid', 'graph TD\n  A --> B\n\n  B --> C'],
+    ['mermaid', 'sequenceDiagram\n  A->>B: hi'],
+    ['dot', 'digraph G {\n  a -> b;\n}'],
+    ['json', '{\n  "url": "https://x.test",\n\n  "m": "$$x=1$$"\n}'],
+    ['sql', 'SELECT a\nFROM t;'],
+    ['xml', '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>'],
+    ['prolog', 'edge(a, b).\npath(X, Y) :- edge(X, Y).'],
+    ['', "RENDER All DSLs ( EXAMPLE Math ){ USE 'codeblocks' };"],
+  ])('fences %s', (lang, source) => {
+    const expected = `Before\n\n${block(lang, source)}\n\nAfter`;
+    expect(prettify(`Before\n\n${source}\n\nAfter`)).toBe(expected);
+    expect(prettify(expected)).toBe(expected);
+  });
+
+  it.each(['[1]', '[1, 2]', 'timeline', 'graph TD is a header', 'SELECT the best one', 'API returns {id}', '<@123> hi', '- a\n- b\n\n| a | b |\n|---|---|'])(
+    'leaves %j alone',
+    (input) => expect(prettify(input)).toBe(input),
+  );
+});
+
+describe('outgoing messages', () => {
+  it('keeps chunks within the limit with balanced fences', () => {
+    const parts = chunk(`$$\n${'x_1 + y^2 = z\n'.repeat(400)}$$`);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) {
+      expect(part.length).toBeLessThanOrEqual(2000);
+      expect(part.match(/```/g)).toHaveLength(2);
+      expect(prettify(part)).toBe(part);
+    }
+  });
+
+  it('formats every message route and nothing else', async () => {
+    const sent: any[] = [];
+    const rest = new REST({
+      makeRequest: async (_url, init) => {
+        sent.push(JSON.parse(String(init.body)));
+        return new Response('{}', { headers: { 'content-type': 'application/json' } }) as any;
+      },
+    }).setToken('x');
+    prettifyOutgoing(rest);
+    const content = '$x^2$';
+    await rest.post('/channels/1/messages', { body: { content } });
+    await rest.patch('/channels/1/messages/2', { body: { content, embeds: [{ description: content }] } });
+    await rest.post('/webhooks/1/tok', { body: { content } });
+    await rest.patch('/webhooks/1/tok/messages/@original', { body: { content } });
+    await rest.post('/interactions/1/tok/callback', { body: { type: 4, data: { content } } });
+    await rest.post('/channels/1/threads', { body: { name: content } });
+    const long = `$$x=1$$${'a'.repeat(1990)}`;
+    await rest.post('/channels/1/messages', { body: { content: long } });
+    expect(sent).toEqual([
+      { content: '`x^2`' },
+      { content: '`x^2`', embeds: [{ description: '`x^2`' }] },
+      { content: '`x^2`' },
+      { content: '`x^2`' },
+      { type: 4, data: { content: '`x^2`' } },
+      { name: content },
+      { content: long },
+    ]);
+  });
+});

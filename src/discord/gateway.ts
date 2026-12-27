@@ -75,6 +75,7 @@ import { VoiceSession } from '../voice/session.js';
 import type { ExploreThread, Queue } from '../queue/queue.js';
 import type { RecurseService, RecurseThread } from '../tools/recurse.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
+import { prettifyOutgoing } from './prettify.js';
 import {
   imageCommand,
   registerCommands,
@@ -539,6 +540,7 @@ export class BotClient {
       ],
       partials: [Partials.Channel],
     });
+    prettifyOutgoing(this.client.rest);
     this.client.once(Events.ClientReady, (ready) => {
       void registerCommands(ready.application.commands).catch((error) =>
         log('slash command registration failed', { bot: this.bot.name, error: errorMessage(error) }),

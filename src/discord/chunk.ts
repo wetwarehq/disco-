@@ -1,6 +1,8 @@
+import { prettify } from './prettify.js';
+
 export const DISCORD_LIMIT = 2000;
 
-/** Splits on line boundaries where possible and keeps code fences balanced across chunks. */
+/** Formats DSLs, then splits on line boundaries where possible and keeps code fences balanced across chunks. */
 export function chunk(text: string, limit = DISCORD_LIMIT): string[] {
   const out: string[] = [];
   const room = limit - 8;
@@ -11,7 +13,7 @@ export function chunk(text: string, limit = DISCORD_LIMIT): string[] {
     out.push(fence ? `${cur}\n\`\`\`` : cur);
     cur = fence ? `${fence}` : '';
   };
-  for (const raw of text.split('\n')) {
+  for (const raw of prettify(text).split('\n')) {
     let line = raw;
     while (line.length > room) {
       const take = Math.max(1, room - cur.length - 1);
