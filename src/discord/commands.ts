@@ -265,6 +265,7 @@ export function slashEnvelope(
           },
         ]
       : [],
+    ...(interaction.guildId === null ? { ephemeral: true } : {}),
     hops: 0,
   };
 }

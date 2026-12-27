@@ -40,6 +40,10 @@ Set `effort` on a channel, persona, bot, or in `defaults`; the first non-`auto` 
 - With `PI_SANDBOX_IMAGE` set, either harness runs in the Docker sandbox image.
 - Simulation and representation turns use `FRONTEND_SANDBOX_IMAGE`, which defaults to `PI_SANDBOX_IMAGE`. If neither is set, frontend generation fails closed without running a harness. Each frontend turn gets a fresh environment under `DATA_DIR/tmp`; only `public-app/` is saved as a snapshot in `DATA_DIR/frontends/<workdir>` and seeded into the next frontend turn. All other files are discarded.
 
+## Temp mode
+
+Prefix a guild message with `.` (for example, `. hi`) to run one isolated turn; DMs and voice utterances use temp mode automatically. The job and in-progress reply stay only in memory, not SQLite, and the temporary agent session and workspace under `DATA_DIR/tmp` are removed after the run. No persistent session, workspace, app snapshot, or persona delegation is created. A daemon crash loses the turn and any reply not yet delivered.
+
 ## HTTP API
 
 Set `HTTP_TOKEN` to enable the daemon's token-protected `POST /ask` endpoint (`HTTP_PORT` defaults to `8787`; `HTTP_HOST` defaults to `127.0.0.1`). `GET /health` is unauthenticated. The request body takes `text` and optional `bot` and `session` fields; `bot` defaults to the first fleet bot and `session` defaults to `default`. Overlapping requests for the same bot and session receive `409 busy`; different sessions can run concurrently.

@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
-import { runHarness, withFallback } from './agent/harness.js';
-import { isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
+import { cleanEphemeralDirs, runHarness, withFallback } from './agent/harness.js';
+import { ephemeralFrontendResponse, isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { threadName } from './discord/thread-name.js';
@@ -37,6 +37,7 @@ applyKeystore(process.env);
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
+cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
@@ -267,6 +268,7 @@ const bots = new Map(
       b.name === firstBotName ? rubricAccess : null,
       analyzeRunners,
       nameThreadRunner,
+      b.name === firstBotName,
       parseUrl,
     );
     return [b.name, bot] as const;
@@ -291,6 +293,35 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
 
 async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model, effort: r.effort });
+  if (e.ephemeral) {
+    const frontendResponse = ephemeralFrontendResponse(r.task);
+    if (frontendResponse) return { text: frontendResponse };
+    const prompt = await gate.prompt(e, r, { delegate: false });
+    const text = await withFallback(
+      (model) =>
+        runHarness(rt, r.harness, {
+          workdir: r.workdir,
+          session: r.session,
+          model,
+          effort: r.effort,
+          prompt,
+          signal: stop.signal,
+          ephemeral: true,
+        }),
+      r.model,
+      r.fallback,
+      stop.signal,
+      () =>
+        log('model fallback', {
+          bot: r.bot.name,
+          session: r.session,
+          task: r.task,
+          from: r.model,
+          to: r.fallback,
+        }),
+    );
+    return { text };
+  }
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -418,15 +449,15 @@ async function run(job: Job): Promise<void> {
   const typing = setInterval(() => void bot.typing(e.threadId ?? e.channelId).catch(() => {}), 8000);
   void bot.typing(e.threadId ?? e.channelId).catch(() => {});
   try {
-    const result = await answer(e, r, { delegate: true });
-    const parsed = e.persona === undefined && r.bot.personas?.length
+    const result = await answer(e, r, { delegate: !e.ephemeral });
+    const parsed = !e.ephemeral && e.persona === undefined && r.bot.personas?.length
       ? parseDelegations(result.text, r.bot.personas)
       : { visible: result.text, delegations: [] };
     const visible = parsed.visible;
-    const text = result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
+    const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
-    if (e.voice) void bot.say(e.channelId, visible);
+    if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
     await deliver(job, text, 0);
     for (const [index, delegation] of parsed.delegations.entries()) {
       const pe = delegate(e, delegation.persona, delegation.text, index);
@@ -435,7 +466,7 @@ async function run(job: Job): Promise<void> {
         pump();
       }
     }
-    if (result.app) {
+    if (result.app && !e.ephemeral) {
       const channels = new Set([e.channelId, e.threadId].filter((id): id is string => id !== null));
       for (const channelId of channels) {
         try {
@@ -461,7 +492,7 @@ async function run(job: Job): Promise<void> {
   } catch (err) {
     clearInterval(typing);
     const message = err instanceof Error ? err.message : String(err);
-    log('job failed', { id: e.id, error: message });
+    log('job failed', { id: e.id, error: e.ephemeral ? 'ephemeral run failed' : message });
     queue.fail(job.rowid, message);
     await deliverText(job, 'That run failed. Check the daemon log for the reason.', 0, () => {}).catch(() => {});
   }

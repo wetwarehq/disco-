@@ -9,6 +9,13 @@ export interface Job {
   sent: number;
 }
 
+interface EphemeralJob {
+  job: Job;
+  lane: string;
+  state: 'queued' | 'running' | 'delivering';
+  sequence: number;
+}
+
 /**
  * Durable queue. States: queued -> running -> delivering -> done | failed.
  * A run interrupted by a crash is failed, never re-executed: the agent may
@@ -16,6 +23,11 @@ export interface Job {
  */
 export class Queue {
   private db: Database.Database;
+  private ephemeral = new Map<number, EphemeralJob>();
+  private ephemeralIds = new Set<string>();
+  private dbSequence = new Map<number, number>();
+  private nextSequence = 0;
+  private nextEphemeralRowid = -Date.now();
 
   constructor(path: string) {
     this.db = new Database(path);
@@ -31,47 +43,128 @@ export class Queue {
       created_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
     CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, lane);`);
+    const queued = this.db
+      .prepare("SELECT rowid FROM jobs WHERE state = 'queued' ORDER BY rowid")
+      .all() as { rowid: number }[];
+    for (const row of queued) this.assignDbSequence(row.rowid);
+  }
+
+  private assignDbSequence(rowid: number): number {
+    const existing = this.dbSequence.get(rowid);
+    if (existing !== undefined) return existing;
+    const sequence = ++this.nextSequence;
+    this.dbSequence.set(rowid, sequence);
+    return sequence;
   }
 
   /** Returns false when the message was already enqueued (Discord redelivery). */
   enqueue(e: Envelope): boolean {
+    if (e.ephemeral) {
+      if (this.ephemeralIds.has(e.id)) return false;
+      this.ephemeralIds.add(e.id);
+      const rowid = this.nextEphemeralRowid--;
+      this.ephemeral.set(rowid, {
+        job: { rowid, envelope: e, response: null, sent: 0 },
+        lane: laneOf(e),
+        state: 'queued',
+        sequence: ++this.nextSequence,
+      });
+      return true;
+    }
     const r = this.db
       .prepare('INSERT OR IGNORE INTO jobs (id, lane, envelope) VALUES (?, ?, ?)')
       .run(e.id, laneOf(e), JSON.stringify(e));
+    if (r.changes === 1) this.assignDbSequence(Number(r.lastInsertRowid));
     return r.changes === 1;
   }
 
   /** Claims the oldest queued job whose lane is idle, respecting the fleet cap. */
   claim(cap: number): Job | null {
     return this.db.transaction((): Job | null => {
-      const busy = this.db.prepare("SELECT count(*) AS n FROM jobs WHERE state IN ('running','delivering')").get() as { n: number };
-      if (busy.n >= cap) return null;
-      const row = this.db
-        .prepare(
-          `SELECT rowid, envelope FROM jobs j WHERE state = 'queued'
-           AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.lane = j.lane AND b.state IN ('running','delivering'))
-           ORDER BY rowid LIMIT 1`,
-        )
-        .get() as { rowid: number; envelope: string } | undefined;
-      if (!row) return null;
-      this.db.prepare("UPDATE jobs SET state = 'running' WHERE rowid = ?").run(row.rowid);
-      return { rowid: row.rowid, envelope: JSON.parse(row.envelope) as Envelope, response: null, sent: 0 };
+      const dbBusy = this.db
+        .prepare("SELECT lane FROM jobs WHERE state IN ('running','delivering')")
+        .all() as { lane: string }[];
+      const memoryBusy = [...this.ephemeral.values()].filter(
+        (entry) => entry.state === 'running' || entry.state === 'delivering',
+      );
+      if (dbBusy.length + memoryBusy.length >= cap) return null;
+
+      const busyLanes = new Set(dbBusy.map((row) => row.lane));
+      for (const entry of memoryBusy) busyLanes.add(entry.lane);
+
+      const candidates: (
+        | { kind: 'database'; rowid: number; lane: string; sequence: number; envelope: string }
+        | { kind: 'ephemeral'; rowid: number; sequence: number; entry: EphemeralJob }
+      )[] = [];
+      const dbQueued = this.db
+        .prepare("SELECT rowid, lane, envelope FROM jobs WHERE state = 'queued' ORDER BY rowid")
+        .all() as { rowid: number; lane: string; envelope: string }[];
+      for (const row of dbQueued) {
+        if (busyLanes.has(row.lane)) continue;
+        const sequence = this.assignDbSequence(row.rowid);
+        candidates.push({ kind: 'database', ...row, sequence });
+      }
+      for (const [rowid, entry] of this.ephemeral) {
+        if (entry.state === 'queued' && !busyLanes.has(entry.lane)) {
+          candidates.push({ kind: 'ephemeral', rowid, sequence: entry.sequence, entry });
+        }
+      }
+      candidates.sort((a, b) => a.sequence - b.sequence);
+      const oldest = candidates[0];
+      if (!oldest) return null;
+      if (oldest.kind === 'ephemeral') {
+        oldest.entry.state = 'running';
+        return oldest.entry.job;
+      }
+      this.db.prepare("UPDATE jobs SET state = 'running' WHERE rowid = ?").run(oldest.rowid);
+      this.dbSequence.delete(oldest.rowid);
+      return {
+        rowid: oldest.rowid,
+        envelope: JSON.parse(oldest.envelope) as Envelope,
+        response: null,
+        sent: 0,
+      };
     })();
   }
 
   setResponse(rowid: number, response: string): void {
+    if (rowid < 0) {
+      const entry = this.ephemeral.get(rowid);
+      if (entry) {
+        entry.state = 'delivering';
+        entry.job.response = response;
+      }
+      return;
+    }
     this.db.prepare("UPDATE jobs SET state = 'delivering', response = ? WHERE rowid = ?").run(response, rowid);
   }
 
   markSent(rowid: number, sent: number): void {
+    if (rowid < 0) {
+      const entry = this.ephemeral.get(rowid);
+      if (entry) entry.job.sent = sent;
+      return;
+    }
     this.db.prepare('UPDATE jobs SET sent = ? WHERE rowid = ?').run(sent, rowid);
   }
 
   done(rowid: number): void {
+    if (rowid < 0) {
+      const entry = this.ephemeral.get(rowid);
+      if (entry) this.ephemeralIds.delete(entry.job.envelope.id);
+      this.ephemeral.delete(rowid);
+      return;
+    }
     this.db.prepare("UPDATE jobs SET state = 'done' WHERE rowid = ?").run(rowid);
   }
 
   fail(rowid: number, error: string): void {
+    if (rowid < 0) {
+      const entry = this.ephemeral.get(rowid);
+      if (entry) this.ephemeralIds.delete(entry.job.envelope.id);
+      this.ephemeral.delete(rowid);
+      return;
+    }
     this.db.prepare("UPDATE jobs SET state = 'failed', error = ? WHERE rowid = ?").run(error, rowid);
   }
 

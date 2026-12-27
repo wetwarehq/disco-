@@ -9,7 +9,7 @@ export function agyModel(model: string): string {
 
 export function agyCommand(rt: Runtime, run: AgentRun, timeoutMs: number): Command {
   const work = run.workPath ?? resolve(rt.dataDir, 'work', run.workdir);
-  const session = resolve(rt.dataDir, 'sessions', run.session);
+  const session = run.sessionPath ?? resolve(rt.dataDir, 'sessions', run.session);
   const home = join(session, 'agy-home');
   const gemini = join(home, '.gemini');
   const settingsDir = join(gemini, 'antigravity-cli');
@@ -42,7 +42,7 @@ export function agyCommand(rt: Runtime, run: AgentRun, timeoutMs: number): Comma
     '-p', run.prompt.user,
     '--model', 'm',
     '--settings', settings,
-    '--continue',
+    ...(!run.ephemeral ? ['--continue'] : []),
     '--dangerously-skip-permissions',
     '--no-server',
     '--output-format', 'json',
