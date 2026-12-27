@@ -419,14 +419,16 @@ export function projectProfile(
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.rank - a.rank)
     .slice(0, maxDynamic);
 
-  const buckets: Record<string, MemoryView[]> = { preferences: [] };
+  const buckets: Record<string, MemoryView[]> = Object.assign(Object.create(null) as Record<string, MemoryView[]>, {
+    preferences: [],
+  });
   if (opts.buckets) {
     for (const b of opts.buckets) buckets[b.toLowerCase()] = [];
   }
   for (const m of active) {
     for (const b of m.buckets) {
       if (opts.buckets && !opts.buckets.includes(b)) continue;
-      if (!buckets[b]) buckets[b] = [];
+      if (!Object.hasOwn(buckets, b)) buckets[b] = [];
       buckets[b]!.push(m);
     }
   }
