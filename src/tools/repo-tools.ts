@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { untrusted, type LoopTool } from '../agent/loop.js';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -15,6 +15,30 @@ const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules']);
 interface RepoPathEntry {
   path: string;
   directory: boolean;
+}
+
+export interface RepoGitContext {
+  env: NodeJS.ProcessEnv;
+}
+
+function createGitContext(home: string, token?: string): RepoGitContext {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? '',
+    HOME: home,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+  };
+  if (token) {
+    env.GIT_CONFIG_COUNT = '1';
+    env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`;
+  }
+  return { env };
+}
+
+function gitArgs(args: string[]): string[] {
+  return ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args];
 }
 
 function validRepoName(value: string): boolean {
@@ -126,53 +150,52 @@ async function grepRepository(
   root: string,
   pattern: string,
   path: string,
+  gitContext?: RepoGitContext,
 ): Promise<string> {
   const target = await containedPath(root, path);
   if (isSkippedPath(target.root, target.path)) return 'path unavailable';
   const info = await stat(target.path);
   if (!info.isFile() && !info.isDirectory()) return 'path unavailable';
   const searchPath = relativePath(target.root, target.path) || '.';
-  const output = await new Promise<string>((resolvePromise, rejectPromise) => {
-    execFile(
-      'git',
-      [
-        'grep',
-        '-n',
-        '-I',
-        '-E',
-        '--no-color',
-        '-e',
-        pattern,
-        '--',
-        searchPath,
-        ':(exclude,glob)**/node_modules/**',
-      ],
-      {
-        cwd: target.root,
-        env: {
-          PATH: process.env.PATH ?? '',
-          HOME: target.root,
-          GIT_TERMINAL_PROMPT: '0',
+  const output = await withGitContext(target.root, gitContext, (context) =>
+    new Promise<string>((resolvePromise, rejectPromise) => {
+      execFile(
+        'git',
+        gitArgs([
+          'grep',
+          '-n',
+          '-I',
+          '-E',
+          '--no-color',
+          '-e',
+          pattern,
+          '--',
+          searchPath,
+          ':(exclude,glob)**/node_modules/**',
+        ]),
+        {
+          cwd: target.root,
+          env: context.env,
+          timeout: GREP_TIMEOUT_MS,
+          maxBuffer: MAX_GREP_BUFFER_BYTES,
         },
-        timeout: GREP_TIMEOUT_MS,
-        maxBuffer: MAX_GREP_BUFFER_BYTES,
-      },
-      (error, stdout) => {
-        if (!error) {
-          resolvePromise(stdout);
-        } else if (error.code === 1) {
-          resolvePromise('');
-        } else if (
-          error.code === 'ETIMEDOUT' ||
-          (error.killed && (error.code === null || error.code === undefined))
-        ) {
-          rejectPromise(new Error('grep timed out'));
-        } else {
-          rejectPromise(new Error('grep failed'));
-        }
-      },
-    );
-  });
+        (error, stdout) => {
+          if (!error) {
+            resolvePromise(stdout);
+          } else if (error.code === 1) {
+            resolvePromise('');
+          } else if (
+            error.code === 'ETIMEDOUT' ||
+            (error.killed && (error.code === null || error.code === undefined))
+          ) {
+            rejectPromise(new Error('grep timed out'));
+          } else {
+            rejectPromise(new Error('grep failed'));
+          }
+        },
+      );
+    }),
+  );
   const matches = output
     .split(/\r?\n/)
     .filter(Boolean)
@@ -186,12 +209,26 @@ async function grepRepository(
   return matches.join('\n') || 'no matches';
 }
 
+async function withGitContext<T>(
+  root: string,
+  context: RepoGitContext | undefined,
+  fn: (context: RepoGitContext) => Promise<T>,
+): Promise<T> {
+  if (context) return fn(context);
+  const home = await mkdtemp(join(dirname(root), 'eng-home-'));
+  try {
+    return await fn(createGitContext(home));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
 function runGit(
   args: string[],
   options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number; maxBuffer: number },
 ): Promise<void> {
   return new Promise((resolvePromise, rejectPromise) => {
-    execFile('git', args, options, (error) => {
+    execFile('git', gitArgs(args), options, (error) => {
       if (error) rejectPromise(error);
       else resolvePromise();
     });
@@ -201,7 +238,7 @@ function runGit(
 export async function withRepoCheckout<T>(
   repo: { owner: string; name: string; pr?: number },
   opts: { token?: string; workDir: string; timeoutMs?: number },
-  fn: (root: string) => Promise<T>,
+  fn: (root: string, gitContext: RepoGitContext) => Promise<T>,
 ): Promise<T> {
   if (!validRepoName(repo.owner) || !validRepoName(repo.name)) {
     throw new Error('invalid GitHub repository');
@@ -211,43 +248,39 @@ export async function withRepoCheckout<T>(
   }
   await mkdir(opts.workDir, { recursive: true, mode: 0o700 });
   const root = await mkdtemp(join(opts.workDir, 'eng-'));
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH ?? '',
-    HOME: root,
-    GIT_TERMINAL_PROMPT: '0',
-  };
-  if (opts.token) {
-    env.GIT_CONFIG_COUNT = '1';
-    env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
-    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${opts.token}`).toString('base64')}`;
-  }
+  let home: string | undefined;
   const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   try {
+    home = await mkdtemp(join(opts.workDir, 'eng-home-'));
+    const gitContext = createGitContext(home, opts.token);
     await runGit(
       ['clone', '--depth', '1', '--no-tags', `https://github.com/${repo.owner}/${repo.name}.git`, root],
-      { env, timeout, maxBuffer: 10 * 1024 * 1024 },
+      { env: gitContext.env, timeout, maxBuffer: 10 * 1024 * 1024 },
     );
     if (repo.pr !== undefined) {
       await runGit(['fetch', '--depth', '1', 'origin', `pull/${repo.pr}/head`], {
         cwd: root,
-        env,
+        env: gitContext.env,
         timeout,
         maxBuffer: 10 * 1024 * 1024,
       });
       await runGit(['checkout', '--detach', 'FETCH_HEAD'], {
         cwd: root,
-        env,
+        env: gitContext.env,
         timeout,
         maxBuffer: 10 * 1024 * 1024,
       });
     }
-    return await fn(root);
+    return await fn(root, gitContext);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await Promise.all([
+      rm(root, { recursive: true, force: true }),
+      ...(home ? [rm(home, { recursive: true, force: true })] : []),
+    ]);
   }
 }
 
-export function repoTools(root: string): LoopTool[] {
+export function repoTools(root: string, gitContext?: RepoGitContext): LoopTool[] {
   return [
     {
       name: 'list_files',
@@ -318,7 +351,7 @@ export function repoTools(root: string): LoopTool[] {
         if (typeof pattern !== 'string' || pattern.length < 1 || pattern.length > 500) return 'invalid pattern';
         if (path === null) return 'invalid path';
         try {
-          return untrusted(await grepRepository(root, pattern, path), 40_000);
+          return untrusted(await grepRepository(root, pattern, path, gitContext), 40_000);
         } catch (error) {
           return toolError(error, 'grep failed');
         }

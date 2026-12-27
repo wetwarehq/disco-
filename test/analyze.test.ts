@@ -513,7 +513,9 @@ describe('analyze tools', () => {
       execute: async () => '',
     };
     repoToolsMock.mockReturnValue([listTool]);
-    withRepoCheckoutMock.mockImplementation(async (_repo, _opts, run) => run('/tmp/private-checkout'));
+    withRepoCheckoutMock.mockImplementation(async (_repo, _opts, run) =>
+      run('/tmp/private-checkout', { env: {} }),
+    );
 
     await expect(
       check('https://github.com/org/repo/pull/27', {
@@ -530,7 +532,7 @@ describe('analyze tools', () => {
       { workDir: '/tmp/analyze-work', token: 'github-secret' },
       expect.any(Function),
     );
-    expect(repoToolsMock).toHaveBeenCalledWith('/tmp/private-checkout');
+    expect(repoToolsMock).toHaveBeenCalledWith('/tmp/private-checkout', { env: {} });
     expect(chatBodies).toHaveLength(1);
     expect(chatBodies[0]).toMatchObject({
       model: 'engineering-model',

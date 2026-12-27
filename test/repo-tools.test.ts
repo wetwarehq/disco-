@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { execFileMock } = vi.hoisted(() => ({ execFileMock: vi.fn() }));
@@ -104,6 +104,10 @@ describe('repository tools', () => {
       expect(invocation).toHaveLength(1);
       expect(invocation[0]?.command).toBe('git');
       expect(invocation[0]?.args).toEqual([
+        '-c',
+        'core.fsmonitor=false',
+        '-c',
+        'core.hooksPath=/dev/null',
         'grep',
         '-n',
         '-I',
@@ -120,12 +124,17 @@ describe('repository tools', () => {
         cwd: root,
         env: {
           PATH: process.env.PATH ?? '',
-          HOME: root,
           GIT_TERMINAL_PROMPT: '0',
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
         },
         timeout: 10_000,
         maxBuffer: 2 * 1024 * 1024,
       });
+      const home = (options?.env as NodeJS.ProcessEnv).HOME!;
+      expect(home).not.toBe(root);
+      expect(dirname(home)).toBe(dirname(root));
+      expect(existsSync(home)).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -239,20 +248,54 @@ describe('withRepoCheckout', () => {
       expect(result).toBe(checkout);
       expect(execFileMock).toHaveBeenCalledTimes(3);
       expect(execFileMock.mock.calls.map((call) => call[1])).toEqual([
-        ['clone', '--depth', '1', '--no-tags', 'https://github.com/wetwarehq/disco-.git', checkout],
-        ['fetch', '--depth', '1', 'origin', 'pull/34/head'],
-        ['checkout', '--detach', 'FETCH_HEAD'],
+        [
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          'clone',
+          '--depth',
+          '1',
+          '--no-tags',
+          'https://github.com/wetwarehq/disco-.git',
+          checkout,
+        ],
+        [
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          'fetch',
+          '--depth',
+          '1',
+          'origin',
+          'pull/34/head',
+        ],
+        [
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          'checkout',
+          '--detach',
+          'FETCH_HEAD',
+        ],
       ]);
       const cloneEnv = execFileMock.mock.calls[0]![2].env as NodeJS.ProcessEnv;
       expect(cloneEnv).toMatchObject({
-        HOME: checkout,
+        HOME: expect.stringContaining('eng-home-'),
         GIT_TERMINAL_PROMPT: '0',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_CONFIG_COUNT: '1',
         GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
         GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from('x-access-token:github-secret').toString('base64')}`,
       });
+      expect(cloneEnv.HOME).not.toBe(checkout);
+      expect(dirname(cloneEnv.HOME!)).toBe(workspace);
       expect(JSON.stringify(execFileMock.mock.calls.map((call) => call[1]))).not.toContain('github-secret');
       expect(existsSync(checkout)).toBe(false);
+      expect(existsSync(cloneEnv.HOME!)).toBe(false);
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }
@@ -265,18 +308,31 @@ describe('withRepoCheckout', () => {
     });
     const workspace = await workDir();
     let checkout = '';
+    let checkoutHome = '';
     try {
       await expect(
-        withRepoCheckout({ owner: 'org', name: 'repo' }, { workDir: workspace }, async (root) => {
-          checkout = root;
-          throw new Error('analysis failed');
-        }),
+        withRepoCheckout(
+          { owner: 'org', name: 'repo' },
+          { workDir: workspace },
+          async (root, gitContext) => {
+            checkout = root;
+            checkoutHome = gitContext.env.HOME!;
+            throw new Error('analysis failed');
+          },
+        ),
       ).rejects.toThrow('analysis failed');
 
       const env = execFileMock.mock.calls[0]![2].env as NodeJS.ProcessEnv;
-      expect(Object.keys(env).sort()).toEqual(['GIT_TERMINAL_PROMPT', 'HOME', 'PATH']);
-      expect(env.HOME).toBe(checkout);
+      expect(Object.keys(env).sort()).toEqual([
+        'GIT_CONFIG_GLOBAL',
+        'GIT_CONFIG_NOSYSTEM',
+        'GIT_TERMINAL_PROMPT',
+        'HOME',
+        'PATH',
+      ]);
+      expect(env.HOME).not.toBe(checkout);
       expect(existsSync(checkout)).toBe(false);
+      expect(existsSync(checkoutHome)).toBe(false);
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }

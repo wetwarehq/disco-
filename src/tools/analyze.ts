@@ -206,13 +206,13 @@ export async function check(input: string, deps: AnalyzeDeps): Promise<ParsedTex
           workDir: deps.workDir,
           ...(deps.githubToken ? { token: deps.githubToken } : {}),
         },
-        (root) =>
+        (root, gitContext) =>
           runAgentLoop({
             apiKey: deps.apiKey,
             model: deps.model,
             instructions: `${CHECK_PROMPT}\n\n${CHECK_TOOLS_NOTE}`,
             input: user,
-            tools: repoTools(root),
+            tools: repoTools(root, gitContext),
             maxSteps: 16,
             maxCostUsd: 0.5,
             timeoutMs: 240_000,
