@@ -460,7 +460,13 @@ export class LumaClient {
     if (timezone && !isValidTimezone(timezone)) {
       throw new LumaResolveError(`Invalid IANA timezone "${timezone}".`);
     }
-    const effectiveTz = timezone || this.defaultTimezone;
+    let effectiveTz = timezone || this.defaultTimezone;
+    if (!timezone && (input.startAt?.trim() || input.endAt?.trim())) {
+      const existing = await this.getEvent(eventId);
+      if (existing.timezone && isValidTimezone(existing.timezone)) {
+        effectiveTz = existing.timezone;
+      }
+    }
     const start_at = input.startAt?.trim() ? normalizeLumaDateTime(input.startAt, effectiveTz) : undefined;
     const end_at = input.endAt?.trim() ? normalizeLumaDateTime(input.endAt, effectiveTz) : undefined;
     if (start_at && end_at && Date.parse(end_at) <= Date.parse(start_at)) {

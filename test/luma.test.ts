@@ -204,6 +204,33 @@ describe('LumaClient', () => {
     expect(guests.entries).toHaveLength(1);
   });
 
+  it('uses the existing event timezone when rescheduling without an explicit timezone', async () => {
+    const updates: Record<string, unknown>[] = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/v1/events/get')) {
+        return jsonResponse({
+          id: 'evt-ny',
+          name: 'NYC Meetup',
+          start_at: '2026-12-30T18:00:00-05:00',
+          timezone: 'America/New_York',
+        });
+      }
+      if (url.endsWith('/v1/events/update')) {
+        updates.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    };
+    const client = new LumaClient('key', { defaultTimezone: 'Australia/Sydney', fetchFn });
+    await client.updateEvent('evt-ny', { startAt: '2026-12-30 19:00', endAt: '2026-12-30 21:00' });
+    expect(updates[0]).toMatchObject({
+      event_id: 'evt-ny',
+      start_at: '2026-12-30T19:00:00-05:00',
+      end_at: '2026-12-30T21:00:00-05:00',
+    });
+  });
+
   it('surfaces LumaApiError without leaking the API key', async () => {
     const fetchFn: typeof fetch = async () => jsonResponse({ message: 'Invalid API key' }, 401);
     const client = new LumaClient('super-secret-luma-key', { fetchFn });
