@@ -586,12 +586,12 @@ function validateAutoInvest(config: unknown, maxPaymentUsd: number): void {
   if (config.channel !== undefined && !(typeof config.channel === 'string' && /^\d+$/.test(config.channel))) {
     throw new Error(`${at}.channel" must be a Discord channel ID (digits)`);
   }
-  const chains = ['base', 'polygon', 'solana'];
+  const chains = ['base', 'polygon', 'ethereum', 'bsc', 'solana'];
   if (config.rpcUrls !== undefined) {
     if (!isObject(config.rpcUrls)) throw new Error(`${at}.rpcUrls" must be an object`);
     for (const [chain, url] of Object.entries(config.rpcUrls)) {
       if (!chains.includes(chain) || typeof url !== 'string' || !/^https:\/\/\S+$/.test(url)) {
-        throw new Error(`${at}.rpcUrls" must map base, polygon or solana to https URLs`);
+        throw new Error(`${at}.rpcUrls" must map ${chains.join(', ')} to https URLs`);
       }
     }
   }
@@ -603,7 +603,7 @@ function validateAutoInvest(config: unknown, maxPaymentUsd: number): void {
       throw new Error(`${here}" must be an upper-case ticker other than USDC`);
     }
     if (!isObject(target) || typeof target.chain !== 'string' || !chains.includes(target.chain)) {
-      throw new Error(`${here}.chain" must be base, polygon or solana`);
+      throw new Error(`${here}.chain" must be one of ${chains.join(', ')}`);
     }
     const address = target.chain === 'solana' ? /^[1-9A-HJ-NP-Za-km-z]{32,44}$/ : /^0x[0-9a-fA-F]{40}$/;
     if (typeof target.address !== 'string' || !address.test(target.address)) {

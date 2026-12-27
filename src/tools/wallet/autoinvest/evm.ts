@@ -10,7 +10,7 @@ import {
   type Hex,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { base, polygon } from 'viem/chains';
+import { base, bsc, mainnet, polygon } from 'viem/chains';
 import { normalizeHexKey } from '../keys.js';
 import { WalletError } from '../policy.js';
 import {
@@ -39,6 +39,7 @@ export const EVM_CHAINS = {
     usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
     rpcUrl: 'https://mainnet.base.org',
     explorer: 'https://basescan.org/tx/',
+    usdcDecimals: 6,
   },
   polygon: {
     name: 'Polygon',
@@ -47,6 +48,25 @@ export const EVM_CHAINS = {
     usdc: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
     rpcUrl: 'https://polygon-bor-rpc.publicnode.com',
     explorer: 'https://polygonscan.com/tx/',
+    usdcDecimals: 6,
+  },
+  ethereum: {
+    name: 'Ethereum',
+    chain: mainnet,
+    slug: 'ethereum',
+    usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+    rpcUrl: 'https://ethereum-rpc.publicnode.com',
+    explorer: 'https://etherscan.io/tx/',
+    usdcDecimals: 6,
+  },
+  bsc: {
+    name: 'BNB Chain',
+    chain: bsc,
+    slug: 'bsc',
+    usdc: '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d',
+    rpcUrl: 'https://bsc-rpc.publicnode.com',
+    explorer: 'https://bscscan.com/tx/',
+    usdcDecimals: 18,
   },
 } as const;
 
@@ -115,6 +135,11 @@ export class EvmVenue implements Venue {
     return `${this.info.explorer}${transaction}`;
   }
 
+  /** Amounts arrive in millionths of a USDC; BNB Chain's USDC has 18 decimals. */
+  private units(amount: bigint): bigint {
+    return amount * 10n ** BigInt(this.info.usdcDecimals - 6);
+  }
+
   private account() {
     if (!this.opts.evmKey) throw new WalletError(`Disco has no ${this.name} wallet yet (DISCO_WALLET_EVM_KEY is not set).`);
     return privateKeyToAccount(`0x${normalizeHexKey(this.opts.evmKey).toString('hex')}`);
@@ -130,7 +155,8 @@ export class EvmVenue implements Venue {
     };
   }
 
-  async prepare(target: InvestTarget, amount: bigint): Promise<void> {
+  async prepare(target: InvestTarget, millionths: bigint): Promise<void> {
+    const amount = this.units(millionths);
     const { account, reader } = this.clients();
     const token = target.address as Address;
     let decimals: number;
@@ -154,7 +180,8 @@ export class EvmVenue implements Venue {
     }
   }
 
-  async quote(target: InvestTarget, amount: bigint, slippageBps: number): Promise<Quote> {
+  async quote(target: InvestTarget, millionths: bigint, slippageBps: number): Promise<Quote> {
+    const amount = this.units(millionths);
     const query = new URLSearchParams({ tokenIn: this.usdc, tokenOut: target.address, amountIn: amount.toString() });
     const answer = await fetchJson(this.fetchFn, `${KYBER_API}/${this.info.slug}/api/v1/routes?${query}`, undefined, {
       'x-client-id': 'disco',
@@ -178,7 +205,8 @@ export class EvmVenue implements Venue {
     };
   }
 
-  async swap(target: InvestTarget, amount: bigint, quote: Quote, floor: bigint, hooks: SwapHooks): Promise<SwapOutcome> {
+  async swap(target: InvestTarget, millionths: bigint, quote: Quote, floor: bigint, hooks: SwapHooks): Promise<SwapOutcome> {
+    const amount = this.units(millionths);
     const { account, reader, signer } = this.clients();
     const { summary, slippageBps } = quote.raw as { summary: unknown; slippageBps: number };
     const built = await fetchJson(
