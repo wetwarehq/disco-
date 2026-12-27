@@ -3166,6 +3166,14 @@ export class BotClient {
     }
 
     const feature = (interaction.options.getString('feature') ?? interaction.options.getString('task', true)).trim();
+    if (!feature || feature.length > 500) {
+      await interaction.reply({
+        content: 'With `source` set, `task` must be 1–500 characters.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const source = interaction.options.getString('source', true);
     const repo = interaction.options.getString('repo')?.trim() || undefined;
     const preflight = recurse.preflight(repo);

@@ -137,7 +137,13 @@ export const COMMANDS = [
   new SlashCommandBuilder()
     .setName('build')
     .setDescription('Build a repository change or distil a source feature into a pull request')
-    .addStringOption((option) => option.setName('task').setDescription('Change to make or feature to distil').setRequired(true).setMaxLength(4000))
+    .addStringOption((option) =>
+      option
+        .setName('task')
+        .setDescription('Change to make, or feature to distil (max 500 chars with source)')
+        .setRequired(true)
+        .setMaxLength(4000),
+    )
     .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo'))
     .addStringOption((option) =>
       option
