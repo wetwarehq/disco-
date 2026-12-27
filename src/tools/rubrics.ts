@@ -26,7 +26,7 @@ export interface RubricCriterion {
 export type LoadedRubric = Omit<RubricDef, 'criteria'> & { criteria: RubricCriterion[] };
 
 export interface RubricTarget {
-  kind: 'text' | 'issue' | 'pr' | 'repo';
+  kind: 'text' | 'issue' | 'pr' | 'repo' | 'post' | 'page';
   label: string;
   text: string;
 }
@@ -183,7 +183,7 @@ function capped(value: string, max: number): string {
   return value.slice(0, max).toWellFormed();
 }
 
-function cappedTarget(value: string, max: number): string {
+export function cappedTarget(value: string, max: number): string {
   const text = value.toWellFormed();
   if (text.length <= max) return text;
   const shown = text.slice(0, max).toWellFormed();

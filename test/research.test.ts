@@ -641,4 +641,8 @@ describe('research', () => {
   it('loads ALPHAXIV_API_KEY from runtime configuration', () => {
     expect(loadRuntime({ ALPHAXIV_API_KEY: 'alphaxiv-key' }).alphaxivApiKey).toBe('alphaxiv-key');
   });
+
+  it('loads X_BEARER_TOKEN from runtime configuration', () => {
+    expect(loadRuntime({ X_BEARER_TOKEN: 'x-bearer-token' }).xBearerToken).toBe('x-bearer-token');
+  });
 });

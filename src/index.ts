@@ -52,6 +52,7 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
           ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
+          ...(rt.xBearerToken ? { xBearerToken: rt.xBearerToken } : {}),
           ...(linearClient ? { linear: linearClient } : {}),
         }),
       check: (target) =>

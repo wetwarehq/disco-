@@ -6,7 +6,7 @@ usage() {
 Usage:
   disco ask "text" [--session S]
   disco research "subject" [--depth quick|deep] [--issue WET-1]
-  disco explain "target"
+  disco explain "question, URL or ID"
   disco check "target"
   disco confirm "claim" [--depth quick|deep]
   disco rubric NAME "target"
