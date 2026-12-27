@@ -801,6 +801,15 @@ async function runCommand(
         return toolFailed(cmd, error);
       }
     }
+    if (op === 'workspace') {
+      try {
+        const { room, workspace } = await deps.ensemble.provisionWorkspace(roomId);
+        const primary = `Provisioned ${workspace.backend} workspace for \`${room.id}\`: ${workspace.id}`;
+        return { status: 200, fields: { room, workspace, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
     if (op === 'surface') {
       if (!deps.publishEnsembleSurface) throw new HttpError(503, 'activity publishing is not configured');
       const title = optionalString(args, 'title', 120);
