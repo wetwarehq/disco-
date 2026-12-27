@@ -58,6 +58,26 @@ describe('Linear intent planner', () => {
     })).resolves.toEqual([{ op: 'archive', issue: 'WET-198' }]);
   });
 
+  it('keeps substituted names in the prompt but validates IDs against sender text', async () => {
+    const promptRequest = 'assign WET-1 to @WET-5';
+    const validationText = 'assign WET-1 to';
+    const fetchFn: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+      expect(body.messages[1]?.content).toContain(`REQUEST: ${promptRequest}`);
+      return Response.json({
+        choices: [{ message: { content: '{"ops":[{"op":"update","issue":"WET-5","changes":{"state":"Done"}}]}' } }],
+      });
+    };
+
+    await expect(
+      planLinearWrites(
+        promptRequest,
+        { apiKey: 'test', model: 'model', today: '2027-01-03', requester: 'Alex', fetchFn },
+        validationText,
+      ),
+    ).resolves.toBeNull();
+  });
+
   it('accepts only strict operations with request-grounded issue IDs and known fields', () => {
     const request = 'Move WET-198 to Done and set WET-100 as its parent.';
     expect(parseLinearWritePlan('{"ops":[{"op":"update","issue":"WET-198","changes":{"state":"Done","parent":"WET-100"}}]}', request))

@@ -193,7 +193,11 @@ export class BotClient {
       client: Pick<LinearClient, 'createIssue' | 'comment'>;
       teamKey: string | null;
       ops?: LinearOps;
-      plan?: (request: string, context: { today: string; requester: string }) => Promise<LinearIntentOp[] | null>;
+      plan?: (
+        request: string,
+        context: { today: string; requester: string },
+        validationText: string,
+      ) => Promise<LinearIntentOp[] | null>;
     } | null = null,
     private githubBuilds: Pick<GitHubBuilds, 'start'> | null = null,
     private research: ((subject: string, options?: ResearchOptions) => Promise<string>) | null = null,
@@ -897,6 +901,7 @@ export class BotClient {
     const linear = this.linear;
     if (!linear?.ops || !linear.plan) return;
     request = this.linearIntentRequest(message);
+    const validationText = stripMentions(message.content);
     if (linearWriteUsers.has(message.author.id)) {
       await message.reply({ content: 'A Linear update is already running for you.', allowedMentions: { parse: [] } });
       return;
@@ -906,7 +911,7 @@ export class BotClient {
       const requester = message.member?.displayName ?? message.author.globalName ?? message.author.username;
       let planned: LinearIntentOp[] | null = null;
       try {
-        planned = await linear.plan(request, { today: todayInSydney(), requester });
+        planned = await linear.plan(request, { today: todayInSydney(), requester }, validationText);
       } catch (error) {
         log('Linear intent planning failed', { bot: this.bot.name, error: errorMessage(error) });
       }

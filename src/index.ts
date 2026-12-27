@@ -115,13 +115,13 @@ const linearOps = linearClient
     })
   : null;
 const linearPlan = rt.openrouterApiKey
-  ? (request: string, context: { today: string; requester: string }) =>
+  ? (request: string, context: { today: string; requester: string }, validationText: string) =>
       planLinearWrites(request, {
         apiKey: rt.openrouterApiKey!,
         model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
         today: context.today,
         requester: context.requester,
-      })
+      }, validationText)
   : null;
 const githubBuilds = new GitHubBuilds({
   runtime: rt,

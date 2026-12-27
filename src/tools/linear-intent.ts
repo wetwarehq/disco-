@@ -91,7 +91,7 @@ function validChanges(value: unknown, request: string): value is IssueChanges {
   return true;
 }
 
-export function parseLinearWritePlan(content: string, request: string): LinearIntentOp[] | null {
+export function parseLinearWritePlan(content: string, request: string, validationText = request): LinearIntentOp[] | null {
   const trimmed = content.trim();
   const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
   let parsed: unknown;
@@ -109,11 +109,11 @@ export function parseLinearWritePlan(content: string, request: string): LinearIn
     const op = record(value);
     if (!op || typeof op.issue !== 'string') return null;
     const issue = op.issue.toUpperCase();
-    if (!appearsInRequest(issue, request)) return null;
+    if (!appearsInRequest(issue, validationText)) return null;
     if (op.op === 'update' && keysAre(op, ['op', 'issue', 'changes'])) {
       const changes = record(op.changes);
       if (changes && typeof changes.parent === 'string') changes.parent = changes.parent.toUpperCase();
-      if (!validChanges(changes, request)) return null;
+      if (!validChanges(changes, validationText)) return null;
       ops.push({ op: 'update', issue, changes });
     } else if (op.op === 'archive' && keysAre(op, ['op', 'issue'])) {
       ops.push({ op: 'archive', issue });
@@ -128,7 +128,11 @@ export function parseLinearWritePlan(content: string, request: string): LinearIn
   return ops;
 }
 
-export async function planLinearWrites(request: string, options: LinearIntentOptions): Promise<LinearIntentOp[] | null> {
+export async function planLinearWrites(
+  request: string,
+  options: LinearIntentOptions,
+  validationText = request,
+): Promise<LinearIntentOp[] | null> {
   try {
     const response = await (options.fetchFn ?? fetch)(OPENROUTER_URL, {
       method: 'POST',
@@ -150,7 +154,9 @@ export async function planLinearWrites(request: string, options: LinearIntentOpt
     const payload = record(await response.json());
     const choices = payload?.choices;
     const message = Array.isArray(choices) ? record(record(choices[0])?.message) : null;
-    return typeof message?.content === 'string' ? parseLinearWritePlan(message.content, request) : null;
+    return typeof message?.content === 'string'
+      ? parseLinearWritePlan(message.content, request, validationText)
+      : null;
   } catch {
     return null;
   }

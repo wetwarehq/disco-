@@ -7,6 +7,7 @@ import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { VideoResult } from '../src/tools/video.js';
 import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 import { LinearResolveError } from '../src/tools/linear.js';
+import { parseLinearWritePlan, type LinearIntentOp } from '../src/tools/linear-intent.js';
 import type { LinearOps } from '../src/tools/linear-ops.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
@@ -1424,8 +1425,8 @@ describe('/linear and natural-language Linear writes', () => {
   function makeLinearBot(
     onMessage: (envelope: unknown, mentioned: boolean) => void,
     ops: Partial<LinearOps>,
-    plan?: (request: string, context: { today: string; requester: string }) => Promise<
-      { op: 'update'; issue: string; changes: { state?: string; addLabels?: string[] } }[] | null
+    plan?: (request: string, context: { today: string; requester: string }, validationText: string) => Promise<
+      LinearIntentOp[] | null
     >,
   ) {
     return new BotClient(
@@ -1718,5 +1719,46 @@ describe('/linear and natural-language Linear writes', () => {
     await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
     expect(plan.mock.calls[0]?.[0]).toBe('assign WET-1 to @Alice');
     expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not validate an issue ID supplied only by a mentioned member nickname', async () => {
+    const onMessage = vi.fn();
+    const ops = { update: vi.fn() };
+    const plan = vi.fn(async (request: string, _context: { today: string; requester: string }, validationText: string) =>
+      parseLinearWritePlan(
+        '{"ops":[{"op":"update","issue":"WET-5","changes":{"state":"Done"}}]}',
+        request,
+        validationText,
+      ),
+    );
+    client = makeLinearBot(onMessage, ops, plan);
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123456' } });
+    const message = {
+      id: 'message-nickname-issue',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      author: { id: 'discord-user', bot: false, username: 'alice', globalName: 'Alice' },
+      member: { displayName: 'Alice' },
+      content: '<@123456> assign WET-1 to <@!987654>',
+      cleanContent: 'assign WET-1 to @WET-5',
+      system: false,
+      mentions: {
+        has: vi.fn(() => true),
+        members: new Map([['987654', { displayName: 'WET-5' }]]),
+        users: new Map([['987654', { globalName: 'WET-5', username: 'wet-5' }]]),
+      },
+      attachments: new Map(),
+      reference: null,
+      channel: { isSendable: () => true, isThread: () => false },
+      reply: vi.fn(async () => ({ edit: vi.fn(async () => {}) })),
+    };
+
+    client.client.emit(Events.MessageCreate, message as never);
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+
+    expect(plan.mock.calls[0]?.[0]).toBe('assign WET-1 to @WET-5');
+    expect(plan.mock.calls[0]?.[2]).toBe('assign WET-1 to');
+    expect(ops.update).not.toHaveBeenCalled();
   });
 });
