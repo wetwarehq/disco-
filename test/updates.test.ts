@@ -99,6 +99,16 @@ describe('parseFeed', () => {
     ]);
   });
 
+  it('keeps linkless and untitled entries as separate items', () => {
+    const items = parseFeed(
+      '<rss><channel><item><title>One</title></item><item><title>Two</title></item><item><guid>d</guid><description>Only a body</description></item></channel></rss>',
+      'https://example.com/feed',
+    );
+    expect(items.map((item) => [item.title, item.url])).toEqual([['One', ''], ['Two', ''], ['Only a body', '']]);
+    expect(new Set(items.map((item) => item.guid)).size).toBe(3);
+    expect(parseFeed(JSON.stringify({ items: [{ id: 'h', content_html: '<p>Body only</p>' }] }))[0]).toMatchObject({ title: 'Body only' });
+  });
+
   it('refuses documents with a DTD and non-feeds', () => {
     expect(() => parseFeed('<!DOCTYPE x [<!ENTITY a "b">]><rss><channel/></rss>')).toThrow('DTD');
     expect(() => parseFeed('<html><body>hi</body></html>')).toThrow('not a feed');
@@ -170,6 +180,13 @@ describe('UpdateLoopService', () => {
     expect(resolveFeeds({ feeds: [{ url: 'https://github.com/a/b/releases.atom' }, { url: 'https://www.example.com/rss' }] })).toEqual([
       { id: 'a/b', url: 'https://github.com/a/b/releases.atom', topics: [] },
       { id: 'example.com', url: 'https://www.example.com/rss', topics: [] },
+    ]);
+  });
+
+  it('keeps unlabelled feeds that share a hostname', () => {
+    expect(resolveFeeds({ feeds: [{ url: 'https://example.com/a.xml' }, { url: 'https://example.com/b.xml' }] }).map((feed) => feed.id)).toEqual([
+      'example.com',
+      'example.com/b.xml',
     ]);
   });
 

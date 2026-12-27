@@ -66,7 +66,7 @@ function time(value: string | null | undefined): number {
 }
 
 function item(guid: string, title: string, url: string, summary: string, publishedAt: number): FeedItem | null {
-  const cleanTitle = plain(title, MAX_TITLE);
+  const cleanTitle = plain(title, MAX_TITLE) || plain(summary, MAX_TITLE);
   const id = guid.trim() || url || (cleanTitle && `${cleanTitle}\n${publishedAt}`);
   if (!id || !cleanTitle) return null;
   return { guid: id.slice(0, 1000), title: cleanTitle, url, summary: plain(summary, MAX_SUMMARY), publishedAt };
@@ -83,7 +83,7 @@ function parseJsonFeed(text: string, base?: string): FeedItem[] {
     const url = httpUrl(str('url') || str('external_url'), base);
     const parsedItem = item(
       str('id') || String(typeof entry.id === 'number' ? entry.id : ''),
-      str('title') || str('summary') || str('content_text'),
+      str('title'),
       url,
       str('summary') || str('content_text') || str('content_html'),
       time(str('date_published') || str('date_modified')),
