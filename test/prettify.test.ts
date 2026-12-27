@@ -34,6 +34,25 @@ describe('prettify math', () => {
   });
 
   it.each([
+    ['So $\\frac{a}{b}$ is half', `So \n${block('latex', '\\frac{a}{b}')}\n is half`],
+    ['\\(\\sum_i x_i\\)', block('latex', '\\sum_i x_i')],
+    [
+      'Result $a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8$ is ready',
+      `Result \n${block('latex', 'a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8')}\n is ready`,
+    ],
+    ['$x^2$', '`x^2`'],
+    ['\\(\\sqrt{2}\\)', '`\\sqrt{2}`'],
+  ])('formats inline math %j', (input, expected) => {
+    expect(prettify(input)).toBe(expected);
+  });
+
+  it('keeps heavy inline math idempotent', () => {
+    const input = '$a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8$ is a sum';
+    const once = prettify(input);
+    expect(prettify(once)).toBe(once);
+  });
+
+  it.each([
     'costs $5 or $10',
     'swap FROM$ 5 TO$ 10',
     '$HOME/a_b:$PATH=1',

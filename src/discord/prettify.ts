@@ -32,6 +32,11 @@ function looksLikeMath(tex: string): boolean {
   );
 }
 
+/** Inline math that reads poorly on one line gets its own block. */
+function isHeavyMath(tex: string): boolean {
+  return tex.trim().length > 40 || /\\(?:[dt]?frac|sum|prod|int|oint|lim|begin|[pbvB]?matrix|cases|binom)(?![A-Za-z])|\\\\/.test(tex);
+}
+
 function fence(lang: string, body: string): string {
   return `\`\`\`${lang}\n${body}\n\`\`\``;
 }
@@ -54,7 +59,10 @@ function fenceMath(text: string): string {
     if (groups.code !== undefined) return match;
     const inline = groups.parens ?? groups.dollar;
     if (inline !== undefined) {
-      return looksLikeMath(inline) && !inline.includes('`') ? `\`${inline.trim()}\`` : match;
+      if (!looksLikeMath(inline) || inline.includes('`')) return match;
+      return isHeavyMath(inline)
+        ? displayMath(source, offset, offset + match.length, inline)
+        : `\`${inline.trim()}\``;
     }
     const display = groups.env ?? groups.dollars ?? groups.brackets ?? '';
     const standalone = groups.dollars !== undefined && /^\s*\n[\s\S]*\S[\s\S]*\n\s*$/.test(display);
