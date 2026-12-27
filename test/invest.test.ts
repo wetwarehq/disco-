@@ -572,6 +572,12 @@ describe('five venue adapters and InvestService orchestration', () => {
       quote: 'USD',
       amount: '25',
     });
+    expect(parseFromTo({ from: '$25 USD', to: 'USDC' })).toMatchObject({
+      side: 'buy',
+      asset: 'USDC',
+      quote: 'USD',
+      amount: '25',
+    });
     expect(() => parseTradeExpression('not a pair')).toThrow(/from -> to/);
   });
 });

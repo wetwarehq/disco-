@@ -129,12 +129,23 @@ export function parseFromTo(input: FromTo): ParsedFromTo {
     asset = from;
     quote = to;
   } else if (fromIsUsd && toIsUsd) {
-    if (input.side && input.side !== 'sell' && input.side !== 'swap') {
-      throw new Error(`Conflicting side "${input.side}" for ${from} -> ${to} (use sell or omit side).`);
+    if (from === 'USD') {
+      // e.g. $25 USD -> USDC buys USDC on the USDC/USD market
+      if (input.side && input.side !== 'buy' && input.side !== 'swap') {
+        throw new Error(`Conflicting side "${input.side}" for ${from} -> ${to} (use buy or omit side).`);
+      }
+      side = 'buy';
+      asset = to;
+      quote = from;
+    } else {
+      // e.g. $25 USDC -> USD sells USDC on the USDC/USD market
+      if (input.side && input.side !== 'sell' && input.side !== 'swap') {
+        throw new Error(`Conflicting side "${input.side}" for ${from} -> ${to} (use sell or omit side).`);
+      }
+      side = 'sell';
+      asset = from;
+      quote = to;
     }
-    side = 'sell';
-    asset = from;
-    quote = to;
   } else {
     if (input.side && input.side !== 'swap' && input.side !== 'sell') {
       throw new Error(`Conflicting side "${input.side}" for ${from} -> ${to} (use swap or omit side).`);
