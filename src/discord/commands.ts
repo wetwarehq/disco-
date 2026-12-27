@@ -300,6 +300,81 @@ export const COMMANDS = [
           option.setName('namespace').setDescription('Namespace (defaults to user:<you>)'),
         ),
     ),
+  new SlashCommandBuilder()
+    .setName('emote')
+    .setDescription('Read and write server emojis and message reactions')
+    .addSubcommand((subcommand) =>
+      subcommand.setName('list').setDescription('List custom emojis in this server'),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('create')
+        .setDescription('Create a custom server emoji from an attachment or HTTPS image URL')
+        .addStringOption((option) =>
+          option
+            .setName('name')
+            .setDescription('Emoji name (2–32 letters, digits, or underscores)')
+            .setRequired(true)
+            .setMinLength(2)
+            .setMaxLength(32),
+        )
+        .addAttachmentOption((option) => option.setName('image').setDescription('Image file (PNG, JPEG, GIF, or WebP, max 256 KB)'))
+        .addStringOption((option) => option.setName('url').setDescription('Public HTTPS image URL (max 256 KB)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('rename')
+        .setDescription('Rename a custom server emoji')
+        .addStringOption((option) =>
+          option.setName('emoji').setDescription('Existing emoji name, :name:, <:name:id>, or ID').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('name')
+            .setDescription('New emoji name (2–32 letters, digits, or underscores)')
+            .setRequired(true)
+            .setMinLength(2)
+            .setMaxLength(32),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('delete')
+        .setDescription('Delete a custom server emoji')
+        .addStringOption((option) =>
+          option.setName('emoji').setDescription('Emoji name, :name:, <:name:id>, or ID').setRequired(true),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('react')
+        .setDescription('Add an emoji reaction to a message')
+        .addStringOption((option) =>
+          option.setName('emoji').setDescription('Unicode emoji, :name:, <:name:id>, or emoji ID').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option.setName('message').setDescription('Target message ID (defaults to the latest message in this channel)'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('unreact')
+        .setDescription("Remove the bot's emoji reaction from a message")
+        .addStringOption((option) =>
+          option.setName('emoji').setDescription('Unicode emoji, :name:, <:name:id>, or emoji ID').setRequired(true),
+        )
+        .addStringOption((option) =>
+          option.setName('message').setDescription('Target message ID (defaults to the latest message in this channel)'),
+        ),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('reactions')
+        .setDescription('List emoji reactions on a message')
+        .addStringOption((option) =>
+          option.setName('message').setDescription('Target message ID (defaults to the latest message in this channel)'),
+        ),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {

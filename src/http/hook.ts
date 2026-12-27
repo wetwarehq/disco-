@@ -8,6 +8,7 @@ import {
 } from '../ensemble/rooms.js';
 import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { FleetConfig } from '../fleet/config.js';
+import type { ThreadSheafService } from '../sheaf/index.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -31,6 +32,12 @@ import type { PaymentRecord } from '../tools/wallet/store.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
+import {
+  formatGuildEmojiTable,
+  formatReactionsTable,
+  type GuildEmojiInfo,
+  type ReactionInfo,
+} from '../discord/emote.js';
 import { runHttpAsk, type HttpAskDeps } from './ask.js';
 import { authorized, HttpError, MAX_BODY, readJson, sendJson } from './shared.js';
 
@@ -48,6 +55,16 @@ type HookVideo = (input: VideoInput) => Promise<VideoResult>;
 type HookResearch = (subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>;
 type HookRubric = (name: string, target: string) => Promise<RubricResult | null>;
 type HookFile = { attachment: Buffer; name: string };
+
+export interface HookEmote {
+  listGuildEmojis(guildId: string): Promise<GuildEmojiInfo[]>;
+  createGuildEmoji(guildId: string, opts: { name: string; image: Buffer | string; reason?: string }): Promise<GuildEmojiInfo>;
+  renameGuildEmoji(guildId: string, emojiRef: string, newName: string, reason?: string): Promise<GuildEmojiInfo>;
+  deleteGuildEmoji(guildId: string, emojiRef: string, reason?: string): Promise<GuildEmojiInfo>;
+  getMessageReactions(channelId: string, messageId?: string, includeUsers?: boolean): Promise<ReactionInfo[]>;
+  reactToMessage(channelId: string, messageId: string | undefined, emojiInput: string): Promise<{ emoji: string; messageId: string }>;
+  unreactFromMessage(channelId: string, messageId: string | undefined, emojiInput: string, userId?: string): Promise<{ emoji: string; messageId: string }>;
+}
 
 export interface HookDeps {
   token?: string;
@@ -67,7 +84,9 @@ export interface HookDeps {
   listRubrics: (() => Promise<RubricDef[]>) | null;
   ensemble?: EnsembleManager | null;
   memory?: MemoryService | null;
+  sheaf?: ThreadSheafService | null;
   publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
+  emote?: HookEmote | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
 }
@@ -1014,6 +1033,139 @@ async function runCommand(
     throw new HttpError(400, `unknown memory op "${op}"`);
   }
 
+  if (cmd === 'threads') {
+    if (!deps.sheaf) throw new HttpError(503, 'thread context is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    if (op === 'inspect') {
+      const thread = requiredString(args, 'thread', 128).trim();
+      const guild = optionalString(args, 'guild', 32);
+      const stalk = deps.sheaf.inspect(thread, guild);
+      if (!stalk) throw new HttpError(404, `thread "${thread}" not found`);
+      const summary = {
+        threadKey: stalk.threadKey,
+        threadId: stalk.threadId,
+        guildId: stalk.guildId,
+        parentChannelId: stalk.parentChannelId,
+        rootHex: stalk.rootHex,
+        atoms: stalk.atoms.length,
+        nomenclature: stalk.nomenclature,
+        updatedAt: stalk.updatedAt,
+      };
+      const primary = `Thread ${stalk.threadId}: ${stalk.atoms.length} atoms, ${stalk.nomenclature.length} symbols, root=${stalk.rootHex.slice(0, 12)}`;
+      return { status: 200, fields: { thread: summary, output: primary }, primary };
+    }
+    if (op === 'unlink') {
+      const a = requiredString(args, 'a', 128).trim();
+      const b = requiredString(args, 'b', 128).trim();
+      const guild = optionalString(args, 'guild', 32);
+      const ok = deps.sheaf.unlink(a, b, guild);
+      if (!ok) {
+        throw new HttpError(400, 'cannot unlink threads (provide guild when unlinking unindexed thread IDs)');
+      }
+      const primary = `Unlinked threads ${a} and ${b}.`;
+      return { status: 200, fields: { unlinked: true, output: primary }, primary };
+    }
+    if (op === 'prune') {
+      const pruned = deps.sheaf.prune();
+      const primary = `Pruned ${pruned} expired thread entries.`;
+      return { status: 200, fields: { pruned, output: primary }, primary };
+    }
+    throw new HttpError(400, `unknown threads op "${op}" (allowed: inspect, unlink, prune)`);
+  }
+
+  if (cmd === 'emote') {
+    if (!deps.emote) throw new HttpError(503, 'emote is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    const snowflake = (value: string | undefined, label: string): string => {
+      if (!value || !/^\d{17,22}$/.test(value.trim())) {
+        throw new HttpError(400, `${label} must be a Discord snowflake ID`);
+      }
+      return value.trim();
+    };
+    if (op === 'list') {
+      const guildId = snowflake(optionalString(args, 'guild', 32), 'guild');
+      try {
+        const emojis = await deps.emote.listGuildEmojis(guildId);
+        const primary = formatGuildEmojiTable(emojis);
+        return { status: 200, fields: { emojis, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'create') {
+      const guildId = snowflake(optionalString(args, 'guild', 32), 'guild');
+      const name = requiredString(args, 'name', 64);
+      const url = requiredString(args, 'url', 2048);
+      try {
+        const emoji = await deps.emote.createGuildEmoji(guildId, { name, image: url, reason: 'Created via /hook emote' });
+        const primary = `Created emoji ${emoji.format} (\`:${emoji.name}:\`, ID \`${emoji.id}\`).`;
+        return { status: 200, fields: { emoji, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'rename') {
+      const guildId = snowflake(optionalString(args, 'guild', 32), 'guild');
+      const emojiRef = requiredString(args, 'emoji', 128);
+      const name = requiredString(args, 'name', 64);
+      try {
+        const emoji = await deps.emote.renameGuildEmoji(guildId, emojiRef, name, 'Renamed via /hook emote');
+        const primary = `Renamed emoji to ${emoji.format} (\`:${emoji.name}:\`, ID \`${emoji.id}\`).`;
+        return { status: 200, fields: { emoji, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'delete') {
+      const guildId = snowflake(optionalString(args, 'guild', 32), 'guild');
+      const emojiRef = requiredString(args, 'emoji', 128);
+      try {
+        const emoji = await deps.emote.deleteGuildEmoji(guildId, emojiRef, 'Deleted via /hook emote');
+        const primary = `Deleted emoji \`:${emoji.name}:\` (ID \`${emoji.id}\`).`;
+        return { status: 200, fields: { emoji, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'react') {
+      const channelId = snowflake(optionalString(args, 'channel', 32) ?? channel, 'channel');
+      const emojiInput = requiredString(args, 'emoji', 128);
+      const messageId = optionalString(args, 'message', 32);
+      try {
+        const result = await deps.emote.reactToMessage(channelId, messageId, emojiInput);
+        const primary = `Reacted with ${result.emoji} on message \`${result.messageId}\`.`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'unreact') {
+      const channelId = snowflake(optionalString(args, 'channel', 32) ?? channel, 'channel');
+      const emojiInput = requiredString(args, 'emoji', 128);
+      const messageId = optionalString(args, 'message', 32);
+      const userId = optionalString(args, 'user', 32);
+      try {
+        const result = await deps.emote.unreactFromMessage(channelId, messageId, emojiInput, userId);
+        const primary = `Removed reaction ${result.emoji} from message \`${result.messageId}\`.`;
+        return { status: 200, fields: { ...result, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'reactions') {
+      const channelId = snowflake(optionalString(args, 'channel', 32) ?? channel, 'channel');
+      const messageId = optionalString(args, 'message', 32);
+      try {
+        const reactions = await deps.emote.getMessageReactions(channelId, messageId, true);
+        const primary = formatReactionsTable(reactions);
+        return { status: 200, fields: { reactions, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    throw new HttpError(400, `unknown emote op "${op}"`);
+  }
+
   throw new HttpError(400, 'unknown command');
 }
 
@@ -1071,6 +1223,8 @@ export async function handleHookRequest(
       'recurse',
       'ensemble',
       'memory',
+      'threads',
+      'emote',
       'wallet',
       'image',
       'video',

@@ -185,7 +185,7 @@ describe('MemoryService & ContextGate integration', () => {
       },
       concurrency: 1,
     };
-    const gate = new ContextGate(rt, fleet, async () => new Response('[]', { status: 200 }), svc);
+    const gate = new ContextGate(rt, fleet, async () => new Response('[]', { status: 200 }), null, svc);
     const route: Route = {
       bot: fleet.bots[0]!,
       model: 'test/model',

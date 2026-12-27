@@ -22,6 +22,7 @@ Usage:
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
   disco wallet pay URL --channel ID
   disco memory <add|search|profile|forget|merge|root|stats> [namespace] [--text T] [--apply]
+  disco emote <list|create|rename|delete|react|unreact|reactions> [--guild ID] [--name N] [--emoji E] [--url U] [--message ID] [--channel ID]
   disco [command] [arguments] [--md FILE]
   disco [command] [--channel ID] [--json]
   disco help
@@ -78,6 +79,11 @@ repo=
 target=
 topic=
 memory_apply=0
+emote_guild=
+emote_name=
+emote_emoji=
+emote_url=
+emote_message=
 positional_count=0
 positional_one=
 positional_two=
@@ -221,6 +227,17 @@ while [ "$#" -gt 0 ]; do
       topic=$2
       shift 2
       ;;
+    --guild|--name|--emoji|--url|--message)
+      [ "$command" = emote ] && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for emote\n' "$1" >&2; exit 2; }
+      case "$1" in
+        --guild) emote_guild=$2 ;;
+        --name) emote_name=$2 ;;
+        --emoji) emote_emoji=$2 ;;
+        --url) emote_url=$2 ;;
+        --message) emote_message=$2 ;;
+      esac
+      shift 2
+      ;;
     *)
       positional_count=$((positional_count + 1))
       if [ "$positional_count" -eq 1 ]; then
@@ -303,6 +320,14 @@ case "$command" in
       *) printf 'disco: unknown memory operation: %s\n' "$positional_one" >&2; exit 2 ;;
     esac
     expected_count=$positional_count
+    ;;
+  emote)
+    [ "$positional_count" -eq 1 ] || { usage >&2; exit 2; }
+    case "$positional_one" in
+      list|create|rename|delete|react|unreact|reactions) ;;
+      *) printf 'disco: unknown emote operation: %s\n' "$positional_one" >&2; exit 2 ;;
+    esac
+    expected_count=1
     ;;
   *) printf 'disco: unknown command: %s\n' "$command" >&2; usage >&2; exit 2 ;;
 esac
@@ -428,6 +453,14 @@ case "$command" in
         ;;
       merge) [ -z "$linear_text" ] || append_arg source "$linear_text"; [ "$positional_count" -lt 2 ] || append_arg target "$positional_two" ;;
     esac
+    ;;
+  emote)
+    append_arg op "$positional_one"
+    [ -z "$emote_guild" ] || append_arg guild "$emote_guild"
+    [ -z "$emote_name" ] || append_arg name "$emote_name"
+    [ -z "$emote_emoji" ] || append_arg emoji "$emote_emoji"
+    [ -z "$emote_url" ] || append_arg url "$emote_url"
+    [ -z "$emote_message" ] || append_arg message "$emote_message"
     ;;
   image|video)
     append_arg prompt "$positional_one"
