@@ -101,6 +101,8 @@ event_emails=
 event_email=
 event_guest=
 event_message=
+event_cursor=
+event_limit=
 positional_count=0
 positional_one=
 positional_two=
@@ -254,7 +256,7 @@ while [ "$#" -gt 0 ]; do
       topic=$2
       shift 2
       ;;
-    --name|--start|--end|--timezone|--location|--meeting-url|--visibility|--capacity|--filter|--emails|--email|--guest|--message)
+    --name|--start|--end|--timezone|--location|--meeting-url|--visibility|--capacity|--filter|--emails|--email|--guest|--message|--cursor|--limit)
       [ "$command" = event ] && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for event\n' "$1" >&2; exit 2; }
       case "$1" in
         --name) event_name=$2 ;;
@@ -270,6 +272,8 @@ while [ "$#" -gt 0 ]; do
         --email) event_email=$2 ;;
         --guest) event_guest=$2 ;;
         --message) event_message=$2 ;;
+        --cursor) event_cursor=$2 ;;
+        --limit) event_limit=$2 ;;
       esac
       shift 2
       ;;
@@ -419,6 +423,8 @@ case "$command" in
     [ -z "$event_email" ] || append_arg email "$event_email"
     [ -z "$event_guest" ] || append_arg guest "$event_guest"
     [ -z "$event_message" ] || append_arg message "$event_message"
+    [ -z "$event_cursor" ] || append_arg cursor "$event_cursor"
+    [ -z "$event_limit" ] || append_json_arg limit "$event_limit"
     ;;
   image|video)
     append_arg prompt "$positional_one"

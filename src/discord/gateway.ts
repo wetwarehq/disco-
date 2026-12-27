@@ -1320,10 +1320,12 @@ export class BotClient {
       if (sub === 'list') {
         const filter = (interaction.options.getString('filter') as LumaEventFilter | null) ?? 'upcoming';
         const limit = interaction.options.getInteger('limit') ?? 15;
-        const result = await this.luma.listEvents({ filter, limit });
+        const cursor = interaction.options.getString('cursor')?.trim() || undefined;
+        const result = await this.luma.listEvents({ filter, limit, cursor });
         const label =
           filter === 'past' ? 'Past events' : filter === 'all' ? 'All events' : 'Upcoming events';
-        await replyText(formatEventList(result.entries, label));
+        const footer = result.hasMore && result.nextCursor ? `\n\n_More events available — pass \`cursor: ${result.nextCursor}\`._` : '';
+        await replyText(`${formatEventList(result.entries, label)}${footer}`);
         return;
       }
       if (sub === 'view') {
@@ -1371,8 +1373,11 @@ export class BotClient {
       if (sub === 'guests') {
         const ref = interaction.options.getString('event', true);
         const status = (interaction.options.getString('status') as LumaGuestListStatus | null) ?? undefined;
-        const result = await this.luma.listGuests(ref, { status });
-        await replyText(formatGuestList(result.entries, result.eventId));
+        const limit = interaction.options.getInteger('limit') ?? 25;
+        const cursor = interaction.options.getString('cursor')?.trim() || undefined;
+        const result = await this.luma.listGuests(ref, { status, limit, cursor });
+        const footer = result.hasMore && result.nextCursor ? `\n\n_More guests available — pass \`cursor: ${result.nextCursor}\`._` : '';
+        await replyText(`${formatGuestList(result.entries, result.eventId)}${footer}`);
         return;
       }
       if (sub === 'invite') {

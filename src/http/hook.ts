@@ -867,13 +867,20 @@ async function runCommand(
               : (() => {
                   throw new HttpError(400, 'limit must be an integer between 1 and 50');
                 })();
-        const result = await deps.luma.listEvents({ filter: filterRaw as LumaEventFilter, limit });
+        const cursor = optionalString(args, 'cursor', 200)?.trim() || undefined;
+        const result = await deps.luma.listEvents({ filter: filterRaw as LumaEventFilter, limit, cursor });
         const label =
           filterRaw === 'past' ? 'Past events' : filterRaw === 'all' ? 'All events' : 'Upcoming events';
-        const primary = formatEventList(result.entries, label);
+        const footer = result.hasMore && result.nextCursor ? `\n\n_More events available — pass \`cursor: ${result.nextCursor}\`._` : '';
+        const primary = `${formatEventList(result.entries, label)}${footer}`;
         return {
           status: 200,
-          fields: { events: result.entries, hasMore: result.hasMore, output: primary },
+          fields: {
+            events: result.entries,
+            hasMore: result.hasMore,
+            ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+            output: primary,
+          },
           primary,
           ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
         };
@@ -975,11 +982,28 @@ async function runCommand(
         ) {
           throw new HttpError(400, 'invalid guest status filter');
         }
-        const result = await deps.luma.listGuests(ref, { status: status as LumaGuestListStatus | undefined });
-        const primary = formatGuestList(result.entries, result.eventId);
+        const limitRaw = args.limit;
+        const limit =
+          limitRaw === undefined
+            ? 25
+            : typeof limitRaw === 'number' && Number.isInteger(limitRaw) && limitRaw >= 1 && limitRaw <= 50
+              ? limitRaw
+              : (() => {
+                  throw new HttpError(400, 'limit must be an integer between 1 and 50');
+                })();
+        const cursor = optionalString(args, 'cursor', 200)?.trim() || undefined;
+        const result = await deps.luma.listGuests(ref, { status: status as LumaGuestListStatus | undefined, limit, cursor });
+        const footer = result.hasMore && result.nextCursor ? `\n\n_More guests available — pass \`cursor: ${result.nextCursor}\`._` : '';
+        const primary = `${formatGuestList(result.entries, result.eventId)}${footer}`;
         return {
           status: 200,
-          fields: { eventId: result.eventId, guests: result.entries, hasMore: result.hasMore, output: primary },
+          fields: {
+            eventId: result.eventId,
+            guests: result.entries,
+            hasMore: result.hasMore,
+            ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+            output: primary,
+          },
           primary,
           ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
         };

@@ -528,6 +528,9 @@ export const COMMANDS = [
         )
         .addIntegerOption((o) =>
           o.setName('limit').setDescription('Maximum events to show (1-25)').setMinValue(1).setMaxValue(25),
+        )
+        .addStringOption((o) =>
+          o.setName('cursor').setDescription('Pagination cursor for next page').setMaxLength(200),
         ),
     )
     .addSubcommand((sub) =>
@@ -619,6 +622,12 @@ export const COMMANDS = [
               { name: 'Invited', value: 'invited' },
               { name: 'Declined', value: 'declined' },
             ),
+        )
+        .addIntegerOption((o) =>
+          o.setName('limit').setDescription('Maximum guests to show (1-50)').setMinValue(1).setMaxValue(50),
+        )
+        .addStringOption((o) =>
+          o.setName('cursor').setDescription('Pagination cursor for next page').setMaxLength(200),
         ),
     )
     .addSubcommand((sub) =>
