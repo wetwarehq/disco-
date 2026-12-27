@@ -189,9 +189,19 @@ export class ThreadSheafService {
         ? existing.embedding
         : await this.embedProse(combinedProse);
 
+    const queryAtoms = distillTurnAtoms({
+      threadId,
+      userText: e.text,
+      assistantText: '',
+      nextRank: this.store.getNextRank(threadId),
+      now: this.now(),
+      nomenclatureOptions: this.nomenclatureOptions,
+    });
+
     const activeStalk: ThreadStalk = existing
       ? {
           ...existing,
+          atoms: [...existing.atoms, ...queryAtoms],
           nomenclature: combinedNomenclature,
           prose: combinedProse,
           proseHash: combinedProseHash,
@@ -205,7 +215,7 @@ export class ThreadSheafService {
           label: e.threadId ?? e.channelId,
           graph: buildThreadGraph(threadId, e.guildId, e.parentChannelId, []).graph,
           rootHex: buildThreadGraph(threadId, e.guildId, e.parentChannelId, []).rootHex,
-          atoms: [],
+          atoms: queryAtoms,
           nomenclature: combinedNomenclature,
           prose: combinedProse,
           proseHash: combinedProseHash,
