@@ -358,16 +358,16 @@ export class MemoryStore {
     if (!ftsQuery || namespaces.length === 0) return [];
     const normalized = [...new Set(namespaces.map(normalizeNamespace))];
     const placeholders = normalized.map(() => '?').join(', ');
+    const fetchLimit = limit * normalized.length;
     const rows = this.db
       .prepare(
-        `SELECT MIN(namespace) AS namespace, doc_vid, doc_id, chunk_index, text, MIN(bm25(chunks_fts)) AS rank
+        `SELECT namespace, doc_vid, doc_id, chunk_index, text, bm25(chunks_fts) AS rank
          FROM chunks_fts
          WHERE chunks_fts MATCH ? AND namespace IN (${placeholders})
-         GROUP BY doc_vid, chunk_index
          ORDER BY rank
          LIMIT ?`,
       )
-      .all(ftsQuery, ...normalized, limit) as {
+      .all(ftsQuery, ...normalized, fetchLimit) as {
       namespace: string;
       doc_vid: string;
       doc_id: string;
@@ -375,14 +375,23 @@ export class MemoryStore {
       text: string;
       rank: number;
     }[];
-    return rows.map((row) => ({
-      namespace: row.namespace,
-      docVid: row.doc_vid,
-      docId: row.doc_id,
-      chunkIndex: row.chunk_index,
-      text: row.text,
-      score: 1 / (1 + Math.exp(row.rank)),
-    }));
+    const seen = new Set<string>();
+    const deduped: ChunkFtsHit[] = [];
+    for (const row of rows) {
+      const key = `${row.doc_vid}:${row.chunk_index}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push({
+        namespace: row.namespace,
+        docVid: row.doc_vid,
+        docId: row.doc_id,
+        chunkIndex: row.chunk_index,
+        text: row.text,
+        score: 1 / (1 + Math.exp(row.rank)),
+      });
+      if (deduped.length >= limit) break;
+    }
+    return deduped;
   }
 
   enqueueDream(namespace: string, docVid: string): number {
