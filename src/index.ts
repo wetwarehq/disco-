@@ -256,7 +256,6 @@ const bots = new Map(
     const rollStory = new RollStoryService({
       water: waterRollRunner,
       narrate: rollNarrator,
-      images: roll,
     });
     const bot = new BotClient(
       b,

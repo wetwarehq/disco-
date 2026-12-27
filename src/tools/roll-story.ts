@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import type { RollInput } from './roll.js';
 import type { WaterControl, WaterOption, WaterRollInput, WaterRollResult } from './water-roll.js';
 
 export const FRAME_NARRATOR_INSTRUCTIONS =
@@ -27,6 +26,9 @@ export interface RollBeat {
   incipit: string;
   prompts: string[];
   universe_id: string;
+  sceneSlug: string;
+  bits: number;
+  totalBits: number;
   control?: string;
   unit?: string;
   options: WaterOption[];
@@ -36,6 +38,8 @@ export interface RollClosing {
   content: string;
   fileName: string;
   markdown: string;
+  fountainFileName: string;
+  fountain: string;
 }
 
 export type RollStartResult =
@@ -52,7 +56,6 @@ export type RollChoiceResult =
 export interface RollStoryDeps {
   water(input: WaterRollInput): Promise<WaterRollResult>;
   narrate(events: RollTraceEvent[]): Promise<string>;
-  images?: ((input: RollInput) => Promise<string[]>) | null;
   now?: () => number;
   newSessionId?: () => string;
 }
@@ -68,6 +71,8 @@ interface RollStoryBeat {
   incipit: string;
   prompts: string[];
   universeId: string;
+  bits: number;
+  totalBits: number;
 }
 
 interface Session {
@@ -106,17 +111,6 @@ function shortUniverseId(value: string): string {
   return value.replace(/^sha256:/, '').match(/^[0-9a-f]+/i)?.[0]?.slice(0, 12) ?? value.slice(0, 12);
 }
 
-function shapeDescription(shape: Record<string, unknown> | undefined): string | undefined {
-  if (!shape || typeof shape.type !== 'string') return undefined;
-  if (shape.type === 'sphere' && number(shape.radius) !== undefined) {
-    return `sphere with radius ${formatNumber(shape.radius as number)} m`;
-  }
-  if (shape.type === 'box' && Array.isArray(shape.size) && shape.size.every((value) => number(value) !== undefined)) {
-    return `box ${shape.size.map((value) => formatNumber(value as number)).join(' × ')} m`;
-  }
-  return shape.type;
-}
-
 function bodyObservation(observe: Record<string, unknown>, bodyId: string): Record<string, unknown> {
   const bodies = observe.bodies;
   if (!isRecord(bodies)) return {};
@@ -124,80 +118,186 @@ function bodyObservation(observe: Record<string, unknown>, bodyId: string): Reco
   return isRecord(result) ? result : {};
 }
 
-export function incipitFor(
-  state: WaterRollResult,
-  hinge?: { control: string; unit: string; options: WaterOption[] },
-): string {
+interface RollShot {
+  title: string;
+  description: string;
+  action: string;
+  time: number;
+  order: number;
+}
+
+interface ScreenplayFrame {
+  text: string;
+  shots: RollShot[];
+  setting: string;
+  subject: string;
+}
+
+function settingFor(state: WaterRollResult): string {
+  const fluid = state.environment?.fluids.find((item) => item.medium);
+  if (fluid?.medium) return `${fluid.medium.toUpperCase()} SURFACE`;
+
+  const surface = state.environment?.static_bodies[0];
+  if (!surface) return 'INT. VOID';
+  const material = surface.material?.trim().toLowerCase();
+  if (surface.shape === 'plane' && material === 'concrete') return 'CONCRETE YARD';
+  if (surface.shape === 'plane' && material === 'wood') return 'WOODEN FLOOR';
+  if (material) return `${material.toUpperCase()} GROUND`;
+  return (surface.name || 'GROUND').toUpperCase();
+}
+
+function bodyLine(state: WaterRollResult): string {
+  const body = state.body;
+  const mass = number(body.mass);
+  const shape = body.shape;
+  const shapeText =
+    shape?.type === 'sphere' && number(shape.radius) !== undefined
+      ? `sphere, r ${formatNumber(shape.radius as number)} m`
+      : shape?.type === 'box' && Array.isArray(shape.size) && shape.size.every((value) => number(value) !== undefined)
+        ? `box, ${shape.size.map((value) => formatNumber(value as number)).join(' × ')} m`
+        : typeof shape?.type === 'string'
+          ? shape.type
+          : undefined;
+  const details = [
+    mass === undefined ? undefined : `${formatNumber(mass)} kg`,
+    body.material,
+    shapeText,
+  ].filter((value): value is string => Boolean(value));
+  const name = (body.name || 'moving body').toUpperCase();
+  return `The ${name}${details.length ? ` (${details.join(' ')})` : ''}`;
+}
+
+function subjectFor(state: WaterRollResult): string {
+  const body = state.body;
+  return `a ${[
+    number(body.mass) === undefined ? undefined : `${formatNumber(number(body.mass)!)} kg`,
+    body.material?.toLowerCase(),
+    (body.name || 'moving body').toLowerCase(),
+  ]
+    .filter((value): value is string => Boolean(value))
+    .join(' ')}`;
+}
+
+function optionLine(hinge: { control: string; unit: string; options: WaterOption[] }): string {
+  const values = hinge.options.map((option) => formatNumber(option.value));
+  const joined =
+    values.length < 2 ? (values[0] ?? '') : `${values.slice(0, -1).join(', ')} OR ${values[values.length - 1]}`;
+  return `CUT TO: WHAT IF THE ${hinge.control.toUpperCase()} WERE ${joined} ${hinge.unit.toUpperCase()}?`;
+}
+
+function screenShots(state: WaterRollResult): RollShot[] {
   const body = state.body;
   const observed = bodyObservation(state.observe, body.id);
-  const name = body.name ? `The ${body.name}` : 'The moving body';
-  const mass = number(body.mass);
-  const details = [
-    mass === undefined ? undefined : `mass ${formatNumber(mass)} kg`,
-    body.material,
-    shapeDescription(body.shape),
-  ].filter((value): value is string => Boolean(value));
-  const description = `${name}${details.length ? ` (${details.join('; ')})` : ''}`;
+  const name = (body.name || 'moving body').toLowerCase();
+  const shots: RollShot[] = [];
   const height = number(body.height);
   const speed = number(body.speed);
-  let startSentence = `${description} is read.`;
-  if (height !== undefined || speed !== undefined) {
-    startSentence = `${description} starts${
-      height === undefined ? '' : ` at ${formatNumber(height)} m`
-    }${speed === undefined ? '' : `${height === undefined ? ' at' : ' and moves at'} ${formatNumber(speed)} m/s`}.`;
+  if (height !== undefined && speed !== undefined) {
+    shots.push({
+      title: 'WIDE — LAUNCH',
+      description: 'wide launch',
+      action: `The ${name} starts at ${formatNumber(height)} m; speed: ${formatNumber(speed)} m/s.`,
+      time: 0,
+      order: 0,
+    });
   }
-  const sentences = [startSentence];
 
   const peak = number(observed.z_max);
   const peakTime = number(observed.t_z_max);
-  if (peak !== undefined || peakTime !== undefined) {
-    const parts = [
-      peak === undefined ? undefined : `${formatNumber(peak)} m`,
-      peakTime === undefined ? undefined : `${formatNumber(peakTime)} s`,
-    ].filter((value): value is string => Boolean(value));
-    sentences.push(`Its peak is ${parts.join(' at ')}.`);
+  if (height !== undefined && peak !== undefined && peakTime !== undefined && peak > height) {
+    shots.push({
+      title: 'CRANE UP — APEX',
+      description: 'crane up apex',
+      action: `At ${formatNumber(peakTime)} s, the ${name} reaches ${formatNumber(peak)} m.`,
+      time: peakTime,
+      order: 1,
+    });
   }
 
   const firstContact = isRecord(observed.first_contact) ? observed.first_contact : undefined;
-  if (firstContact) {
-    const contactTime = number(firstContact.t);
-    const contactRange = number(firstContact.range);
-    const contactSpeed = number(firstContact.speed);
-    const parts = [
-      contactTime === undefined ? undefined : `at ${formatNumber(contactTime)} s`,
-      contactRange === undefined ? undefined : `${formatNumber(contactRange)} m from its start`,
-      contactSpeed === undefined ? undefined : `${formatNumber(contactSpeed)} m/s`,
-    ].filter((value): value is string => Boolean(value));
-    const withWhat = typeof firstContact.with === 'string' ? ` with ${firstContact.with}` : '';
-    sentences.push(`Its first contact${withWhat}${parts.length ? `, ${parts.join(', ')}` : ''}.`);
+  if (
+    firstContact &&
+    typeof firstContact.with === 'string' &&
+    number(firstContact.t) !== undefined &&
+    number(firstContact.range) !== undefined &&
+    number(firstContact.speed) !== undefined
+  ) {
+    const contactTime = number(firstContact.t)!;
+    shots.push({
+      title: 'EXTREME CLOSE-UP, SLOW MOTION — IMPACT',
+      description: 'extreme close-up slow motion impact',
+      action: `At ${formatNumber(contactTime)} s, the ${name} contacts ${firstContact.with} ${formatNumber(
+        number(firstContact.range)!,
+      )} m from its start at ${formatNumber(number(firstContact.speed)!)} m/s.`,
+      time: contactTime,
+      order: 2,
+    });
   }
 
-  if (Array.isArray(state.observe.events)) {
-    const contacts = state.observe.events.filter(
-      (event) => isRecord(event) && (event.a === body.id || event.b === body.id),
-    ).length;
-    sentences.push(`It records ${contacts} ${contacts === 1 ? 'contact' : 'contacts'}.`);
+  const contacts = Array.isArray(state.observe.events)
+    ? state.observe.events.filter((event) => isRecord(event) && (event.a === body.id || event.b === body.id))
+    : [];
+  contacts.sort(
+    (left, right) =>
+      (number(left.t) ?? Number.POSITIVE_INFINITY) - (number(right.t) ?? Number.POSITIVE_INFINITY),
+  );
+  const moreContacts = Math.max(0, contacts.length - 1);
+  if (moreContacts) {
+    const firstMoreContact = contacts[1];
+    const contactTime = isRecord(firstMoreContact) ? number(firstMoreContact.t) : undefined;
+    shots.push({
+      title: `TRACKING — ${moreContacts} MORE CONTACTS`,
+      description: `tracking ${moreContacts} more contacts`,
+      action: `The ${name} makes ${moreContacts} more ${moreContacts === 1 ? 'contact' : 'contacts'}${
+        contactTime === undefined ? '' : `, beginning at ${formatNumber(contactTime)} s`
+      }.`,
+      time: contactTime ?? Number.POSITIVE_INFINITY,
+      order: 3,
+    });
   }
 
   const energy = isRecord(state.observe.energy) ? state.observe.energy : undefined;
   const energyStart = number(energy?.start);
   const energyEnd = number(energy?.end);
-  if (energyStart !== undefined || energyEnd !== undefined) {
-    if (energyStart !== undefined && energyEnd !== undefined) {
-      sentences.push(`Energy goes from ${formatNumber(energyStart)} to ${formatNumber(energyEnd)}.`);
-    } else if (energyStart !== undefined) {
-      sentences.push(`Energy starts at ${formatNumber(energyStart)}.`);
-    } else {
-      sentences.push(`Energy ends at ${formatNumber(energyEnd!)}.`);
-    }
+  if (energyStart !== undefined && energyEnd !== undefined) {
+    shots.push({
+      title: 'INSERT — ENERGY',
+      description: 'insert energy',
+      action: `The energy shifts from ${formatNumber(energyStart)} J to ${formatNumber(energyEnd)} J.`,
+      time: Number.POSITIVE_INFINITY,
+      order: 4,
+    });
   }
 
-  if (state.unread.length) sentences.push(`Words the engine could not read: ${state.unread.join(' ')}.`);
-  if (hinge) {
-    const values = hinge.options.map((option) => formatNumber(option.value));
-    sentences.push(`What if the ${hinge.control} were ${values.join(', ')} ${hinge.unit}?`);
-  }
-  return sentences.join(' ');
+  return shots.sort((left, right) => left.time - right.time || left.order - right.order);
+}
+
+function renderScreenplay(
+  state: WaterRollResult,
+  hinge?: { control: string; unit: string; options: WaterOption[] },
+): ScreenplayFrame {
+  const setting = settingFor(state);
+  const shots = screenShots(state);
+  const lines = [setting.startsWith('INT.') ? setting : `EXT. ${setting} — DAY`, '', bodyLine(state)];
+  for (const shot of shots) lines.push('', shot.title, shot.action);
+  if (state.unread.length) lines.push('', `(O.S.) Words the engine could not read: ${state.unread.join(' ')}.`);
+  if (hinge?.options.length) lines.push('', optionLine(hinge));
+  return { text: lines.join('\n'), shots, setting: setting.toLowerCase(), subject: subjectFor(state) };
+}
+
+export function incipitFor(
+  state: WaterRollResult,
+  hinge?: { control: string; unit: string; options: WaterOption[] },
+): string {
+  return renderScreenplay(state, hinge).text;
+}
+
+export function shotPromptsFor(state: WaterRollResult, count: number): string[] {
+  const frame = renderScreenplay(state);
+  return frame.shots.slice(0, Math.max(0, count)).map(
+    (shot) =>
+      `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field --ar 239:100 --style raw`,
+  );
 }
 
 export function nextHinge(controls: WaterControl[], previous?: string): WaterControl | undefined {
@@ -207,11 +307,6 @@ export function nextHinge(controls: WaterControl[], previous?: string): WaterCon
   });
   if (!usable.length) return undefined;
   return usable.find((control) => control.control !== previous) ?? (usable.length === 1 ? usable[0] : undefined);
-}
-
-function firstSentence(text: string): string {
-  const match = /^.*?[.!?](?=\s|$)/s.exec(text);
-  return match?.[0] ?? text;
 }
 
 function wordLimit(text: string): string {
@@ -254,7 +349,7 @@ export class RollStoryService {
     this.newSessionId = deps.newSessionId ?? randomUUID;
   }
 
-  async start(readerId: string, scene: string, count = 2): Promise<RollStartResult> {
+  async start(readerId: string, scene: string, count = 3): Promise<RollStartResult> {
     this.expireIdleSessions();
     let initial: WaterRollResult;
     try {
@@ -264,7 +359,7 @@ export class RollStoryService {
       throw error;
     }
     const id = this.newSessionId();
-    const boundedCount = Math.min(8, Math.max(1, Math.trunc(Number.isFinite(count) ? count : 2)));
+    const boundedCount = Math.min(8, Math.max(1, Math.trunc(Number.isFinite(count) ? count : 3)));
     const session: Session = {
       id,
       readerId,
@@ -337,7 +432,7 @@ export class RollStoryService {
       });
       const readText = incipitFor(base);
       this.append(session, { kind: 'read', universe_id: base.universe_id, bits: session.totalBits, text: readText });
-      const beat = await this.makeBeat(session, state.result, state.hinge, state.options, false);
+      const beat = await this.makeBeat(session, state.result, state.hinge, state.options, false, bits);
       const terminal = !state.hinge || !state.options.length || beat.index >= MAX_INCIPITS;
       if (terminal) {
         return {
@@ -381,6 +476,7 @@ export class RollStoryService {
     hinge: WaterControl | undefined,
     options: WaterOption[],
     first: boolean,
+    bits = 0,
   ): Promise<RollBeat> {
     const incipit = incipitFor(state, hinge ? { ...hinge, options } : undefined);
     if (!first) {
@@ -416,22 +512,19 @@ export class RollStoryService {
       }
     }
 
-    let prompts: string[] = [];
-    if (this.deps.images) {
-      try {
-        prompts = await this.deps.images({ text: firstSentence(incipit), count: session.count });
-      } catch {
-        prompts = [];
-      }
-    }
+    const prompts = shotPromptsFor(state, session.count);
     const index = session.beats.length + 1;
-    session.beats.push({ chapter, incipit, prompts, universeId: state.universe_id });
+    const totalBits = session.totalBits;
+    session.beats.push({ chapter, incipit, prompts, universeId: state.universe_id, bits, totalBits });
     return {
       index,
       chapter,
       incipit,
       prompts,
       universe_id: state.universe_id,
+      sceneSlug: slug(session.scene).slice(0, 40).replace(/-+$/g, '') || 'scene',
+      bits,
+      totalBits,
       ...(hinge ? { control: hinge.control, unit: hinge.unit } : {}),
       options,
     };
@@ -477,18 +570,33 @@ export class RollStoryService {
     const path = session.trace
       .filter((event) => event.kind === 'read' && event.universe_id)
       .map((event) => event.universe_id!);
-    const content = `Path: ${path.join(' → ')}\nReader bits: ${formatNumber(session.totalBits)}\nThe rule decided the rest.`;
+    const content = `Path: ${path.join(' → ')}\nReader bits: ${formatNumber(session.totalBits)}\nThe rule decided the rest.\n\nFADE OUT.`;
     const chapters = session.beats
       .map(
         (beat, index) =>
-          `## Frame ${index + 1}\n\n${beat.chapter}\n\n### Incipit\n\n${beat.incipit}\n\n### Image prompts\n\n${
-            beat.prompts.length ? beat.prompts.map((prompt) => `- ${prompt}`).join('\n') : '_No image prompts._'
+          `## Frame ${index + 1}\n\n${beat.chapter}\n\n### Screenplay\n\n${beat.incipit}\n\n### Shot prompts\n\n${
+            beat.prompts.length ? beat.prompts.map((prompt) => `- ${prompt}`).join('\n') : '_No shot prompts._'
           }`,
       )
       .join('\n\n');
     const jsonl = session.trace.map((event) => JSON.stringify(event)).join('\n');
-    const markdown = `# Roll: ${session.slug}\n\n${chapters}\n\n## Trace\n\n\`\`\`jsonl\n${jsonl}\n\`\`\`\n`;
-    return { content, fileName: `roll-${session.slug}.md`, markdown };
+    const markdown = `# Roll: ${session.slug}\n\n${chapters}\n\n## Trace\n\n\`\`\`jsonl\n${jsonl}\n\`\`\`\n\nFADE OUT.\n`;
+    const fountain = [
+      `Title: ${session.scene}`,
+      'Credit: written by the Reader and water',
+      `Draft date: ${new Date(this.now()).toISOString().slice(0, 10)}`,
+      '',
+      ...session.beats.flatMap((beat) => [`> ${beat.chapter} <`, '', beat.incipit, '']),
+      'FADE OUT.',
+      '',
+    ].join('\n');
+    return {
+      content,
+      fileName: `roll-${session.slug}.md`,
+      markdown,
+      fountainFileName: `roll-${session.slug}.fountain`,
+      fountain,
+    };
   }
 }
 

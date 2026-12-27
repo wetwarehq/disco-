@@ -108,6 +108,17 @@ waterDescribe('water roll subprocess', () => {
     expect(new Set(result.options?.map((option) => option.universe_id)).size).toBe(4);
   });
 
+  it('renders the known scene as the golden Fountain screenplay', async () => {
+    const result = await runWaterRoll({ scene, rewrites: [], hinge: { control: 'angle' } }, { waterPath });
+    const screenplay = `${incipitFor(result, {
+      control: 'angle',
+      unit: 'degrees',
+      options: result.options ?? [],
+    })}\n`;
+    const golden = readFileSync(new URL('./roll-hollywood.fountain', import.meta.url), 'utf8');
+    expect(screenplay).toBe(golden);
+  });
+
   it('keeps equal outcomes when a control has no effect', async () => {
     const initial = await runWaterRoll({ scene, rewrites: [] }, { waterPath });
     const result = await runWaterRoll(

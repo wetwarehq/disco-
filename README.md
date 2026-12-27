@@ -178,7 +178,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/ask prompt image?` | Queue a request, optionally with an image attachment. |
 | `/join` | Join your current voice channel. |
 | `/leave` | Leave the voice channel. |
-| `/roll scene? image? count?` | Read a physics scene into an interactive branching story; `count` defaults to 2 image prompts. |
+| `/roll scene? image? count?` | Read a physics scene into an interactive branching story; `count` defaults to 3 deterministic shot prompts. |
 | `/video prompt style?` | Produce a short photoreal, pseudoreal, or anime video. |
 | `/image prompt style?` | Generate a photoreal, pseudoreal, or anime image. |
 | `/issue title description?` | Create an issue in `defaults.linearTeam`. |
@@ -198,7 +198,7 @@ These analysis commands are also available through the CLI (`disco explain "ques
 
 Research threads use three kebab-case slug words followed by one emoji, for example `swarms-from-ensemble-🐝`.
 
-You can also mention `@disco join` or `@disco leave` for voice, `@disco roll <scene>` for a narrative roll, `@disco roll-images <text>` to keep the image-only prompt behavior, or `@disco video <text>` / `@disco image <text>` to create media. `/roll` uses the pinned Water checkout at `/opt/disco/vendor/water` by default (`WATER_PATH` can override it); if Water cannot read a moving body, the command falls back to image-only prompts. Prefix video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style.
+You can also mention `@disco join` or `@disco leave` for voice, `@disco roll <scene>` for a screenplay-style narrative roll, `@disco roll-images <text>` to keep the image-only prompt behavior, or `@disco video <text>` / `@disco image <text>` to create media. `/roll` uses the pinned Water checkout at `/opt/disco/vendor/water` by default (`WATER_PATH` can override it); its deterministic shot prompts appear with each Fountain scene, and the closing message attaches Markdown and Fountain screenplays. If Water cannot read a moving body, the command falls back to image-only prompts. Prefix video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style.
 
 `/issue`, `/comment`, and `/linear` require `LINEAR_API_KEY`; `/issue` also requires `defaults.linearTeam`. `/linear update` resolves status, assignee, labels, projects, cycles and parent issues by name, and `none` clears nullable fields. Archive is the strongest available action; Disco has no delete operation.
 

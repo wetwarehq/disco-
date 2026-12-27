@@ -26,6 +26,11 @@ export interface WaterControl {
   value: number;
 }
 
+export interface WaterEnvironment {
+  static_bodies: { name?: string; shape?: string; material?: string }[];
+  fluids: { medium?: string }[];
+}
+
 export interface WaterOption {
   value: number;
   universe_id: string;
@@ -37,6 +42,7 @@ export interface WaterRollResult {
   body: WaterBody;
   observe: Record<string, unknown>;
   unread: string[];
+  environment?: WaterEnvironment;
   controls: WaterControl[];
   options?: WaterOption[];
 }

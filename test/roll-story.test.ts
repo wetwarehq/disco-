@@ -6,6 +6,7 @@ import {
   incipitFor,
   nextHinge,
   rollChoiceBits,
+  shotPromptsFor,
   type RollTraceEvent,
 } from '../src/tools/roll-story.js';
 import type { WaterControl, WaterRollInput, WaterRollResult } from '../src/tools/water-roll.js';
@@ -46,6 +47,10 @@ function makeWater(sameOutcomes = false) {
         },
       },
       unread: ['unparsed token'],
+      environment: {
+        static_bodies: [{ name: 'ground', shape: 'plane', material: 'wood' }],
+        fluids: [],
+      },
       controls,
     };
     if (input.hinge) {
@@ -69,13 +74,11 @@ function makeWater(sameOutcomes = false) {
 function service(options: {
   water?: ReturnType<typeof makeWater>;
   narrate?: (events: RollTraceEvent[]) => Promise<string>;
-  images?: (input: { text?: string; imageUrl?: string; count: number }) => Promise<string[]>;
   now?: () => number;
 } = {}) {
   return new RollStoryService({
     water: options.water ?? makeWater(),
     narrate: options.narrate ?? (async () => 'You see the trace unfold.'),
-    images: options.images ?? (async () => ['a ball in motion, watercolor']),
     ...(options.now ? { now: options.now } : {}),
     newSessionId: () => 'roll-session',
   });
@@ -113,6 +116,10 @@ describe('roll story template and hinge selection', () => {
         },
       },
       unread: ['unparsed token'],
+      environment: {
+        static_bodies: [{ name: 'ground', shape: 'plane', material: 'wood' }],
+        fluids: [],
+      },
       controls,
     };
     const incipit = incipitFor(complete, {
@@ -120,20 +127,18 @@ describe('roll story template and hinge selection', () => {
       unit: 'degrees',
       options: [15, 35, 55, 75].map((value) => ({ value, universe_id: universe(String(value)) })),
     });
-    expect(incipit).toContain('ball');
-    expect(incipit).toContain('mass 2 kg');
+    expect(incipit).toContain('EXT. WOODEN FLOOR — DAY');
+    expect(incipit).toContain('The BALL (2 kg copper sphere, r 0.5 m)');
     expect(incipit).toContain('copper');
-    expect(incipit).toContain('sphere with radius 0.5 m');
-    expect(incipit).toContain('at 1 m and moves at 6 m/s');
-    expect(incipit).toContain('5 m at 1 s');
-    expect(incipit).toContain('with ground-id');
+    expect(incipit).toContain('The ball starts at 1 m; speed: 6 m/s.');
+    expect(incipit).toContain('At 1 s, the ball reaches 5 m.');
+    expect(incipit).toContain('contacts ground-id');
     expect(incipit).toContain('2 s');
     expect(incipit).toContain('3 m from its start');
     expect(incipit).toContain('4 m/s');
-    expect(incipit).toContain('1 contact.');
-    expect(incipit).toContain('Energy goes from 9 to 8');
-    expect(incipit).toContain('Words the engine could not read: unparsed token');
-    expect(incipit.endsWith('What if the angle were 15, 35, 55, 75 degrees?')).toBe(true);
+    expect(incipit).toContain('energy shifts from 9 J to 8 J');
+    expect(incipit).toContain('(O.S.) Words the engine could not read: unparsed token');
+    expect(incipit.endsWith('CUT TO: WHAT IF THE ANGLE WERE 15, 35, 55 OR 75 DEGREES?')).toBe(true);
 
     const sparse = incipitFor({
       universe_id: universe('sparse'),
@@ -143,7 +148,27 @@ describe('roll story template and hinge selection', () => {
       unread: [],
       controls: [],
     });
-    expect(sparse).not.toMatch(/mass|peak|contact|Energy|Words the engine/);
+    expect(sparse).toBe('INT. VOID\n\nThe MOVING BODY');
+  });
+
+  it('uses the fluid surface setting before static-body settings', async () => {
+    const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
+    state.environment = {
+      static_bodies: [{ name: 'ground', shape: 'plane', material: 'concrete' }],
+      fluids: [{ medium: 'honey' }],
+    };
+    expect(incipitFor(state)).toContain('EXT. HONEY SURFACE — DAY');
+    state.environment.fluids = [];
+    expect(incipitFor(state)).toContain('EXT. CONCRETE YARD — DAY');
+  });
+
+  it('omits shots whose required observations are absent', async () => {
+    const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
+    state.body.height = undefined;
+    state.body.speed = undefined;
+    state.unread = [];
+    state.observe = { bodies: { [bodyId]: {} }, events: [] };
+    expect(incipitFor(state)).toBe('EXT. WOODEN FLOOR — DAY\n\nThe BALL (2 kg copper sphere, r 0.5 m)');
   });
 
   it('keeps the narrator prompt verbatim', () => {
@@ -154,24 +179,26 @@ describe('roll story template and hinge selection', () => {
 });
 
 describe('roll story sessions', () => {
-  it('uses the deterministic narrator fallback and sends one image call per beat', async () => {
-    const images = vi.fn(async () => ['ball prompt']);
+  it('uses the deterministic narrator fallback and generates shot prompts without a model call', async () => {
     const narrate = vi.fn().mockRejectedValue(new Error('unavailable'));
-    const roll = service({ narrate, images });
+    const roll = service({ narrate });
     const started = await roll.start('reader', 'A ball moves.', 3);
     expect(started.status).toBe('started');
     if (started.status !== 'started') return;
     expect(started.beat.chapter).toBe(`You read the scene. It was worth 0 bits. The engine wrote universe ${started.beat.universe_id.slice(7, 19)}.`);
-    expect(images).toHaveBeenCalledWith({
-      text: expect.stringMatching(/^The ball/),
-      count: 3,
-    });
+    expect(started.beat.prompts).toHaveLength(3);
+    expect(started.beat.prompts[0]).toBe(
+      'cinematic film still, wide launch, a 2 kg copper ball, wooden floor, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field --ar 239:100 --style raw',
+    );
+    expect(started.beat.bits).toBe(0);
+    expect(started.beat.totalBits).toBe(0);
 
     const next = await roll.choose(started.sessionId, 'reader', 0);
     expect(next.status).toBe('beat');
     if (next.status !== 'beat') return;
     expect(next.beat.chapter).toMatch(/^You chose angle = 15 degrees\. It was worth 2 bits\. The engine wrote universe /);
-    expect(images).toHaveBeenCalledTimes(2);
+    expect(next.beat.bits).toBe(2);
+    expect(next.beat.totalBits).toBe(2);
     expect(narrate).toHaveBeenCalledTimes(2);
   });
 
@@ -180,26 +207,22 @@ describe('roll story sessions', () => {
     expect(rollChoiceBits([{ value: 1, universe_id: 'one' }, { value: 2, universe_id: 'one' }])).toBe(0);
     const started = await roll.start('reader', 'A ball moves.');
     if (started.status !== 'started') throw new Error('expected a started session');
+    expect(started.beat.prompts).toHaveLength(3);
     const chosen = await roll.choose(started.sessionId, 'reader', 0);
     expect(chosen.status).toBe('beat');
     if (chosen.status !== 'beat') return;
     expect(chosen.beat.chapter).toContain('It was worth 0 bits.');
   });
 
-  it('continues with the next beat when image generation fails', async () => {
-    const images = vi.fn().mockRejectedValue(new Error('image provider unavailable'));
-    const roll = service({ images });
-    const started = await roll.start('reader', 'A ball moves.');
+  it('caps deterministic shot prompts at the requested count', async () => {
+    const roll = service();
+    const started = await roll.start('reader', 'A ball moves.', 2);
     if (started.status !== 'started') throw new Error('expected a started session');
-    expect(started.beat.prompts).toEqual([]);
-
-    const next = await roll.choose(started.sessionId, 'reader', 0);
-    expect(next.status).toBe('beat');
-    if (next.status === 'beat') expect(next.beat.prompts).toEqual([]);
-    expect(images).toHaveBeenCalledTimes(2);
+    expect(started.beat.prompts).toHaveLength(2);
+    expect(started.beat.prompts).toEqual(shotPromptsFor(await makeWater()({ scene: 'A ball moves.', rewrites: [] }), 2));
   });
 
-  it('closes sessions on Stop and includes the full frame, prompts and JSONL trace', async () => {
+  it('closes sessions with a screenplay export and JSONL trace', async () => {
     const roll = service();
     const started = await roll.start('reader', 'A ball moves.');
     if (started.status !== 'started') throw new Error('expected a started session');
@@ -209,13 +232,18 @@ describe('roll story sessions', () => {
     expect(stopped.closing.content).toContain('Path:');
     expect(stopped.closing.content).toContain('Reader bits: 0');
     expect(stopped.closing.content).toContain('rule decided the rest');
+    expect(stopped.closing.content.endsWith('FADE OUT.')).toBe(true);
     expect(stopped.closing.fileName).toBe('roll-a-ball-moves.md');
+    expect(stopped.closing.fountainFileName).toBe('roll-a-ball-moves.fountain');
     expect(stopped.closing.markdown).toContain('## Frame 1');
-    expect(stopped.closing.markdown).toContain('### Incipit');
-    expect(stopped.closing.markdown).toContain('### Image prompts');
-    expect(stopped.closing.markdown).toContain('a ball in motion, watercolor');
+    expect(stopped.closing.markdown).toContain('### Screenplay');
     expect(stopped.closing.markdown).toContain('```jsonl');
     expect(stopped.closing.markdown).toContain('"kind":"close"');
+    expect(stopped.closing.fountain).toContain('Title: A ball moves.');
+    expect(stopped.closing.fountain).toContain('Credit: written by the Reader and water');
+    expect(stopped.closing.fountain).toMatch(/Draft date: \d{4}-\d{2}-\d{2}/);
+    expect(stopped.closing.fountain).toContain('> You see the trace unfold. <');
+    expect(stopped.closing.fountain.endsWith('FADE OUT.\n')).toBe(true);
   });
 
   it('expires idle sessions after 30 minutes', async () => {

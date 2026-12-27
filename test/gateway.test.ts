@@ -17,6 +17,8 @@ import {
   parseDotCallsign,
   personaForUsername,
   prefixPersonaChunk,
+  rollBeatPayload,
+  rollClosingPayload,
   sendVoiceRollPayload,
   voiceCommand,
   voiceEnvelope,
@@ -1222,6 +1224,9 @@ describe('/roll story gateway', () => {
     incipit: 'The ball starts at 1 m.',
     prompts: [],
     universe_id: 'sha256:0123456789abcdef',
+    sceneSlug: 'a-ball-is-thrown',
+    bits: 0,
+    totalBits: 0,
     control: 'angle',
     unit: 'degrees',
     options: [
@@ -1258,9 +1263,13 @@ describe('/roll story gateway', () => {
 
     await handleChatInput(client, interaction);
 
-    expect(start).toHaveBeenCalledWith('reader-1', 'A ball is thrown.', 2);
+    expect(start).toHaveBeenCalledWith('reader-1', 'A ball is thrown.', 3);
     const payload = editReply.mock.calls[0]?.[0] as
-      | { components?: ActionRowBuilder<ButtonBuilder>[] }
+      | {
+          components?: ActionRowBuilder<ButtonBuilder>[];
+          content?: string;
+          embeds?: { toJSON(): unknown }[];
+        }
       | undefined;
     const rows = payload?.components ?? [];
     expect(rows).toHaveLength(1);
@@ -1271,7 +1280,76 @@ describe('/roll story gateway', () => {
       'roll:session-1:1',
       'roll:session-1:stop',
     ]);
+    expect(payload?.content).toContain('```fountain');
+    const embed = payload?.embeds?.[0]?.toJSON() as {
+      title: string;
+      color: number;
+      description: string;
+      fields: { name: string; value: string }[];
+    };
+    expect(embed).toMatchObject({
+      title: 'SCENE 1 — a-ball-is-thrown',
+      color: 0xc9a227,
+      description: 'You read the scene.',
+    });
+    expect(embed.fields).toEqual([
+      { name: 'Bits', value: '0 / 0 bits', inline: true },
+      { name: 'Universe', value: '0123456789ab', inline: true },
+    ]);
     expect(followUp).not.toHaveBeenCalled();
+  });
+
+  it('truncates screenplay at a line boundary and keeps shot prompts within Discord limits', () => {
+    const payload = rollBeatPayload('session-1', {
+      ...beat,
+      incipit: Array.from({ length: 500 }, (_, index) => `screenplay line ${index}`).join('\n'),
+      prompts: ['wide launch prompt'],
+    });
+    expect(payload.content.length).toBeLessThanOrEqual(2000);
+    expect(payload.content).toContain('\n(…)\n```');
+    expect(payload.content).toContain('**Shot list**\n`wide launch prompt`');
+    const start = payload.content.indexOf('\n') + 1;
+    const end = payload.content.lastIndexOf('\n```');
+    const truncatedScreenplay = payload.content.slice(start, end);
+    expect(truncatedScreenplay.split('\n').every((line) => line === '(…)' || /^screenplay line \d+$/.test(line))).toBe(
+      true,
+    );
+  });
+
+  it('keeps all capped shot prompts within the Discord message limit', () => {
+    const payload = rollBeatPayload('session-1', {
+      ...beat,
+      prompts: Array.from({ length: 8 }, () => 'x'.repeat(1000)),
+    });
+    expect(payload.content.length).toBeLessThanOrEqual(2000);
+    const shotList = payload.content.split('**Shot list**\n')[1] ?? '';
+    const lines = shotList.split('\n');
+    expect(lines).toHaveLength(8);
+    expect(lines.every((line) => line.startsWith('`') && line.endsWith('`'))).toBe(true);
+  });
+
+  it('attaches both closing screenplay formats', () => {
+    const payload = rollClosingPayload({
+      content: 'Path: one\nReader bits: 0\nFADE OUT.',
+      fileName: 'roll-one.md',
+      markdown: '# Roll',
+      fountainFileName: 'roll-one.fountain',
+      fountain: 'Title: One\nFADE OUT.',
+    });
+    expect(payload.files?.map((file) => file.name)).toEqual(['roll-one.md', 'roll-one.fountain']);
+    expect(payload.content.endsWith('FADE OUT.')).toBe(true);
+  });
+
+  it('renders terminal frames without choice buttons', () => {
+    const payload = rollBeatPayload('session-1', {
+      ...beat,
+      index: 10,
+      control: undefined,
+      options: [],
+      incipit: 'EXT. WOODEN FLOOR — DAY\n\nThe BALL.\n\nWIDE — LAUNCH',
+    });
+    expect(payload.components).toEqual([]);
+    expect(payload.content).not.toContain('CUT TO:');
   });
 
   it('routes @disco roll scenes to the narrative service', async () => {
@@ -1301,7 +1379,7 @@ describe('/roll story gateway', () => {
     client.client.emit(Events.MessageCreate, message as never);
     await vi.waitFor(() => expect(send).toHaveBeenCalled());
 
-    expect(start).toHaveBeenCalledWith('reader-1', 'a ball is thrown.', 2);
+    expect(start).toHaveBeenCalledWith('reader-1', 'a ball is thrown.', 3);
     expect(onMessage).not.toHaveBeenCalled();
   });
 
@@ -1379,7 +1457,7 @@ describe('/roll story gateway', () => {
     expect(roll).toHaveBeenCalledWith({
       text: undefined,
       imageUrl: 'https://example.test/scene.png',
-      count: 2,
+      count: 3,
     });
     expect(interaction.editReply).toHaveBeenCalledWith({
       content: 'water could not read a moving body; rolled images only.',
@@ -1555,7 +1633,7 @@ describe('/roll story gateway', () => {
     client.client.emit(Events.MessageCreate, message as never);
     await vi.waitFor(() => expect(send).toHaveBeenCalled());
 
-    expect(start).toHaveBeenCalledWith('reader-1', 'a ball is thrown.', 2);
+    expect(start).toHaveBeenCalledWith('reader-1', 'a ball is thrown.', 3);
     expect(onMessage).not.toHaveBeenCalled();
   });
 });

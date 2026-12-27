@@ -5,6 +5,7 @@ import {
   ButtonStyle,
   Client,
   ComponentType,
+  EmbedBuilder,
   Events,
   GatewayIntentBits,
   GuildMember,
@@ -81,6 +82,7 @@ type RollMessagePayload = {
   allowedMentions: { parse: [] };
   components?: ActionRowBuilder<ButtonBuilder>[];
   files?: { attachment: Buffer; name: string }[];
+  embeds?: EmbedBuilder[];
 };
 
 const ROLL_IMAGE_FALLBACK = 'water could not read a moving body; rolled images only.';
@@ -97,36 +99,71 @@ function rollButtons(sessionId: string, beat: RollBeat): ActionRowBuilder<Button
   return [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)];
 }
 
-function rollBeatPayload(sessionId: string, beat: RollBeat): RollMessagePayload {
-  const sections = [
-    `**Frame ${beat.index}**\n\n${beat.chapter}`,
-    beat.incipit,
-    beat.prompts.length ? `**Image prompts**\n${beat.prompts.map((prompt) => `- ${prompt}`).join('\n')}` : undefined,
-  ].filter((value): value is string => Boolean(value));
-  const fullText = sections.join('\n\n');
-  const attached = fullText.length > 1900;
+function truncateScreenplay(text: string, maxLength: number): string {
+  const limit = Math.max(0, maxLength);
+  if (text.length <= limit) return text;
+  const marker = '(…)';
+  const budget = Math.max(0, limit - marker.length - 1);
+  let kept = '';
+  for (const line of text.split('\n')) {
+    const candidate = kept ? `${kept}\n${line}` : line;
+    if (candidate.length > budget) break;
+    kept = candidate;
+  }
+  return kept ? `${kept}\n${marker}` : marker.slice(0, limit);
+}
+
+export function rollBeatPayload(sessionId: string, beat: RollBeat): RollMessagePayload {
+  const opening = '```fountain\n';
+  const closing = '\n```';
+  const prompts = beat.prompts.slice(0, 8);
+  const shotHeading = prompts.length ? '\n\n**Shot list**\n' : '';
+  const separatorLength = Math.max(0, prompts.length - 1);
+  const promptLineBudget = prompts.length
+    ? Math.floor(
+        (2000 - opening.length - closing.length - shotHeading.length - separatorLength - '(…)\n'.length) /
+          prompts.length,
+      )
+    : 0;
+  const promptLines = prompts
+    .map((prompt) => {
+      const normalized = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
+      const available = Math.max(0, promptLineBudget - 2);
+      const text =
+        normalized.length > available
+          ? `${normalized.slice(0, Math.max(0, available - 1))}…`
+          : normalized;
+      return `\`${text}\``;
+    })
+    .join('\n');
+  const shotList = promptLines ? `${shotHeading}${promptLines}` : '';
+  const screenplayBudget = 2000 - opening.length - closing.length - shotList.length;
+  const screenplay = truncateScreenplay(beat.incipit, screenplayBudget);
+  const content = `${opening}${screenplay}${closing}${shotList}`;
+  const embed = new EmbedBuilder()
+    .setTitle(`SCENE ${beat.index} — ${beat.sceneSlug}`)
+    .setColor(0xc9a227)
+    .setDescription(beat.chapter)
+    .addFields(
+      { name: 'Bits', value: `${beat.bits} / ${beat.totalBits} bits`, inline: true },
+      { name: 'Universe', value: beat.universe_id.replace(/^sha256:/, '').slice(0, 12), inline: true },
+    );
   return {
-    content: attached ? `**Frame ${beat.index}** — the complete frame is attached.` : fullText,
+    content,
     allowedMentions: { parse: [] },
     components: rollButtons(sessionId, beat),
-    ...(attached
-      ? {
-          files: [
-            {
-              attachment: Buffer.from(`${fullText}\n`, 'utf8'),
-              name: `roll-${sessionId}-${beat.index}.md`,
-            },
-          ],
-        }
-      : {}),
+    embeds: [embed],
   };
 }
 
-function rollClosingPayload(closing: RollClosing): RollMessagePayload {
+export function rollClosingPayload(closing: RollClosing): RollMessagePayload {
   return {
     content: closing.content,
     allowedMentions: { parse: [] },
-    files: [{ attachment: Buffer.from(closing.markdown, 'utf8'), name: closing.fileName }],
+    files: [
+      { attachment: Buffer.from(closing.markdown, 'utf8'), name: closing.fileName },
+      { attachment: Buffer.from(closing.fountain, 'utf8'), name: closing.fountainFileName },
+    ],
   };
 }
 
@@ -386,7 +423,7 @@ export class BotClient {
             return;
           }
           void this.runRollGuard(m.author.id, () =>
-            this.startRollStory(send, m.author.id, scene, 2, image?.url),
+            this.startRollStory(send, m.author.id, scene, 3, image?.url),
           )
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
@@ -480,7 +517,7 @@ export class BotClient {
             return;
           }
           void this.runRollGuard(m.author.id, () =>
-            this.startRollStory(send, m.author.id, scene, 2, image?.url),
+            this.startRollStory(send, m.author.id, scene, 3, image?.url),
           )
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
@@ -672,7 +709,7 @@ export class BotClient {
                 log('roll voice text send failed', { bot: this.bot.name, error: errorMessage(error) }),
             );
           };
-          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene, 2))
+          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene, 3))
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
                 await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
@@ -973,7 +1010,7 @@ export class BotClient {
     if (interaction.commandName === 'roll') {
       const scene = interaction.options.getString('scene')?.trim() || undefined;
       const attachment = interaction.options.getAttachment('image');
-      const count = interaction.options.getInteger('count') ?? 2;
+      const count = interaction.options.getInteger('count') ?? 3;
       if (!scene && !attachment) {
         await interaction.reply({
           content: 'Give me a scene or image to roll.',

@@ -15,7 +15,7 @@ export const COMMANDS = [
     .setDescription('Read a scene into a branching physics story')
     .addStringOption((option) => option.setName('scene').setDescription('A scene for the physics engine'))
     .addAttachmentOption((option) => option.setName('image').setDescription('An optional image for image-only fallback'))
-    .addIntegerOption((option) => option.setName('count').setDescription('Image prompt count (default 2)').setMinValue(1).setMaxValue(8)),
+    .addIntegerOption((option) => option.setName('count').setDescription('Shot prompt count (default 3)').setMinValue(1).setMaxValue(8)),
   new SlashCommandBuilder()
     .setName('video')
     .setDescription('Generate a short video from a prompt')

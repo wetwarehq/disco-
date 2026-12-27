@@ -42,6 +42,9 @@ describe('COMMANDS', () => {
       { name: 'image', type: ApplicationCommandOptionType.Attachment },
       { name: 'count', type: ApplicationCommandOptionType.Integer, min_value: 1, max_value: 8 },
     ]);
+    expect(COMMANDS[3]!.options?.find((option) => option.name === 'count')?.description).toBe(
+      'Shot prompt count (default 3)',
+    );
     expect(COMMANDS[4]!.options).toMatchObject([
       { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
       {
