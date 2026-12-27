@@ -80,17 +80,61 @@ export function associatedTokenAddress(owner: string, mint: string, tokenProgram
   throw new WalletError('No token account address could be derived.');
 }
 
-/** Splits a serialized transaction that only `payer` must sign into its signature slot and message. */
+/** The only programs a swap may call directly: compute budget, token account creation and Jupiter itself. */
+const SWAP_PROGRAMS = [
+  'ComputeBudget111111111111111111111111111111',
+  ATA_PROGRAM,
+  'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4',
+];
+
+/**
+ * Splits a serialized transaction into its signature slot and message, and refuses it unless `payer`
+ * alone signs it and it calls only Jupiter's own programs. Simulating it then shows what it does:
+ * those programs cannot behave differently once it is sent, beyond the price moving.
+ */
 export function parseSwapTransaction(encoded: string, payer: string): { bytes: Buffer; message: Buffer } {
   const bytes = Buffer.from(encoded, 'base64');
   if (bytes.length < 1 + 64 + 40 || bytes[0] !== 1) throw new WalletError('The swap needs other signers than Disco.');
   const message = bytes.subarray(65);
-  const header = message[0]! & 0x80 ? 1 : 0;
-  if (header === 1 && message[0] !== 0x80) throw new WalletError('The swap uses an unknown transaction version.');
-  // Fewer than 128 accounts fit in a transaction, so the account count is one byte.
-  const first = message.subarray(header + 4, header + 36);
-  if (message[header] !== 1 || message[header + 3]! >= 0x80 || !first.equals(publicKey(payer))) {
-    throw new WalletError("The swap is not paid and signed by Disco's wallet alone.");
+  let at = message[0]! & 0x80 ? 1 : 0;
+  if (at === 1 && message[0] !== 0x80) throw new WalletError('The swap uses an unknown transaction version.');
+  const malformed = () => new WalletError('The swap transaction could not be read.');
+  const byte = () => {
+    if (at >= message.length) throw malformed();
+    return message[at++]!;
+  };
+  const count = () => {
+    let value = 0;
+    for (let shift = 0; shift <= 14; shift += 7) {
+      const next = byte();
+      value |= (next & 0x7f) << shift;
+      if (!(next & 0x80)) return value;
+    }
+    throw malformed();
+  };
+  const signers = byte();
+  at += 2;
+  const keys = Array.from({ length: count() }, () => {
+    const key = message.subarray(at, at + 32);
+    at += 32;
+    if (key.length !== 32) throw malformed();
+    return base58Encode(key);
+  });
+  if (signers !== 1 || keys[0] !== payer) throw new WalletError("The swap is not paid and signed by Disco's wallet alone.");
+  at += 32;
+  const instructions = count();
+  if (instructions === 0) throw malformed();
+  for (let index = 0; index < instructions; index += 1) {
+    // A program must be one of the transaction's own keys, never one loaded from a lookup table.
+    const program = keys[byte()];
+    const accounts = count();
+    at += accounts;
+    const data = count();
+    at += data;
+    if (at > message.length) throw malformed();
+    if (!program || !SWAP_PROGRAMS.includes(program)) {
+      throw new WalletError(`The swap calls a program other than Jupiter (${program}). Nothing was signed.`);
+    }
   }
   return { bytes, message };
 }
@@ -244,7 +288,7 @@ export class SolanaVenue implements Venue {
     const built = await fetchJson(this.fetchFn, `${JUPITER_API}/swap`, {
       quoteResponse: quote.raw,
       userPublicKey: owner,
-      wrapAndUnwrapSol: true,
+      wrapAndUnwrapSol: false,
       dynamicComputeUnitLimit: true,
       prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: MAX_PRIORITY_LAMPORTS, priorityLevel: 'high' } },
     });
@@ -289,10 +333,10 @@ export class SolanaVenue implements Venue {
       await new Promise((resolve) => setTimeout(resolve, this.opts.pollMs ?? 2000));
       const status = (await this.rpc('getSignatureStatuses', [[transaction]]).catch(() => null))?.value?.[0];
       if (!status) continue;
+      // An error seen before confirmation can still be undone by a fork, so it is not final yet.
+      if (status.confirmationStatus !== 'confirmed' && status.confirmationStatus !== 'finalized') continue;
       if (status.err) throw new SwapReverted(transaction);
-      if (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized') {
-        return { transaction, received: (await held()) - before };
-      }
+      return { transaction, received: (await held()) - before };
     }
     throw new WalletError('Solana did not confirm the swap in time.');
   }

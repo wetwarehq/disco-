@@ -70,6 +70,9 @@ export class AutoInvestService {
   private targets: Map<string, InvestTarget & { auto?: AutoInvestTargetConfig['auto'] }>;
   private venues: Partial<Record<InvestChain, Venue>>;
   private ticking = false;
+  /** Swaps run one at a time, so two never share an account nonce. */
+  private swapping: Promise<unknown> = Promise.resolve();
+  private lastSkip = new Map<string, string>();
 
   constructor(
     private store: WalletStore,
@@ -91,6 +94,9 @@ export class AutoInvestService {
       polygon: new EvmVenue({ chain: 'polygon', evmKey, fetchFn, rpcUrl: config.rpcUrls?.polygon }),
       solana: new SolanaVenue({ solanaKey, fetchFn, rpcUrl: config.rpcUrls?.solana }),
     };
+    for (const cut of this.store.interruptInvests()) {
+      if (cut.requestedBy === AUTO_USER) this.store.setAutoPaused(cut.terms.ticker, true);
+    }
   }
 
   get paused(): boolean {
@@ -144,7 +150,13 @@ export class AutoInvestService {
     if (pending) this.resolve(pending.terms.ticker);
     const claimed = this.store.claimInvest(id, userId, this.maxDaily);
     if (typeof claimed === 'string') throw new WalletError(claimed);
-    const { terms } = claimed;
+    const turn = this.swapping.then(() => this.execute(claimed));
+    this.swapping = turn.catch(() => {});
+    return turn;
+  }
+
+  private async execute(claimed: InvestRecord): Promise<InvestResult> {
+    const { id, terms } = claimed;
     const amount = BigInt(terms.amount);
     const floor = BigInt(terms.minOut);
     let signed = false;
@@ -167,6 +179,7 @@ export class AutoInvestService {
         },
         sent: (sent) => {
           transaction = sent;
+          this.store.noteInvestTransaction(id, sent);
         },
       });
       return { record: this.store.finishInvest(id, 'paid', outcome.transaction, outcome.received.toString()), detail: null };
@@ -184,17 +197,24 @@ export class AutoInvestService {
     const results: InvestResult[] = [];
     try {
       for (const target of this.targets.values()) {
-        if (!target.auto) continue;
+        if (!target.auto || this.paused) continue;
         const state = this.store.autoState(target.ticker);
-        if (state.paused || now - state.lastRun < target.auto.everyHours * HOUR_MS) continue;
+        const every = target.auto.everyHours * HOUR_MS;
+        if (state.paused || now - state.lastRun < every) continue;
         this.store.setAutoRun(target.ticker, now);
         try {
           const record = await this.request({ ticker: target.ticker, budgetUsd: target.auto.budgetUsd }, AUTO_USER);
           const result = await this.approve(record.id, AUTO_USER);
           if (result.record.status === 'uncertain') this.store.setAutoPaused(target.ticker, true);
+          this.lastSkip.delete(target.ticker);
           results.push(result);
         } catch (error) {
-          results.push({ record: this.skipped(target, target.auto.budgetUsd), detail: reason(error) });
+          // A run that could not start (no funds, cap reached, no route) is tried again within the hour, and reported once.
+          this.store.setAutoRun(target.ticker, now - every + Math.min(every, HOUR_MS));
+          const detail = reason(error);
+          if (this.lastSkip.get(target.ticker) === detail) continue;
+          this.lastSkip.set(target.ticker, detail);
+          results.push({ record: this.skipped(target, target.auto.budgetUsd), detail });
         }
       }
     } finally {
@@ -218,7 +238,8 @@ export class AutoInvestService {
     }
     const recent = this.store.recentInvests(5);
     if (recent.length > 0) lines.push('Recent runs:', ...recent.map((record) => `- ${this.summary(record)}`));
-    return lines.join('\n');
+    const text = lines.join('\n');
+    return text.length > 1900 ? `${text.slice(0, 1900)}\n…` : text;
   }
 
   formatRequest(record: InvestRecord): string {

@@ -306,6 +306,18 @@ export class WalletStore {
       .run(ticker, paused ? 1 : 0);
   }
 
+  /** Keeps the swap's transaction ID as soon as it is known, so a restart cannot lose it. */
+  noteInvestTransaction(id: string, transaction: string): void {
+    this.db.prepare('UPDATE autoinvest_runs SET tx = ? WHERE id = ?').run(transaction, id);
+  }
+
+  /** Runs cut off mid-swap by a restart: their outcome is unknown, so they become `uncertain`. */
+  interruptInvests(): InvestRecord[] {
+    const rows = this.db.prepare("SELECT * FROM autoinvest_runs WHERE status = 'paying'").all() as unknown as InvestRow[];
+    this.db.exec("UPDATE autoinvest_runs SET status = 'uncertain' WHERE status = 'paying'");
+    return rows.map(toInvest);
+  }
+
   cancelInvest(id: string): boolean {
     return (
       this.db.prepare("UPDATE autoinvest_runs SET status = 'cancelled' WHERE id = ? AND status = 'pending'").run(id)

@@ -202,7 +202,52 @@ describe('scheduled autoinvest', () => {
     const invest = service(base);
     const [result] = await invest.tick(HOUR * 1000);
     expect(result).toMatchObject({ record: { status: 'failed' }, detail: 'too little USDC' });
+    expect(await invest.tick(HOUR * 1000.5)).toEqual([]);
+    expect(base.prepare).toHaveBeenCalledOnce();
     expect(await invest.tick(HOUR * 1001)).toEqual([]);
+    expect(base.prepare).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('autoinvest safety around restarts and pauses', () => {
+  it('stops a sweep that is paused midway, and runs swaps one at a time', async () => {
+    let active = 0;
+    let most = 0;
+    let invest: AutoInvestService;
+    const base = venue({
+      swap: vi.fn(async (_t, _a, _q, _f, hooks) => {
+        hooks.signing();
+        most = Math.max(most, (active += 1));
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+        invest.setPaused(true, USER);
+        return { transaction: TX, received: 1n };
+      }),
+    });
+    const second = { chain: 'base' as const, address: '0x00000000000000000000000000000000000000bb', decimals: 6, auto: { budgetUsd: 1, everyHours: 1 } };
+    invest = service(base, [USER], { targets: { ...config.targets, TWO: second } });
+    const [a, b] = await Promise.all([invest.request({ ticker: 'WETH', budgetUsd: 1 }, USER), invest.request({ ticker: 'WETH', budgetUsd: 1 }, USER)]);
+    invest.setPaused(true, USER);
+    await Promise.all([invest.approve(a.id, USER), invest.approve(b.id, USER)]);
+    expect(most).toBe(1);
+    invest.setPaused(false, USER);
+    expect(await invest.tick(HOUR * 1000)).toHaveLength(1);
+  });
+
+  it('treats a run cut off by a restart as unconfirmed and halts its schedule', async () => {
+    const hang = venue({
+      swap: vi.fn(async (_t, _a, _q, _f, hooks) => {
+        hooks.signing();
+        hooks.sent(TX);
+        return new Promise<never>(() => {});
+      }),
+    });
+    void service(hang).tick(HOUR * 1000);
+    await vi.waitFor(() => expect(hang.swap).toHaveBeenCalled());
+    const restarted = service(venue());
+    expect(store.recentInvests()[0]).toMatchObject({ status: 'uncertain', transaction: TX });
+    expect(await restarted.tick(HOUR * 2000)).toEqual([]);
+    expect(store.spentLastDay()).toBe(10_000_000);
   });
 });
 
@@ -266,13 +311,22 @@ describe('solana swap checks', () => {
 
   it('accepts only transactions that Disco alone pays and signs', () => {
     const key = base58Decode(owner);
-    const message = (signers: number, payer: Buffer) =>
-      Buffer.concat([Buffer.from([0x80, signers, 0, 1, 2]), payer, Buffer.alloc(32), Buffer.alloc(40)]);
+    const jupiter = base58Decode('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4');
+    const message = (signers: number, payer: Buffer, program = jupiter) =>
+      Buffer.concat([
+        Buffer.from([0x80, signers, 0, 1, 2]),
+        payer,
+        program,
+        Buffer.alloc(32),
+        Buffer.from([1, 1, 1, 0, 2, 9, 9, 0]),
+      ]);
     const tx = (count: number, body: Buffer) => Buffer.concat([Buffer.from([count]), Buffer.alloc(64 * count), body]).toString('base64');
     expect(parseSwapTransaction(tx(1, message(1, key)), owner).message[0]).toBe(0x80);
     expect(() => parseSwapTransaction(tx(1, message(1, Buffer.alloc(32, 7))), owner)).toThrow("Disco's wallet alone");
     expect(() => parseSwapTransaction(tx(1, message(2, key)), owner)).toThrow("Disco's wallet alone");
     expect(() => parseSwapTransaction(tx(2, message(1, key)), owner)).toThrow('other signers');
+    expect(() => parseSwapTransaction(tx(1, message(1, key, Buffer.alloc(32, 7))), owner)).toThrow('other than Jupiter');
+    expect(() => parseSwapTransaction(tx(1, message(1, key).subarray(0, 80)), owner)).toThrow('could not be read');
   });
 
   it('refuses simulated swaps that do more than the approved trade', () => {

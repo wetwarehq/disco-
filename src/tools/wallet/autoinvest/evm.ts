@@ -203,8 +203,12 @@ export class EvmVenue implements Venue {
       signing?.();
       return signer.sendRawTransaction({ serializedTransaction: await signer.signTransaction(request as never) });
     };
-    const confirmed = async (hash: Hex): Promise<boolean> =>
-      (await reader.waitForTransactionReceipt({ hash, timeout: this.opts.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS })).status === 'success';
+    const confirmed = async (hash: Hex): Promise<boolean> => {
+      const receipt = await reader.waitForTransactionReceipt({ hash, timeout: this.opts.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS });
+      // A receipt for another hash means a different transaction took this nonce, so this one's fate is unknown.
+      if (receipt.transactionHash !== hash) throw new WalletError('Another transaction replaced this one.');
+      return receipt.status === 'success';
+    };
 
     const allowance = await reader.readContract({ address: usdc, abi: erc20Abi, functionName: 'allowance', args: [account.address, router] });
     if (allowance < amount) {
