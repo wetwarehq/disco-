@@ -47,6 +47,12 @@ function wordCount(value: string): number {
   return value.trim().split(/\s+/).filter(Boolean).length;
 }
 
+function stripJsonFence(content: string): string {
+  const trimmed = content.trim();
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/i.exec(trimmed);
+  return fenced ? fenced[1]!.trim() : trimmed;
+}
+
 function singleLine(value: string): boolean {
   return Boolean(value.trim()) && !/[\r\n]/.test(value);
 }
@@ -91,7 +97,8 @@ function parseCandidate(value: unknown, allowedNouns: Set<string>): RollStageCan
     ) {
       return undefined;
     }
-    parsedCast[noun.toLowerCase()] = { name: member.name.trim(), description: member.description.trim() };
+    const name = member.name.trimStart().replace(/^(?:the|a|an)\s+/i, '').trim() || noun.toLowerCase();
+    parsedCast[noun.toLowerCase()] = { name, description: member.description.trim() };
   }
   return {
     logline: logline.trim(),
@@ -121,7 +128,7 @@ export function stagerInstructions(vocabulary: WaterVocabulary): string {
 export function parseRollStagings(content: string, vocabulary: WaterVocabulary): RollStageCandidate[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
+    parsed = JSON.parse(stripJsonFence(content));
   } catch {
     return [];
   }
@@ -184,7 +191,7 @@ export async function repairRollStagingPhysics(
   const content = await openRouterChat(messages, chatOptions(options, 300));
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
+    parsed = JSON.parse(stripJsonFence(content));
   } catch {
     return undefined;
   }

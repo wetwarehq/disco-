@@ -355,6 +355,22 @@ describe('roll staging prompts', () => {
     const invalid = stageCandidates();
     invalid[2] = { ...invalid[2]!, place: 'Moon Base' };
     expect(parseRollStagings(JSON.stringify({ stagings: invalid }), stageVocabulary)).toEqual([]);
+    const validJson = JSON.stringify({ stagings: stageCandidates() });
+    expect(parseRollStagings(`Here are the stagings:\n${validJson}`, stageVocabulary)).toEqual([]);
+    expect(parseRollStagings(`\`\`\`json\n\`\`\`json\n${validJson}\n\`\`\`\n\`\`\``, stageVocabulary)).toEqual([]);
+  });
+
+  it('accepts one surrounding JSON code fence from the stager', async () => {
+    const candidates = stageCandidates();
+    const fetchFn = mockOpenRouter(` \n\`\`\`json\n${JSON.stringify({ stagings: candidates })}\n\`\`\` \n`);
+
+    await expect(
+      requestRollStagings('grief', stageVocabulary, {
+        apiKey: 'test-key',
+        model: 'test-model',
+        fetchFn: fetchFn as unknown as typeof fetch,
+      }),
+    ).resolves.toEqual(candidates);
   });
 
   it('falls back when the stager returns malformed JSON', async () => {
@@ -382,9 +398,8 @@ describe('roll staging prompts', () => {
     const error = 'Water could not read the sentence';
     const unread = ['drops'];
     const repaired = 'A 2 kg steel ball is dropped from 2 m onto a concrete floor.';
-    const fetchFn = mockOpenRouter(JSON.stringify({ physics: repaired }));
-
-    await expect(
+    const fetchFn = mockOpenRouter(`\`\`\`\n${JSON.stringify({ physics: repaired })}\n\`\`\``);
+    const repair = (fetchFn: ReturnType<typeof mockOpenRouter>) =>
       repairRollStagingPhysics(
         'a heist on the Moon',
         staging,
@@ -398,8 +413,12 @@ describe('roll staging prompts', () => {
           model: 'test-model',
           fetchFn: fetchFn as unknown as typeof fetch,
         },
-      ),
-    ).resolves.toBe(repaired);
+      );
+
+    await expect(repair(fetchFn)).resolves.toBe(repaired);
+    await expect(repair(mockOpenRouter(`The repair is ${JSON.stringify({ physics: repaired })}`))).resolves.toBe(
+      undefined,
+    );
 
     const request = JSON.parse(fetchFn.mock.calls[0]?.[1]?.body as string) as {
       messages: { role: string; content: string }[];
@@ -624,6 +643,30 @@ describe('roll story sessions', () => {
     expect(incipitFor(sphereState, undefined, undefined, sphereStaging)).toContain(
       'The MOURNING (2 kg copper sphere, r 0.5 m) — two cold iron weights',
     );
+  });
+
+  it('strips one leading article from cast names and falls back to the body noun', async () => {
+    const candidates = stageCandidates();
+    candidates[0] = {
+      ...candidates[0]!,
+      cast: { ball: { name: 'The Ring', description: 'a strange visitor' } },
+    };
+    candidates[1] = {
+      ...candidates[1]!,
+      cast: { ball: { name: 'the ', description: 'a nameless visitor' } },
+    };
+    const [ring, fallback] = parseRollStagings(JSON.stringify({ stagings: candidates }), stageVocabulary);
+    expect(ring?.cast.ball?.name).toBe('Ring');
+    expect(fallback?.cast.ball?.name).toBe('ball');
+
+    const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
+    const incipit = incipitFor(state, undefined, undefined, ring);
+
+    expect(incipit).toContain('The RING (2 kg copper sphere, r 0.5 m) — a strange visitor');
+    expect(incipit).toContain('The ring starts at 1 m, moving at 6 m/s');
+    expect(incipit).not.toContain('THE RING');
+    expect(incipit).not.toContain('the the');
+    expect(incipitFor(state, undefined, undefined, fallback)).toContain('The BALL (2 kg copper sphere, r 0.5 m)');
   });
 
   it('uses the deterministic narrator fallback and generates shot prompts without a model call', async () => {
