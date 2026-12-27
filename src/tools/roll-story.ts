@@ -293,7 +293,9 @@ export class RollStoryService {
     this.refreshExpiry(session);
 
     const terminal = !state.hinge || !state.options.length || beat.index >= MAX_INCIPITS;
-    const closing = terminal ? this.closeSession(session, 'the hinge cannot continue') : undefined;
+    const closing = terminal
+      ? this.closeSession(session, beat.index >= MAX_INCIPITS ? 'ten incipits' : 'the hinge cannot continue')
+      : undefined;
     return { status: 'started', sessionId: id, beat, ...(closing ? { closing } : {}) };
   }
 
@@ -316,7 +318,10 @@ export class RollStoryService {
       const nextRewrites = [...session.rewrites, rewrite];
       const base = await this.deps.water({ scene: session.scene, rewrites: nextRewrites });
       if (base.universe_id !== selected.universe_id) throw new Error('water option did not match its rewrite');
-      const state = await this.withHinge(session, base, previousHinge.control, nextRewrites);
+      const state: { result: WaterRollResult; hinge?: WaterControl; options: WaterOption[] } =
+        session.beats.length + 1 >= MAX_INCIPITS
+          ? { result: base, options: [] }
+          : await this.withHinge(session, base, previousHinge.control, nextRewrites);
       session.rewrites = nextRewrites;
       session.totalBits += bits;
       session.universeId = state.result.universe_id;
@@ -335,7 +340,14 @@ export class RollStoryService {
       const beat = await this.makeBeat(session, state.result, state.hinge, state.options, false);
       const terminal = !state.hinge || !state.options.length || beat.index >= MAX_INCIPITS;
       if (terminal) {
-        return { status: 'beat', beat, closing: this.closeSession(session, 'the hinge cannot continue') };
+        return {
+          status: 'beat',
+          beat,
+          closing: this.closeSession(
+            session,
+            beat.index >= MAX_INCIPITS ? 'ten incipits' : 'the hinge cannot continue',
+          ),
+        };
       }
       return { status: 'beat', beat };
     } finally {

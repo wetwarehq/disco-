@@ -228,7 +228,8 @@ describe('roll story sessions', () => {
   });
 
   it('stops after ten incipits', async () => {
-    const roll = service();
+    const water = makeWater();
+    const roll = service({ water });
     const started = await roll.start('reader', 'A ball moves.');
     if (started.status !== 'started') throw new Error('expected a started session');
     let result = started;
@@ -239,6 +240,12 @@ describe('roll story sessions', () => {
       result = { status: 'started', sessionId: started.sessionId, beat: next.beat, closing: next.closing };
     }
     expect(result.beat.index).toBe(10);
+    expect(result.beat.control).toBeUndefined();
+    expect(result.beat.options).toEqual([]);
+    expect(result.beat.incipit).not.toContain('CUT TO:');
+    expect(result.beat.incipit).not.toContain('WHAT IF');
     expect(result.closing?.markdown.match(/## Frame \d+/g)).toHaveLength(10);
+    expect(result.closing?.markdown).toContain('"text":"ten incipits"');
+    expect(water.mock.calls.at(-1)?.[0]).not.toHaveProperty('hinge');
   });
 });
