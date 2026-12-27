@@ -185,6 +185,11 @@ export function applyNotebookOp(
   room.revision += 1;
   room.history.push({ revision: room.revision, clientId, op });
   if (room.history.length > 500) room.history.splice(0, room.history.length - 500);
+  // Keep history bounded well below Durable Object SQLite's 2 MiB value limit.
+  const MAX_HISTORY_BYTES = 512 * 1024;
+  while (room.history.length > 1 && JSON.stringify(room.history).length > MAX_HISTORY_BYTES) {
+    room.history.shift();
+  }
   return { revision: room.revision, op };
 }
 
@@ -358,10 +363,16 @@ export class NotebookRoom {
 
   async webSocketClose(): Promise<void> {
     this.broadcast({ type: 'peers', peers: this.peers() });
+    if (this.state.getWebSockets().length === 0) {
+      await this.state.storage.setAlarm(Date.now() + IDLE_TTL_MS);
+    }
   }
 
   async webSocketError(): Promise<void> {
     this.broadcast({ type: 'peers', peers: this.peers() });
+    if (this.state.getWebSockets().length === 0) {
+      await this.state.storage.setAlarm(Date.now() + IDLE_TTL_MS);
+    }
   }
 
   async alarm(): Promise<void> {
