@@ -216,7 +216,15 @@ export const COMMANDS = [
   new SlashCommandBuilder().setName('stop').setDescription('Stop automatic replies in this explore thread'),
   new SlashCommandBuilder()
     .setName('wallet')
-    .setDescription('Link your own wallet to Disco')
+    .setDescription('Pay x402 links and link your own wallet')
+    .addSubcommand((sub) =>
+      sub
+        .setName('pay')
+        .setDescription("Show an x402 link's price, then pay from Disco's wallet once you approve")
+        .addStringOption((option) =>
+          option.setName('url').setDescription('https link to pay for').setRequired(true).setMaxLength(1000),
+        ),
+    )
     .addSubcommand((sub) => sub.setName('connect').setDescription('Link a wallet with a private WalletConnect QR code'))
     .addSubcommand((sub) => sub.setName('status').setDescription('Show your linked wallet'))
     .addSubcommand((sub) => sub.setName('disconnect').setDescription('Unlink your wallet')),

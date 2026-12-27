@@ -1,3 +1,5 @@
+import { PaymentService, type PaymentOptions } from './payments.js';
+import { WalletError, assertWalletUser } from './policy.js';
 import { WalletStore } from './store.js';
 
 export const WALLET_CHAIN = 'eip155:8453';
@@ -34,12 +36,11 @@ export interface WalletPairing {
   linked: Promise<WalletInfo>;
 }
 
-export class WalletError extends Error {}
-
 export interface WalletServiceOptions {
   dbPath: string;
   allowedUsers?: string[];
   createClient: (storage: WalletStore) => Promise<WalletClient>;
+  payments?: PaymentOptions;
   relayTimeoutMs?: number;
   pairingTtlMs?: number;
 }
@@ -64,6 +65,7 @@ function describeSession(session: WalletSession): WalletInfo | null {
 
 export class WalletService {
   readonly store: WalletStore;
+  readonly payments: PaymentService;
   private client: Promise<WalletClient> | null = null;
   private pending = new Map<string, symbol>();
   private relayTimeoutMs: number;
@@ -71,16 +73,13 @@ export class WalletService {
 
   constructor(private opts: WalletServiceOptions) {
     this.store = new WalletStore(opts.dbPath);
+    this.payments = new PaymentService(this.store, opts.allowedUsers ?? [], opts.payments);
     this.relayTimeoutMs = opts.relayTimeoutMs ?? RELAY_TIMEOUT_MS;
     this.pairingTtlMs = opts.pairingTtlMs ?? PAIRING_TTL_MS;
   }
 
   assertAllowed(userId: string): void {
-    const allowed = this.opts.allowedUsers ?? [];
-    if (allowed.length === 0) {
-      throw new WalletError('Wallet linking is off: set integrations.wallet.allowedUsers in fleet.json.');
-    }
-    if (!allowed.includes(userId)) throw new WalletError('You are not authorized to link a wallet.');
+    assertWalletUser(userId, this.opts.allowedUsers ?? []);
   }
 
   /** Reconnects to the relay when links exist, so wallet-side disconnects are noticed. */
