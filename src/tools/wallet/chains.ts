@@ -157,7 +157,10 @@ export class ChainService {
       if (answer?.error || answer?.result === undefined) throw new WalletError(`The node refused ${method}.`);
       return answer.result;
     };
-    const show = (amount: bigint, decimals: number, symbol: string) => `${formatToken(amount.toString(), decimals)} ${symbol}`;
+    const show = (amount: bigint, decimals: number, symbol: string) => {
+      const text = formatToken(amount.toString(), decimals);
+      return `${amount > 0n && text === '0' ? '<0.00000001' : text} ${symbol}`;
+    };
     return Promise.all([
       adapter.coinBalance(rpc, owner).then((amount) => show(amount, adapter.coinDecimals, config.coin)),
       ...Object.entries(config.tokens ?? {}).map(([symbol, token]) =>

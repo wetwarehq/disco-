@@ -66,6 +66,13 @@ describe('ChainService', () => {
     expect(refused).not.toContain('secret detail');
   });
 
+  it('does not show a tiny balance as zero', async () => {
+    const read = (eth_getBalance: string) =>
+      new ChainService({ ...keys, fetchFn: node({ ...healthy, eth_getBalance }) }).balances('base');
+    expect(await read('0x3b9aca00')).toContain('<0.00000001 ETH');
+    expect(await read('0x0')).toContain(' 0 ETH');
+  });
+
   it('uses the autoinvest RPC override', async () => {
     const fetchFn = node(healthy);
     await new ChainService({ ...keys, rpcUrls: { base: 'https://mine.example' }, fetchFn }).balances('base');
