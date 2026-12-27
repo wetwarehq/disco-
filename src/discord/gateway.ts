@@ -10,12 +10,16 @@ import {
   GatewayIntentBits,
   GuildMember,
   MessageFlags,
+  ModalBuilder,
   PermissionFlagsBits,
   Partials,
+  TextInputBuilder,
+  TextInputStyle,
   type ButtonInteraction,
   type ButtonComponent,
   type ChatInputCommandInteraction,
   type Message,
+  type ModalSubmitInteraction,
   type Webhook,
 } from 'discord.js';
 import type { Envelope } from '../envelope.js';
@@ -36,7 +40,13 @@ import type { LinearIntentOp } from '../tools/linear-intent.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
-import type { RollBeat, RollClosing, RollStoryService } from '../tools/roll-story.js';
+import {
+  parseRollHeading,
+  type RollAutopilotUpdate,
+  type RollBeat,
+  type RollClosing,
+  type RollStoryService,
+} from '../tools/roll-story.js';
 import type { ParseResult } from '../tools/parse.js';
 import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } from '../tools/parse-run.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
@@ -95,8 +105,43 @@ function rollButtons(sessionId: string, beat: RollBeat): ActionRowBuilder<Button
       .setLabel(`${option.value} ${beat.unit ?? ''}`.trim())
       .setStyle(ButtonStyle.Primary),
   );
+  buttons.push(
+    new ButtonBuilder()
+      .setCustomId(`roll:${sessionId}:auto`)
+      .setLabel('Autopilot')
+      .setStyle(ButtonStyle.Secondary),
+  );
   buttons.push(new ButtonBuilder().setCustomId(`roll:${sessionId}:stop`).setLabel('Stop').setStyle(ButtonStyle.Secondary));
-  return [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)];
+  return Array.from({ length: Math.ceil(buttons.length / 5) }, (_, index) =>
+    new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(index * 5, index * 5 + 5)),
+  );
+}
+
+function rollFlightButtons(sessionId: string): ActionRowBuilder<ButtonBuilder>[] {
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`roll:${sessionId}:take`)
+        .setLabel('Take controls')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`roll:${sessionId}:stop`).setLabel('Stop').setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+}
+
+function rollHeadingModal(sessionId: string): ModalBuilder {
+  const heading = new TextInputBuilder()
+    .setCustomId('heading')
+    .setLabel('Heading')
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('e.g. 4 1 2 3 1 1')
+    .setMinLength(6)
+    .setMaxLength(32)
+    .setRequired(true);
+  return new ModalBuilder()
+    .setCustomId(`roll:${sessionId}:heading`)
+    .setTitle('Set a heading')
+    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(heading));
 }
 
 function truncateScreenplay(text: string, maxLength: number): string {
@@ -344,6 +389,7 @@ export class BotClient {
   private voice = new Map<string, VoiceSession>();
   private rollCooldowns = new Map<string, number>();
   private rollsInFlight = new Set<string>();
+  private rollModalOrigins = new Map<string, { message: Message; readerId: string; ephemeral: boolean }>();
   private personaWebhooks = new Map<string, Webhook>();
   private personaWebhookLoads = new Map<string, Promise<Webhook>>();
   private personaWebhookFailures = new Map<string, { until: number; error: string }>();
@@ -543,6 +589,14 @@ export class BotClient {
       }
     });
     this.client.on(Events.InteractionCreate, (interaction) => {
+      if (interaction.isModalSubmit()) {
+        if (interaction.customId.startsWith('roll:')) {
+          void this.handleRollHeadingModal(interaction).catch((error) =>
+            this.interactionError(interaction, error),
+          );
+        }
+        return;
+      }
       if (interaction.isButton()) {
         if (interaction.customId.startsWith('roll:')) {
           void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
@@ -793,7 +847,7 @@ export class BotClient {
   }
 
   private async handleRollButton(interaction: ButtonInteraction): Promise<void> {
-    const match = /^roll:([a-zA-Z0-9-]{1,64}):(stop|[0-7])$/.exec(interaction.customId);
+    const match = /^roll:([a-zA-Z0-9-]{1,64}):(stop|auto|take|[0-7])$/.exec(interaction.customId);
     if (!match) {
       await interaction.reply({
         content: 'This book has closed.',
@@ -802,7 +856,11 @@ export class BotClient {
       });
       return;
     }
-    const selection = match[2] === 'stop' ? 'stop' : Number(match[2]);
+    if (match[2] === 'auto') {
+      await this.handleRollAutopilotButton(interaction, match[1]!);
+      return;
+    }
+    const selection = match[2] === 'stop' ? 'stop' : match[2] === 'take' ? 'take' : Number(match[2]);
     const originalButtons = enabledRollButtons(interaction);
     await interaction.update({ components: disabledRollButtons(interaction) });
     const ephemeral = interaction.message.flags.has(MessageFlags.Ephemeral);
@@ -825,6 +883,30 @@ export class BotClient {
       }
     };
     try {
+      if (selection === 'take') {
+        const result = this.rollStory
+          ? await this.rollStory.takeControls(match[1]!, interaction.user.id)
+          : { status: 'expired' as const };
+        if (result.status === 'handback') {
+          await interaction.message.edit(rollBeatPayload(match[1]!, result.beat));
+          return;
+        }
+        if (result.status === 'reader') {
+          await sendEphemeral('Only the Reader can choose.');
+          await restoreButtons();
+          return;
+        }
+        if (result.status === 'expired') {
+          await sendEphemeral('This book has closed.');
+          return;
+        }
+        if (result.status === 'busy') {
+          await sendEphemeral('This book is still turning.');
+          await restoreButtons();
+          return;
+        }
+        return;
+      }
       const result = await this.rollStory?.choose(match[1]!, interaction.user.id, selection) ?? { status: 'expired' };
       if (result.status === 'reader') {
         await sendEphemeral('Only the Reader can choose.');
@@ -853,6 +935,150 @@ export class BotClient {
       );
       await restoreButtons();
     }
+  }
+
+  private async handleRollAutopilotButton(interaction: ButtonInteraction, sessionId: string): Promise<void> {
+    const permission = this.rollStory?.checkReader(sessionId, interaction.user.id) ?? 'expired';
+    if (permission !== 'ok') {
+      await interaction.reply({
+        content:
+          permission === 'reader'
+            ? 'Only the Reader can choose.'
+            : permission === 'busy'
+              ? 'This book is still turning.'
+              : 'This book has closed.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    this.rollModalOrigins.set(sessionId, {
+      message: interaction.message,
+      readerId: interaction.user.id,
+      ephemeral: interaction.message.flags.has(MessageFlags.Ephemeral),
+    });
+    try {
+      await interaction.showModal(rollHeadingModal(sessionId));
+    } catch (error) {
+      this.rollModalOrigins.delete(sessionId);
+      throw error;
+    }
+  }
+
+  private async handleRollHeadingModal(interaction: ModalSubmitInteraction): Promise<void> {
+    const match = /^roll:([a-zA-Z0-9-]{1,64}):heading$/.exec(interaction.customId);
+    if (!match) {
+      await interaction.reply({
+        content: 'This book has closed.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const heading = parseRollHeading(interaction.fields.getTextInputValue('heading'));
+    if (!heading) {
+      this.rollModalOrigins.delete(match[1]!);
+      await interaction.reply({
+        content: 'A heading is six digits, 0–4, one per control.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const sessionId = match[1]!;
+    const origin = this.rollModalOrigins.get(sessionId);
+    if (!origin || origin.readerId !== interaction.user.id) {
+      await interaction.reply({
+        content: origin ? 'Only the Reader can choose.' : 'This book has closed.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const permission = this.rollStory?.checkReader(sessionId, interaction.user.id) ?? 'expired';
+    if (permission !== 'ok') {
+      await interaction.reply({
+        content:
+          permission === 'reader'
+            ? 'Only the Reader can choose.'
+            : permission === 'busy'
+              ? 'This book is still turning.'
+              : 'This book has closed.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      this.rollModalOrigins.delete(sessionId);
+      return;
+    }
+
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    this.rollModalOrigins.delete(sessionId);
+    let currentMessage = origin.message;
+    let latestBeat: RollBeat | undefined;
+    const send = (payload: RollMessagePayload) =>
+      interaction.followUp({
+        ...payload,
+        ...(origin.ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+      });
+    const onBeat = async (update: RollAutopilotUpdate) => {
+      if (update.status === 'beat') {
+        latestBeat = update.beat;
+        await currentMessage.edit({ components: [] }).catch((error) =>
+          log('roll autopilot buttons disable failed', { bot: this.bot.name, error: errorMessage(error) }),
+        );
+        const payload = rollBeatPayload(sessionId, update.beat);
+        payload.components = update.closing ? [] : rollFlightButtons(sessionId);
+        currentMessage = (await send(payload)) as Message;
+        if (update.closing) await send(rollClosingPayload(update.closing));
+        return;
+      }
+      if (update.status === 'handback' && latestBeat) {
+        latestBeat = update.beat;
+        await currentMessage.edit(rollBeatPayload(sessionId, update.beat));
+        return;
+      }
+      if (update.status === 'error' && latestBeat) {
+        await send({
+          content: 'The autopilot could not continue. The hinge is yours.',
+          allowedMentions: { parse: [] },
+        });
+        await currentMessage.edit(rollBeatPayload(sessionId, latestBeat));
+      }
+    };
+    const result = this.rollStory
+      ? this.rollStory.startAutopilot(sessionId, interaction.user.id, heading, onBeat)
+      : { status: 'expired' as const };
+    if (result.status === 'started') {
+      latestBeat = result.beat;
+      await currentMessage.edit({ components: rollFlightButtons(sessionId) });
+      await interaction.editReply({ content: 'Autopilot engaged.', allowedMentions: { parse: [] } });
+      return;
+    }
+    if (result.status === 'handback') {
+      latestBeat = result.beat;
+      await currentMessage.edit(rollBeatPayload(sessionId, result.beat));
+      await interaction.editReply({
+        content: 'The zero digit leaves this hinge to you.',
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (result.status === 'invalid') {
+      await interaction.editReply({
+        content: 'A heading is six digits, 0–4, one per control.',
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    await interaction.editReply({
+      content:
+        result.status === 'reader'
+          ? 'Only the Reader can choose.'
+          : result.status === 'busy'
+            ? 'This book is still turning.'
+            : 'This book has closed.',
+      allowedMentions: { parse: [] },
+    });
   }
 
   private async runRollGuard(userId: string, run: () => Promise<void>): Promise<number | null> {
@@ -1761,10 +1987,14 @@ export class BotClient {
   }
 
   private async interactionError(
-    interaction: ButtonInteraction | ChatInputCommandInteraction,
+    interaction: ButtonInteraction | ChatInputCommandInteraction | ModalSubmitInteraction,
     error: unknown,
   ): Promise<void> {
-    const command = interaction.isChatInputCommand() ? interaction.commandName : 'launch';
+    const command = interaction.isChatInputCommand()
+      ? interaction.commandName
+      : interaction.isModalSubmit()
+        ? 'roll'
+        : 'launch';
     log('interaction error', { bot: this.bot.name, command, error: errorMessage(error) });
     try {
       const reply = {

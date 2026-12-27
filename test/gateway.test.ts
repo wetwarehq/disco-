@@ -1239,6 +1239,14 @@ describe('/roll story gateway', () => {
     (target as unknown as { handleChatInput: (value: ChatInputCommandInteraction) => Promise<void> })
       .handleChatInput(interaction);
 
+  const handleRollButton = (target: BotClient, interaction: unknown) =>
+    (target as unknown as { handleRollButton: (value: never) => Promise<void> }).handleRollButton(interaction as never);
+
+  const handleRollHeadingModal = (target: BotClient, interaction: unknown) =>
+    (target as unknown as { handleRollHeadingModal: (value: never) => Promise<void> }).handleRollHeadingModal(
+      interaction as never,
+    );
+
   it('sends one initial frame with option and Stop buttons for /roll', async () => {
     const start = vi.fn(async () => ({ status: 'started' as const, sessionId: 'session-1', beat }));
     client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
@@ -1274,10 +1282,13 @@ describe('/roll story gateway', () => {
     const rows = payload?.components ?? [];
     expect(rows).toHaveLength(1);
     expect(
-      rows[0]!.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : undefined)),
+      rows.flatMap((row) =>
+        row.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : undefined)),
+      ),
     ).toEqual([
       'roll:session-1:0',
       'roll:session-1:1',
+      'roll:session-1:auto',
       'roll:session-1:stop',
     ]);
     expect(payload?.content).toContain('```fountain');
@@ -1297,6 +1308,178 @@ describe('/roll story gateway', () => {
       { name: 'Universe', value: '0123456789ab', inline: true },
     ]);
     expect(followUp).not.toHaveBeenCalled();
+  });
+
+  it('opens a Reader-only heading modal with the specified fields', async () => {
+    const checkReader = vi.fn(() => 'ok' as const);
+    const startAutopilot = vi.fn(() => ({ status: 'started' as const, beat, headingBits: 9 }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      checkReader,
+      startAutopilot,
+    } as unknown as RollStoryService;
+    const messageEdit = vi.fn(async (_payload: unknown) => {});
+    const message = { components: [], flags: { has: () => false }, edit: messageEdit };
+    const showModal = vi.fn(async (_modal: unknown) => {});
+    const button = {
+      customId: 'roll:session-1:auto',
+      user: { id: 'reader-1' },
+      message,
+      showModal,
+      reply: vi.fn(async () => {}),
+    };
+
+    await handleRollButton(client, button);
+
+    const modal = showModal.mock.calls[0]?.[0] as { toJSON(): { custom_id: string; title: string; components: unknown[] } };
+    expect(modal.toJSON()).toMatchObject({
+      custom_id: 'roll:session-1:heading',
+      title: 'Set a heading',
+      components: [
+        {
+          components: [
+            {
+              custom_id: 'heading',
+              placeholder: 'e.g. 4 1 2 3 1 1',
+            },
+          ],
+        },
+      ],
+    });
+
+    const submit = {
+      customId: 'roll:session-1:heading',
+      user: { id: 'reader-1' },
+      fields: { getTextInputValue: () => '4 1 2 3 1 1' },
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    };
+    await handleRollHeadingModal(client, submit);
+
+    expect(startAutopilot).toHaveBeenCalledWith(
+      'session-1',
+      'reader-1',
+      [4, 1, 2, 3, 1, 1],
+      expect.any(Function),
+    );
+    const flightPayload = messageEdit.mock.calls.at(-1)?.[0] as {
+      components: ActionRowBuilder<ButtonBuilder>[];
+    };
+    expect(
+      flightPayload.components.flatMap((row) =>
+        row.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : undefined)),
+      ),
+    ).toEqual(['roll:session-1:take', 'roll:session-1:stop']);
+    expect(submit.editReply).toHaveBeenCalledWith({
+      content: 'Autopilot engaged.',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('keeps the hinge available after invalid modal input', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const reply = vi.fn(async () => {});
+    const submit = {
+      customId: 'roll:session-1:heading',
+      user: { id: 'reader-1' },
+      fields: { getTextInputValue: () => '4 1 2 3 1 5' },
+      reply,
+    };
+
+    await handleRollHeadingModal(client, submit);
+
+    expect(reply).toHaveBeenCalledWith({
+      content: 'A heading is six digits, 0–4, one per control.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('does not open an autopilot modal for a non-Reader', async () => {
+    const checkReader = vi.fn(() => 'reader' as const);
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      checkReader,
+    } as unknown as RollStoryService;
+    const reply = vi.fn(async () => {});
+    const showModal = vi.fn(async (_modal: unknown) => {});
+
+    await handleRollButton(client, {
+      customId: 'roll:session-1:auto',
+      user: { id: 'not-reader' },
+      message: { components: [], flags: { has: () => false } },
+      reply,
+      showModal,
+    });
+
+    expect(showModal).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledWith({
+      content: 'Only the Reader can choose.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('returns the normal hinge when the Reader takes controls', async () => {
+    const takeControls = vi.fn(async () => ({ status: 'handback' as const, beat }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      takeControls,
+    } as unknown as RollStoryService;
+    const flightRow = new ActionRowBuilder<ButtonBuilder>()
+      .addComponents(
+        new ButtonBuilder().setCustomId('roll:session-1:take').setLabel('Take controls').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('roll:session-1:stop').setLabel('Stop').setStyle(ButtonStyle.Secondary),
+      )
+      .toJSON();
+    const messageEdit = vi.fn(async (_payload: unknown) => {});
+    const interaction = {
+      customId: 'roll:session-1:take',
+      user: { id: 'reader-1' },
+      message: { components: [flightRow], flags: { has: () => false }, edit: messageEdit },
+      update: vi.fn(async () => {}),
+      reply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    };
+
+    await handleRollButton(client, interaction);
+
+    expect(takeControls).toHaveBeenCalledWith('session-1', 'reader-1');
+    const payload = messageEdit.mock.calls.at(-1)?.[0] as {
+      components: ActionRowBuilder<ButtonBuilder>[];
+    };
+    expect(
+      payload.components.flatMap((row) =>
+        row.toJSON().components.map((component) => ('custom_id' in component ? component.custom_id : undefined)),
+      ),
+    ).toEqual(['roll:session-1:0', 'roll:session-1:1', 'roll:session-1:auto', 'roll:session-1:stop']);
+  });
+
+  it('rejects Take controls from a non-Reader', async () => {
+    const takeControls = vi.fn(async () => ({ status: 'reader' as const }));
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    (client as unknown as { rollStory: RollStoryService | null }).rollStory = {
+      takeControls,
+    } as unknown as RollStoryService;
+    const followUp = vi.fn(async () => {});
+    const interaction = {
+      customId: 'roll:session-1:take',
+      user: { id: 'not-reader' },
+      message: { components: [], flags: { has: () => false }, edit: vi.fn(async () => {}) },
+      update: vi.fn(async () => {}),
+      reply: vi.fn(async () => {}),
+      followUp,
+    };
+
+    await handleRollButton(client, interaction);
+
+    expect(takeControls).toHaveBeenCalledWith('session-1', 'not-reader');
+    expect(followUp).toHaveBeenCalledWith({
+      content: 'Only the Reader can choose.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
   });
 
   it('truncates screenplay at a line boundary and keeps shot prompts within Discord limits', () => {
