@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { openBaoConfigFromEnv, type OpenBaoConfig } from '../keystore/openbao.js';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
 import type { SheafConfig } from '../sheaf/types.js';
-import type { UpdatesConfig } from '../updates/types.js';
+import { feedLabel, type UpdatesConfig } from '../updates/types.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
 import type { MemoryConfig } from '../memory/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
@@ -303,6 +303,7 @@ export function parseFleet(raw: unknown): FleetConfig {
       if (!Array.isArray(updatesIntegration.feeds) || updatesIntegration.feeds.length > 100) {
         throw new Error('fleet: "integrations.updates.feeds" must be an array of at most 100 feeds');
       }
+      const feedIds = new Set<string>();
       for (const feed of updatesIntegration.feeds) {
         let protocol = '';
         try {
@@ -322,6 +323,11 @@ export function parseFleet(raw: unknown): FleetConfig {
         ) {
           throw new Error('fleet: "integrations.updates.feeds[].topics" must be an array of non-empty strings');
         }
+        const feedId = (feed.id ?? feedLabel(feed.url)).trim();
+        if (feedIds.has(feedId)) {
+          throw new Error(`fleet: "integrations.updates.feeds" has duplicate feed id "${feedId}"; give each feed a unique "id"`);
+        }
+        feedIds.add(feedId);
       }
     }
     const range = (name: 'pollMinutes' | 'retentionDays', min: number, max: number) => {

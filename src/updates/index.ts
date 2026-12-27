@@ -8,6 +8,7 @@ import { scoreItem } from './sheaf-trigger.js';
 import type { UpdatesStore } from './store.js';
 import {
   DEFAULT_UPDATES_CONFIG,
+  feedLabel,
   type FeedCursor,
   type FeedItem,
   type NewsReport,
@@ -22,25 +23,13 @@ const TICK_MS = 60_000;
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 25;
 
-function feedLabel(url: string): string {
-  try {
-    const parsed = new URL(url);
-    const release = /^\/([^/]+\/[^/]+)\/releases\.atom$/.exec(parsed.pathname);
-    if (parsed.hostname === 'github.com' && release) return release[1]!;
-    return parsed.hostname.replace(/^www\./, '');
-  } catch {
-    return 'feed';
-  }
-}
-
 /** Configured feeds, or the releases feed of each allowed GitHub repository when none are configured. */
 export function resolveFeeds(config: UpdatesConfig | undefined, githubRepos: readonly string[] = []): UpdateFeed[] {
   const configured: UpdateFeedConfig[] =
     config?.feeds ?? githubRepos.map((repo) => ({ id: repo, url: `https://github.com/${repo}/releases.atom` }));
   const feeds = new Map<string, UpdateFeed>();
   for (const feed of configured) {
-    let id = (feed.id ?? feedLabel(feed.url)).trim();
-    if (feed.id === undefined && feeds.has(id) && feeds.get(id)!.url !== feed.url) id = feed.url.replace(/^https?:\/\/(www\.)?/, '');
+    const id = (feed.id ?? feedLabel(feed.url)).trim();
     if (id && !feeds.has(id)) feeds.set(id, { id, url: feed.url, topics: feed.topics ?? [] });
   }
   return [...feeds.values()];

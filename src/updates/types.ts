@@ -60,3 +60,15 @@ export interface NewsReport {
   summary: string | null;
   root: string;
 }
+
+/** Default feed id: `owner/repo` for a GitHub releases feed, otherwise the hostname. Never includes the path or query. */
+export function feedLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const release = /^\/([^/]+\/[^/]+)\/releases\.atom$/.exec(parsed.pathname);
+    if (parsed.hostname === 'github.com' && release) return release[1]!;
+    return parsed.hostname.replace(/^www\./, '');
+  } catch {
+    return 'feed';
+  }
+}

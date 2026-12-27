@@ -183,13 +183,6 @@ describe('UpdateLoopService', () => {
     ]);
   });
 
-  it('keeps unlabelled feeds that share a hostname', () => {
-    expect(resolveFeeds({ feeds: [{ url: 'https://example.com/a.xml' }, { url: 'https://example.com/b.xml' }] }).map((feed) => feed.id)).toEqual([
-      'example.com',
-      'example.com/b.xml',
-    ]);
-  });
-
   it('stores new items once, keeps the root stable on re-poll, and reuses the etag', async () => {
     const { svc, calls, advance } = service({ feeds: [{ id: 'helix', url: 'https://example.com/helix.atom' }] }, (_url, init) =>
       new Headers(init?.headers).get('if-none-match') === '"v1"'
@@ -303,6 +296,16 @@ describe('/news surface', () => {
       concurrency: 1,
     });
     expect(() => parseFleet(fleet({ feeds: [{ url: 'file:///etc/passwd' }] }))).toThrow(/integrations\.updates\.feeds/);
+    expect(() =>
+      parseFleet(fleet({ feeds: [{ url: 'https://example.com/a.xml?token=s3cret' }, { url: 'https://example.com/b.xml' }] })),
+    ).toThrow(/duplicate feed id "example\.com"/);
+    expect(() =>
+      parseFleet(fleet({ feeds: [{ url: 'https://example.com/a.xml' }, { id: 'example.com', url: 'https://other.com/b.xml' }] })),
+    ).toThrow(/duplicate feed id/);
+    expect(
+      parseFleet(fleet({ feeds: [{ url: 'https://example.com/a.xml' }, { id: 'b', url: 'https://example.com/b.xml' }] })).integrations?.updates
+        ?.feeds,
+    ).toHaveLength(2);
     expect(() => parseFleet(fleet({ pollMinutes: 1 }))).toThrow(/integrations\.updates\.pollMinutes/);
     expect(() => parseFleet(fleet({ minScore: 2 }))).toThrow(/integrations\.updates\.minScore/);
     expect(
