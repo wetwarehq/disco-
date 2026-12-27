@@ -1308,12 +1308,17 @@ export class BotClient {
       });
       return;
     }
-    await interaction.deferReply();
+    const ephemeral = sub === 'guests' || sub === 'view';
+    await interaction.deferReply({ ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}) });
     const replyText = async (text: string) => {
       const parts = chunk(text, DISCORD_LIMIT);
       await interaction.editReply({ content: parts[0] ?? 'Done.', allowedMentions: { parse: [] } });
       for (const part of parts.slice(1)) {
-        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
+        await interaction.followUp({
+          content: part,
+          ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+          allowedMentions: { parse: [] },
+        });
       }
     };
     try {
