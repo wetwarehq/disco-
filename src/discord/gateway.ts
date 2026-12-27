@@ -47,6 +47,7 @@ import {
   formatPositionsMarkdown,
   formatWalletMarkdown,
 } from '../tools/invest/index.js';
+import { assertAuthorizedUser } from '../tools/invest/policy.js';
 import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
@@ -2633,11 +2634,21 @@ export class BotClient {
       });
       return;
     }
+    try {
+      assertAuthorizedUser(interaction.user.id, this.invest.policy);
+    } catch (error) {
+      await interaction.reply({
+        content: errorMessage(error),
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const sub = interaction.options.getSubcommand(true);
     const isWrite = sub === 'start' || sub === 'end' || sub === 'cancel' || sub === 'pause' || sub === 'resume';
-    if (isWrite && interaction.guildId === null) {
+    if ((isWrite || sub === 'status') && interaction.guildId === null) {
       await interaction.reply({
-        content: `Refusing /${mode} ${sub} in DM / temp mode. Run financial writes in an authorized guild channel.`,
+        content: `Refusing /${mode} ${sub} in DM / temp mode. Run this command in an authorized guild channel.`,
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
@@ -2696,6 +2707,14 @@ export class BotClient {
       }
       if (sub === 'status') {
         const id = interaction.options.getString('id', true).trim();
+        const existing = this.invest.store.getApproval(id);
+        if (!existing || existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
+          await interaction.editReply({
+            content: `Approval "${id}" not found for your user in this channel.`,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
         const { record, live } = await this.invest.checkStatus(id);
         const extra = live ? `\nLive status: **${live.status}**${live.explorerUrl ? ` (${live.explorerUrl})` : ''}` : '';
         await interaction.editReply({
@@ -2786,6 +2805,23 @@ export class BotClient {
       await interaction.update({
         content: `${formatApprovalMarkdown(res.record!)}\n\nRejected by <@${interaction.user.id}>.`,
         components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const existing = this.invest.store.getApproval(id);
+    if (!existing) {
+      await interaction.reply({
+        content: 'Approval request not found.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (existing.userId !== interaction.user.id || existing.channelId !== interaction.channelId) {
+      await interaction.reply({
+        content: 'Only the user who requested this trade in this channel can act on it.',
+        flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
       return;
