@@ -104,10 +104,11 @@ function fenceDiffs(text: string): string {
       out.push(lines[i++]!);
       continue;
     }
-    const dedent = (line: string) => (line.startsWith(indent) ? line.slice(indent.length) : line.trimStart());
+    const dedent = (line: string) => (line.startsWith(indent) ? line.slice(indent.length) : line.trim() ? line : '');
     const start = i++;
     let before = 0;
     let after = 0;
+    let hunks = 0;
     for (; i < lines.length; i++) {
       const line = dedent(lines[i]!);
       const inHunk = before > 0 || after > 0;
@@ -115,15 +116,17 @@ function fenceDiffs(text: string): string {
       if (hunk) {
         before = Number(hunk[1] ?? 1);
         after = Number(hunk[2] ?? 1);
+        hunks++;
       } else if (inHunk && /^(?:[ +\-\\]|$)/.test(line)) {
         if (!/^[+\\]/.test(line)) before--;
         if (!/^[-\\]/.test(line)) after--;
-      } else if (!line.trim() || inHunk) {
+      } else if (!line.trim() || inHunk || (hunks > 0 && !/^(?:diff --git |\\ |index |--- |\+\+\+ |(?:new|deleted|old) (?:file )?mode |similarity |rename |Binary files )/.test(line))) {
         break;
       }
     }
     let end = i;
-    while (!lines[end - 1]!.trim()) end--;
+    // A truncated hunk may have consumed the blank lines before the following prose.
+    if (before > 0 || after > 0) while (!lines[end - 1]!.trim()) end--;
     out.push(fence('diff', lines.slice(start, end).map(dedent).join('\n')), ...lines.slice(end, i));
   }
   return out.join('\n');

@@ -64,6 +64,24 @@ it('fences a patch indented under a list item', () => {
   expect(prettify(input)).toBe(`- Patch:\n\n${block('diff', patch.join('\n'))}\n\nDone`);
 });
 
+it('keeps trailing blank context inside an indented patch', () => {
+  const patch = ['diff --git a/x b/x', '@@ -1,2 +1,2 @@', '-a = "$x=1$"', '+a = "$x=2$"', ' '];
+  const input = `- Patch:\n\n${patch.map((line) => `  ${line}`).join('\n')}\n\nDone`;
+  expect(prettify(input)).toBe(`- Patch:\n\n${block('diff', patch.join('\n'))}\n\nDone`);
+});
+
+it('keeps unindented context after an indented patch header', () => {
+  const patch = ['@@ -1,3 +1,3 @@', '-a = "$x=1$"', '+a = "$x=2$"', ' b = "$y=1$"', ' c = 1'];
+  const input = `- Patch:\n  diff --git a/x b/x\n${patch.join('\n')}\n\nDone`;
+  expect(prettify(input)).toBe(`- Patch:\n${block('diff', ['diff --git a/x b/x', ...patch].join('\n'))}\n\nDone`);
+});
+
+it('stops an indented patch at the next list item', () => {
+  const patch = ['diff --git a/x b/x', '@@ -1 +1 @@', '-a = "$x=1$"', '+a = "$x=2$"'];
+  const input = `- Patch:\n${patch.map((line) => `  ${line}`).join('\n')}\n- Next`;
+  expect(prettify(input)).toBe(`- Patch:\n${block('diff', patch.join('\n'))}\n- Next`);
+});
+
 describe('outgoing messages', () => {
   it('keeps chunks within the limit with balanced fences', () => {
     const parts = chunk(`$$\n${'x_1 + y^2 = z\n'.repeat(400)}$$`);
