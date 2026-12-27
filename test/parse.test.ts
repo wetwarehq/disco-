@@ -46,9 +46,25 @@ describe('htmlToMarkdown', () => {
     );
 
     expect(result.title).toBe('Article');
-    expect(result.markdown).toContain('Body [next page](../next#part)');
+    expect(result.markdown).toContain('Body [next page](https://example.com/next#part)');
     expect(result.markdown).not.toMatch(/nav words|secret\(\)|footer words/);
     expect(result.links).toEqual(['https://example.com/next#part']);
+  });
+
+  it('writes absolute HTTP links and image URLs while preserving fragment and non-HTTP URLs', () => {
+    const result = htmlToMarkdown(
+      '<a href="/llms.txt">LLMs</a><a href="#intro">Intro</a>' +
+        '<a href="mailto:team@example.com">Email</a><a href="javascript:void(0)">Action</a>' +
+        '<img src="../images/icon.png" alt="Icon"><img src="#asset" alt="Fragment">',
+      'https://docs.example.com/developers/page',
+    );
+
+    expect(result.markdown).toContain('[LLMs](https://docs.example.com/llms.txt)');
+    expect(result.markdown).toContain('[Intro](#intro)');
+    expect(result.markdown).toContain('[Email](mailto:team@example.com)');
+    expect(result.markdown).toContain('[Action](javascript:void(0))');
+    expect(result.markdown).toContain('![Icon](https://docs.example.com/images/icon.png)');
+    expect(result.markdown).toContain('![Fragment](#asset)');
   });
 
   it('uses the first h1 and then the hostname as title fallbacks', () => {
@@ -109,6 +125,25 @@ describe('crawl', () => {
 
     expect(maximum).toBeLessThanOrEqual(3);
     expect(result.pages.map((page) => page.title)).toEqual(['example.com', '0', '1', '2', '3', '4']);
+  });
+
+  it('deduplicates child pages that redirect to the same final URL', async () => {
+    const fetchDocument: typeof import('../src/tools/fetch-url.js').fetchPublicDocument = async (input) => {
+      const requested = new URL(String(input));
+      if (requested.pathname === '/start') {
+        return document(requested.href, '<a href="/first">First</a><a href="/second">Second</a>');
+      }
+      if (requested.pathname === '/first') {
+        return document('https://example.com/shared#first', '<h1>Shared</h1>');
+      }
+      return document('https://www.example.com/shared#second', '<h1>Duplicate</h1>');
+    };
+
+    const result = await crawl('https://example.com/start', { fetchDocument, maxPages: 3 });
+
+    expect(result.pages.map((page) => page.title)).toEqual(['example.com', 'Shared']);
+    expect(result.pages.map((page) => page.url)).toEqual(['https://example.com/start', 'https://example.com/shared']);
+    expect(new Set(result.pages.map((page) => page.url)).size).toBe(result.pages.length);
   });
 
   it('skips failed child pages but rejects when the start page fails', async () => {

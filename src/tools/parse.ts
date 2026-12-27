@@ -54,10 +54,22 @@ export function htmlToMarkdown(html: string, baseUrl: string): HtmlToMarkdownRes
     replacement(content, node) {
       const href = node.getAttribute('href');
       if (!href) return content;
-      try {
-        links.push(new URL(href, base).href);
-      } catch {}
-      return `[${content}](${href})`;
+      const resolved = resolveHttpUrl(href, base);
+      if (resolved) links.push(resolved.href);
+      const destination = href.startsWith('#') ? href : resolved?.href ?? href;
+      return `[${content}](${destination})`;
+    },
+  });
+  service.addRule('absoluteImages', {
+    filter: 'img',
+    replacement(_content, node) {
+      const src = node.getAttribute('src');
+      if (!src) return '';
+      const resolved = resolveHttpUrl(src, base);
+      const destination = src.startsWith('#') ? src : resolved?.href ?? src;
+      const alt = node.getAttribute('alt') ?? '';
+      const title = node.getAttribute('title');
+      return `![${alt}](${destination}${title ? ` "${title}"` : ''})`;
     },
   });
 
@@ -87,8 +99,9 @@ export async function crawl(
   const maxPages = positiveInteger(opts.maxPages, DEFAULT_MAX_PAGES);
   const maxBytes = nonNegativeInteger(opts.maxBytes, DEFAULT_MAX_BYTES);
   const concurrency = positiveInteger(opts.concurrency, DEFAULT_CONCURRENCY);
-  const startFinalUrl = stripFragment(start.url);
-  const seen = new Set([startFinalUrl]);
+  const startFinalUrl = startPage.url;
+  const seenLinks = new Set([canonicalPageUrl(startUrl.href), canonicalPageUrl(startFinalUrl)]);
+  const seenPages = new Set([canonicalPageUrl(startFinalUrl)]);
   const host = equivalentHost(new URL(startFinalUrl).hostname);
   const links =
     start.contentType === 'text/html' || start.contentType === 'application/xhtml+xml'
@@ -99,19 +112,30 @@ export async function crawl(
   for (const link of links) {
     if (children.length >= maxPages - 1) break;
     const candidate = eligibleLink(link, start.url, host);
-    if (!candidate || seen.has(candidate)) continue;
-    seen.add(candidate);
+    if (!candidate) continue;
+    const candidateKey = canonicalPageUrl(candidate);
+    if (seenLinks.has(candidateKey)) continue;
+    seenLinks.add(candidateKey);
     children.push(candidate);
   }
 
-  const childPages = await mapLimit(children, concurrency, async (childUrl) => {
+  const childDocuments = await mapLimit(children, concurrency, async (childUrl) => {
     try {
-      return parseDocument(await fetchDocument(childUrl));
+      return await fetchDocument(childUrl);
     } catch {
       return null;
     }
   });
-  const pages = [startPage, ...childPages.filter((page): page is ParsedPage => page !== null)];
+  const pages = [startPage];
+  for (const child of childDocuments) {
+    if (!child) continue;
+    try {
+      const key = canonicalPageUrl(child.url);
+      if (seenPages.has(key)) continue;
+      seenPages.add(key);
+      pages.push(parseDocument(child));
+    } catch {}
+  }
   const date = (opts.now ?? (() => new Date()))().toISOString().slice(0, 10);
   const markdown = flatten(startPage, pages, date);
   const capped = capUtf8(markdown, maxBytes);
@@ -158,6 +182,22 @@ function eligibleLink(link: string, baseUrl: string, host: string): string | nul
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   if (equivalentHost(parsed.hostname) !== host || SKIPPED_EXTENSIONS.test(parsed.pathname)) return null;
   parsed.hash = '';
+  return parsed.href;
+}
+
+function resolveHttpUrl(value: string, base: URL): URL | null {
+  try {
+    const parsed = new URL(value, base);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function canonicalPageUrl(value: string): string {
+  const parsed = new URL(value);
+  parsed.hash = '';
+  parsed.hostname = equivalentHost(parsed.hostname);
   return parsed.href;
 }
 
