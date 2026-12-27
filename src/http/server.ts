@@ -6,6 +6,7 @@ import type { Envelope } from '../envelope.js';
 import type { FleetConfig, ImageModels } from '../fleet/config.js';
 import { formatGitHubEvent } from '../integrations/github-events.js';
 import { formatLinearEvent } from '../integrations/linear-events.js';
+import { formatLumaEvent } from '../integrations/luma-events.js';
 import {
   MAX_PROMPT_BOOK_RENDERS,
   MAX_PROMPT_BOOK_VIDEOS,
@@ -34,6 +35,7 @@ export interface HttpDeps {
   setup?: SetupDeps;
   linearWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   githubWebhook?: { secret: string; notify: (content: string) => Promise<void> };
+  lumaWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   activity?: {
     token?: string;
     books: Pick<
@@ -174,6 +176,58 @@ async function handleGitHubWebhook(
       .then(() => webhook.notify(content))
       .catch((error: unknown) => {
         console.error('github webhook notify failed:', error instanceof Error ? error.message : String(error));
+      });
+  }
+}
+
+function validLumaSignature(body: Buffer, secret: string, signature: string | undefined): boolean {
+  if (!signature) return false;
+  const trimmed = signature.trim();
+  const hex = trimmed.toLowerCase().startsWith('sha256=') ? trimmed.slice('sha256='.length) : trimmed;
+  if (!/^[0-9a-f]{64}$/i.test(hex)) return false;
+  const expected = createHmac('sha256', secret).update(body).digest();
+  const provided = Buffer.from(hex, 'hex');
+  return expected.length === provided.length && timingSafeEqual(expected, provided);
+}
+
+async function handleLumaWebhook(
+  req: IncomingMessage,
+  res: ServerResponse,
+  webhook: NonNullable<HttpDeps['lumaWebhook']>,
+  deliveries: Set<string>,
+  deliveryOrder: string[],
+): Promise<void> {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'method not allowed' });
+    return;
+  }
+  const body = await readBody(req, MAX_WEBHOOK_BODY);
+  const sigHeader = req.headers['x-luma-signature'] ?? req.headers['luma-signature'];
+  const signature = typeof sigHeader === 'string' ? sigHeader : undefined;
+  if (!validLumaSignature(body, webhook.secret, signature)) {
+    throw new HttpError(401, 'unauthorized');
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body.toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'invalid JSON');
+  }
+
+  const deliveryHeader = req.headers['x-luma-delivery'] ?? req.headers['luma-delivery'];
+  const delivery = typeof deliveryHeader === 'string' && deliveryHeader ? deliveryHeader : null;
+  if (delivery && !rememberDelivery(delivery, deliveries, deliveryOrder)) {
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  const content = formatLumaEvent(payload);
+  sendJson(res, 200, { ok: true });
+  if (content) {
+    void Promise.resolve()
+      .then(() => webhook.notify(content))
+      .catch((error: unknown) => {
+        console.error('luma webhook notify failed:', error instanceof Error ? error.message : String(error));
       });
   }
 }
@@ -375,6 +429,8 @@ async function handle(
   linearDeliveryOrder: string[],
   githubDeliveries: Set<string>,
   githubDeliveryOrder: string[],
+  lumaDeliveries: Set<string>,
+  lumaDeliveryOrder: string[],
   cliScript: string | null,
 ): Promise<void> {
   const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
@@ -425,6 +481,14 @@ async function handle(
     await handleGitHubWebhook(req, res, deps.githubWebhook, githubDeliveries, githubDeliveryOrder);
     return;
   }
+  if (pathname === '/webhooks/luma') {
+    if (!deps.lumaWebhook) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    await handleLumaWebhook(req, res, deps.lumaWebhook, lumaDeliveries, lumaDeliveryOrder);
+    return;
+  }
   if (pathname === '/hook') {
     await handleHookRequest(
       req,
@@ -471,6 +535,8 @@ export function createHttpServer(deps: HttpDeps): Server {
   const linearDeliveryOrder: string[] = [];
   const githubDeliveries = new Set<string>();
   const githubDeliveryOrder: string[] = [];
+  const lumaDeliveries = new Set<string>();
+  const lumaDeliveryOrder: string[] = [];
   let cliScript: string | null;
   try {
     cliScript = readFileSync(fileURLToPath(new URL('../../bin/disco', import.meta.url)), 'utf8');
@@ -487,6 +553,8 @@ export function createHttpServer(deps: HttpDeps): Server {
       linearDeliveryOrder,
       githubDeliveries,
       githubDeliveryOrder,
+      lumaDeliveries,
+      lumaDeliveryOrder,
       cliScript,
     ).catch((error: unknown) => {
       if (res.headersSent || res.destroyed) return;

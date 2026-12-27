@@ -25,6 +25,10 @@
     "github": {
       "eventsChannelId": "000000000000000000",
       "repos": ["wetwareorg/helix"]
+    },
+    "luma": {
+      "eventsChannelId": "000000000000000000",
+      "defaultTimezone": "Australia/Sydney"
     }
   },
   "bots": [

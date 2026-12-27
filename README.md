@@ -56,6 +56,8 @@ Configure `integrations.linear.eventsChannelId` in `fleet.json` and set `LINEAR_
 
 Configure `integrations.github.eventsChannelId` and set `GITHUB_WEBHOOK_SECRET` to receive supported GitHub events at `POST /webhooks/github`; the HTTP listener also requires `HTTP_TOKEN`. `/build` and `/recurse` are limited to `integrations.github.repos`, or `defaults.specbases` when that allowlist is omitted. They require a sealed `GITHUB_TOKEN` and `FRONTEND_SANDBOX_IMAGE` (which falls back to `PI_SANDBOX_IMAGE`) and never run an agent outside the sandbox. Use a fine-grained token scoped to the allowed public repositories with **Contents: Read and write**, **Pull requests: Read and write**, and **Metadata: Read-only**; do not grant **Workflows**. The token is used only by the daemon host for GitHub API and Git operations, never by Pi/agy or their sandbox. `GITHUB_TOKEN` can be entered through `/setup`; keep `GITHUB_WEBHOOK_SECRET` in the sealed keystore and remove both values from plaintext environment files so the sealed values are not shadowed.
 
+Configure `integrations.luma` (`eventsChannelId`, optional `calendarId` for org keys, optional `defaultTimezone`) and seal `LUMA_API_KEY` (and optional `LUMA_WEBHOOK_SECRET`) to enable `/event` (list, view, create, update, guests, invite, add-guest, guest-status, calendar), `/hook` `event`, and `POST /webhooks/luma`. `LUMA_API_KEY` is host-only and never passed to Pi/agy sandboxes.
+
 `deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
 
 ## Central webhook
@@ -74,6 +76,7 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `recurse` | `feature`, `source` (`antigravity` or `prime-intellect`), optional allowed `repo` |
 | `invest` | `op` (`wallet`, `limits`, `balances`, `positions`, `orders`, `quote`, `status`), optional `venue` (`coinbase`, `rainbow`, `hyperliquid`), `asset`, `amount` (fixed or `%`), `side`, `quote`, `id` |
 | `flip` | `op` (`wallet`, `limits`, `balances`, `orders`, `quote`, `status`), optional `venue` (`kraken`, `phantom`), `asset`, `amount` (fixed or `%`), `side`, `quote`, `id` |
+| `event` | `op` (`list`, `view`, `create`, `update`, `guests`, `invite`, `add-guest`, `guest-status`, `calendar`), `event`, `name`, `start`, `end`, `timezone`, `location`, `meetingUrl`, `description`, `visibility`, `capacity`, `filter`, `status`, `emails`, `email`, `guest`, `message` |
 | `image` | `prompt`, optional `style` |
 | `video` | `prompt`, optional `style` |
 

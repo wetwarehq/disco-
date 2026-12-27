@@ -21,6 +21,20 @@ import {
   formatRows,
   formatWriteResult,
 } from '../tools/linear-ops.js';
+import {
+  LumaApiError,
+  LumaClient,
+  LumaResolveError,
+  formatCalendarInfo,
+  formatEventDetail,
+  formatEventList,
+  formatGuestList,
+  parseEmailList,
+  type LumaEventFilter,
+  type LumaGuestListStatus,
+  type LumaGuestStatus,
+  type LumaVisibility,
+} from '../tools/luma.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
@@ -74,6 +88,7 @@ export interface HookDeps {
   listRubrics: (() => Promise<RubricDef[]>) | null;
   ensemble?: EnsembleManager | null;
   publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
+  luma?: LumaClient | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
 }
@@ -834,6 +849,199 @@ async function runCommand(
     throw new HttpError(400, `unsupported ${cmd} op "${op}" (allowed: wallet, limits, balances, positions, orders, quote, status)`);
   }
 
+  if (cmd === 'event') {
+    if (!deps.luma) throw new HttpError(503, 'luma is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    try {
+      if (op === 'list') {
+        const filterRaw = optionalString(args, 'filter', 16)?.trim().toLowerCase() ?? 'upcoming';
+        if (filterRaw !== 'upcoming' && filterRaw !== 'past' && filterRaw !== 'all') {
+          throw new HttpError(400, 'filter must be upcoming, past, or all');
+        }
+        const limitRaw = args.limit;
+        const limit =
+          limitRaw === undefined
+            ? 15
+            : typeof limitRaw === 'number' && Number.isInteger(limitRaw) && limitRaw >= 1 && limitRaw <= 50
+              ? limitRaw
+              : (() => {
+                  throw new HttpError(400, 'limit must be an integer between 1 and 50');
+                })();
+        const result = await deps.luma.listEvents({ filter: filterRaw as LumaEventFilter, limit });
+        const label =
+          filterRaw === 'past' ? 'Past events' : filterRaw === 'all' ? 'All events' : 'Upcoming events';
+        const primary = formatEventList(result.entries, label);
+        return {
+          status: 200,
+          fields: { events: result.entries, hasMore: result.hasMore, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      if (op === 'view') {
+        const ref = requiredString(args, 'event', 300);
+        const event = await deps.luma.getEvent(ref);
+        const primary = formatEventDetail(event);
+        return {
+          status: 200,
+          fields: { event, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      if (op === 'calendar') {
+        const calendar = await deps.luma.getCalendar();
+        const primary = formatCalendarInfo(calendar);
+        return {
+          status: 200,
+          fields: { calendar, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      if (op === 'create') {
+        const visibility = optionalString(args, 'visibility', 24)?.trim().toLowerCase();
+        if (visibility && visibility !== 'public' && visibility !== 'members-only' && visibility !== 'private') {
+          throw new HttpError(400, 'visibility must be public, members-only, or private');
+        }
+        const capacityRaw = args.capacity;
+        const maxCapacity =
+          capacityRaw === undefined
+            ? undefined
+            : typeof capacityRaw === 'number' && Number.isInteger(capacityRaw) && capacityRaw >= 1
+              ? capacityRaw
+              : (() => {
+                  throw new HttpError(400, 'capacity must be a positive integer');
+                })();
+        const event = await deps.luma.createEvent({
+          name: requiredString(args, 'name', 200),
+          startAt: requiredString(args, 'start', 64),
+          endAt: optionalString(args, 'end', 64),
+          timezone: optionalString(args, 'timezone', 64),
+          location: optionalString(args, 'location', 300),
+          meetingUrl: optionalString(args, 'meetingUrl', 300),
+          description: optionalString(args, 'description', 4000),
+          visibility: visibility as LumaVisibility | undefined,
+          maxCapacity,
+        });
+        const primary = `Created Luma event:\n\n${formatEventDetail(event)}`;
+        return {
+          status: 200,
+          fields: { event, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      if (op === 'update') {
+        const ref = requiredString(args, 'event', 300);
+        const visibility = optionalString(args, 'visibility', 24)?.trim().toLowerCase();
+        if (visibility && visibility !== 'public' && visibility !== 'members-only' && visibility !== 'private') {
+          throw new HttpError(400, 'visibility must be public, members-only, or private');
+        }
+        const capacityRaw = args.capacity;
+        const maxCapacity =
+          capacityRaw === undefined
+            ? undefined
+            : typeof capacityRaw === 'number' && Number.isInteger(capacityRaw) && capacityRaw >= 1
+              ? capacityRaw
+              : (() => {
+                  throw new HttpError(400, 'capacity must be a positive integer');
+                })();
+        const event = await deps.luma.updateEvent(ref, {
+          name: optionalString(args, 'name', 200),
+          startAt: optionalString(args, 'start', 64),
+          endAt: optionalString(args, 'end', 64),
+          timezone: optionalString(args, 'timezone', 64),
+          location: optionalString(args, 'location', 300),
+          meetingUrl: optionalString(args, 'meetingUrl', 300),
+          description: optionalString(args, 'description', 4000),
+          visibility: visibility as LumaVisibility | undefined,
+          maxCapacity,
+        });
+        const primary = `Updated Luma event:\n\n${formatEventDetail(event)}`;
+        return {
+          status: 200,
+          fields: { event, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      if (op === 'guests') {
+        const ref = requiredString(args, 'event', 300);
+        const status = optionalString(args, 'status', 32)?.trim().toLowerCase();
+        if (
+          status &&
+          !['approved', 'pending_approval', 'waitlist', 'invited', 'declined', 'session'].includes(status)
+        ) {
+          throw new HttpError(400, 'invalid guest status filter');
+        }
+        const result = await deps.luma.listGuests(ref, { status: status as LumaGuestListStatus | undefined });
+        const primary = formatGuestList(result.entries, result.eventId);
+        return {
+          status: 200,
+          fields: { eventId: result.eventId, guests: result.entries, hasMore: result.hasMore, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      if (op === 'invite') {
+        const ref = requiredString(args, 'event', 300);
+        const guests = parseEmailList(requiredString(args, 'emails', 1000));
+        const message = optionalString(args, 'message', 200);
+        const result = await deps.luma.inviteGuests(ref, guests, { message });
+        const primary = `Sent ${result.invited} Luma invite(s) for \`${result.eventId}\`${result.skipped.length ? ` (${result.skipped.length} skipped)` : ''}.`;
+        return {
+          status: 200,
+          fields: { ...result, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      if (op === 'add-guest') {
+        const ref = requiredString(args, 'event', 300);
+        const email = parseEmailList(requiredString(args, 'email', 254))[0]!.email;
+        const name = optionalString(args, 'name', 120);
+        const status = optionalString(args, 'status', 32)?.trim().toLowerCase();
+        if (status && status !== 'approved' && status !== 'pending_approval' && status !== 'waitlist') {
+          throw new HttpError(400, 'status must be approved, pending_approval, or waitlist');
+        }
+        const result = await deps.luma.addGuests(ref, [{ email, name }], {
+          approvalStatus: status as 'approved' | 'pending_approval' | 'waitlist' | undefined,
+        });
+        const primary = `Added ${email.replace(/@/g, '@\u200b')} to \`${result.eventId}\`${result.skipped.length ? ` (${result.skipped.length} skipped)` : ''}.`;
+        return {
+          status: 200,
+          fields: { ...result, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      if (op === 'guest-status') {
+        const ref = requiredString(args, 'event', 300);
+        const guest = requiredString(args, 'guest', 254);
+        const status = requiredString(args, 'status', 32).trim().toLowerCase();
+        if (status !== 'approved' && status !== 'declined' && status !== 'pending_approval' && status !== 'waitlist') {
+          throw new HttpError(400, 'status must be approved, declined, pending_approval, or waitlist');
+        }
+        const message = optionalString(args, 'message', 500);
+        const result = await deps.luma.updateGuestStatus(ref, guest, status as LumaGuestStatus, { message });
+        const primary = `Updated guest \`${result.guest.replace(/@/g, '@\u200b')}\` on \`${result.eventId}\` → **${result.status}**.`;
+        return {
+          status: 200,
+          fields: { ...result, output: primary },
+          primary,
+          ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, primary) } : {}),
+        };
+      }
+      throw new HttpError(400, `unknown event op: ${op}`);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      if (error instanceof LumaResolveError) throw new HttpError(400, error.message);
+      if (error instanceof LumaApiError) throw new HttpError(error.status >= 400 && error.status < 500 ? error.status : 502, error.message);
+      return toolFailed(cmd, error);
+    }
+  }
+
   if (cmd === 'ensemble') {
     if (!deps.ensemble) throw new HttpError(503, 'ensemble is not configured');
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
@@ -1003,6 +1211,7 @@ export async function handleHookRequest(
       'build',
       'invest',
       'flip',
+      'event',
       'recurse',
       'ensemble',
       'image',
