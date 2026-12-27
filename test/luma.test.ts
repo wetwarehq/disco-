@@ -344,19 +344,20 @@ describe('Config, commands, /hook, and /webhooks/luma', () => {
     });
     const badRes = await fetch(`${base}/webhooks/luma`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-luma-signature': 'deadbeef' },
+      headers: { 'content-type': 'application/json', 'webhook-signature': 't=1700000000,v1=deadbeef' },
       body: payload,
     });
     expect(badRes.status).toBe(401);
 
-    // Webhook accepts valid HMAC-SHA256 signature and deduplicates delivery
-    const sig = createHmac('sha256', 'luma-wh-secret').update(payload).digest('hex');
+    // Webhook accepts valid Luma Webhook-Signature (t=<ts>,v1=<hex>) and deduplicates by Webhook-Id
+    const ts = Math.floor(Date.now() / 1000);
+    const sig = createHmac('sha256', 'luma-wh-secret').update(`${ts}.${payload}`).digest('hex');
     const okRes = await fetch(`${base}/webhooks/luma`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-luma-signature': `sha256=${sig}`,
-        'x-luma-delivery': 'deliv-1',
+        'webhook-signature': `t=${ts},v1=${sig}`,
+        'webhook-id': 'wh-deliv-1',
       },
       body: payload,
     });
@@ -365,8 +366,8 @@ describe('Config, commands, /hook, and /webhooks/luma', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-luma-signature': sig,
-        'x-luma-delivery': 'deliv-1',
+        'webhook-signature': `t=${ts},v1=${sig}`,
+        'webhook-id': 'wh-deliv-1',
       },
       body: payload,
     });

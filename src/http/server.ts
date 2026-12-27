@@ -180,14 +180,30 @@ async function handleGitHubWebhook(
   }
 }
 
-function validLumaSignature(body: Buffer, secret: string, signature: string | undefined): boolean {
+const LUMA_WEBHOOK_TOLERANCE_SECONDS = 300;
+
+function validLumaSignature(body: Buffer, secret: string, signature: string | undefined, nowMs = Date.now()): boolean {
   if (!signature) return false;
-  const trimmed = signature.trim();
-  const hex = trimmed.toLowerCase().startsWith('sha256=') ? trimmed.slice('sha256='.length) : trimmed;
-  if (!/^[0-9a-f]{64}$/i.test(hex)) return false;
-  const expected = createHmac('sha256', secret).update(body).digest();
-  const provided = Buffer.from(hex, 'hex');
-  return expected.length === provided.length && timingSafeEqual(expected, provided);
+  let timestamp: string | undefined;
+  const v1Sigs: string[] = [];
+  for (const part of signature.split(',')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    if (key === 't' && !timestamp) timestamp = value;
+    else if (key === 'v1' && /^[0-9a-f]{64}$/i.test(value)) v1Sigs.push(value);
+  }
+  if (!timestamp || !/^\d+$/.test(timestamp) || v1Sigs.length === 0) return false;
+  const tsSeconds = Number(timestamp);
+  if (!Number.isFinite(tsSeconds)) return false;
+  if (Math.abs(Math.floor(nowMs / 1000) - tsSeconds) > LUMA_WEBHOOK_TOLERANCE_SECONDS) return false;
+
+  const expected = createHmac('sha256', secret).update(`${timestamp}.`).update(body).digest();
+  return v1Sigs.some((hex) => {
+    const provided = Buffer.from(hex, 'hex');
+    return expected.length === provided.length && timingSafeEqual(expected, provided);
+  });
 }
 
 async function handleLumaWebhook(
@@ -202,7 +218,7 @@ async function handleLumaWebhook(
     return;
   }
   const body = await readBody(req, MAX_WEBHOOK_BODY);
-  const sigHeader = req.headers['x-luma-signature'] ?? req.headers['luma-signature'];
+  const sigHeader = req.headers['webhook-signature'];
   const signature = typeof sigHeader === 'string' ? sigHeader : undefined;
   if (!validLumaSignature(body, webhook.secret, signature)) {
     throw new HttpError(401, 'unauthorized');
@@ -214,7 +230,7 @@ async function handleLumaWebhook(
     throw new HttpError(400, 'invalid JSON');
   }
 
-  const deliveryHeader = req.headers['x-luma-delivery'] ?? req.headers['luma-delivery'];
+  const deliveryHeader = req.headers['webhook-id'] ?? req.headers['x-luma-delivery'] ?? req.headers['luma-delivery'];
   const delivery = typeof deliveryHeader === 'string' && deliveryHeader ? deliveryHeader : null;
   if (delivery && !rememberDelivery(delivery, deliveries, deliveryOrder)) {
     sendJson(res, 200, { ok: true });
