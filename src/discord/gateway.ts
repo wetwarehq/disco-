@@ -1230,6 +1230,9 @@ export class BotClient {
     const threadId = isThread ? interaction.channelId : null;
     const explicitRoom = interaction.options.getString('room')?.trim() || null;
     const canAccessRoom = (room: { channelId: string; threadId: string | null }): boolean => {
+      if (room.threadId !== null) {
+        return interaction.channelId === room.threadId;
+      }
       if (room.channelId === channelId || room.channelId === interaction.channelId) return true;
       const guildChannel = interaction.guild?.channels.cache.get(room.channelId);
       if (!guildChannel || !('permissionsFor' in guildChannel) || typeof guildChannel.permissionsFor !== 'function') {

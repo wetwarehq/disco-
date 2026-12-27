@@ -11,7 +11,7 @@ export interface WebSocketLike {
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
 const DEFAULT_TIMEOUT_MS = 10_000;
-const EMPTY_HISTORY_GRACE_MS = 50;
+const EMPTY_HISTORY_GRACE_MS = 500;
 
 /**
  * Applies a single ekzhang/rustpad Operational Transformation sequence to `base`.
