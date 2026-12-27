@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { Envelope } from '../envelope.js';
-import type { FleetConfig } from '../fleet/config.js';
+import type { FleetConfig, ImageModels } from '../fleet/config.js';
 import { formatGitHubEvent } from '../integrations/github-events.js';
 import { formatLinearEvent } from '../integrations/linear-events.js';
+import { MAX_PROMPT_BOOK_RENDERS, type PromptBookStyle, type Queue } from '../queue/queue.js';
 import type { Route } from '../router/rules.js';
+import type { ImageRenderResult } from '../tools/image.js';
 import type { ParseResult } from '../tools/parse.js';
 import { runHttpAsk } from './ask.js';
 import { handleHookRequest, type HookDeps } from './hook.js';
@@ -25,6 +27,18 @@ export interface HttpDeps {
   setup?: SetupDeps;
   linearWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   githubWebhook?: { secret: string; notify: (content: string) => Promise<void> };
+  activity?: {
+    token?: string;
+    books: Pick<Queue, 'getPromptBook' | 'claimPromptBookRender' | 'finishPromptBookRender'>;
+    models: ImageModels;
+    render: (prompt: string, models: string | string[], style: PromptBookStyle) => Promise<ImageRenderResult>;
+    postImage: (
+      bot: string,
+      channelId: string,
+      content: string,
+      image: ImageRenderResult,
+    ) => Promise<void>;
+  };
 }
 
 function validLinearSignature(body: Buffer, secret: string, signature: string | undefined): boolean {
@@ -145,6 +159,105 @@ async function handleGitHubWebhook(
   }
 }
 
+async function handleActivityBook(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  activity: NonNullable<HttpDeps['activity']>,
+): Promise<void> {
+  if (!activity.token) {
+    sendJson(res, 404, { error: 'not found' });
+    return;
+  }
+  if (!authorized(req, activity.token)) {
+    sendJson(res, 401, { error: 'unauthorized' });
+    return;
+  }
+  const match = /^\/activity\/books\/([a-z0-9]{16,40})(\/render)?$/.exec(pathname);
+  if (!match) {
+    sendJson(res, 400, { error: 'invalid book id' });
+    return;
+  }
+  const id = match[1]!;
+  const render = Boolean(match[2]);
+  const method = render ? 'POST' : 'GET';
+  if (req.method !== method) {
+    sendJson(res, 405, { error: 'method not allowed' });
+    return;
+  }
+  const tokenHeader = req.headers['x-book-token'];
+  const bookToken = typeof tokenHeader === 'string' ? tokenHeader : '';
+
+  if (!render) {
+    const access = activity.books.getPromptBook(id, bookToken);
+    if (access.status !== 'ok') {
+      const status = access.status === 'not-found' ? 404 : access.status === 'forbidden' ? 403 : 410;
+      sendJson(res, status, { error: access.status });
+      return;
+    }
+    sendJson(res, 200, {
+      prompts: access.book.prompts,
+      style: access.book.style,
+      renders: access.book.renders,
+      remaining: Math.max(0, MAX_PROMPT_BOOK_RENDERS - access.book.renders),
+      expiresAt: access.book.expiresAt,
+    });
+    return;
+  }
+
+  const body = await readJson(req, 1024);
+  const index =
+    body !== null && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>).index
+      : undefined;
+  if (typeof index !== 'number' || !Number.isInteger(index)) {
+    sendJson(res, 400, { error: 'invalid index' });
+    return;
+  }
+  const claim = activity.books.claimPromptBookRender(id, bookToken, index);
+  if (claim.status !== 'ok') {
+    const status = {
+      'not-found': 404,
+      forbidden: 403,
+      expired: 410,
+      'bad-index': 400,
+      cap: 429,
+      busy: 409,
+    }[claim.status];
+    sendJson(res, status, { error: claim.status });
+    return;
+  }
+
+  let image: ImageRenderResult;
+  try {
+    image = await activity.render(claim.prompt, activity.models[claim.book.style], claim.book.style);
+  } catch (error) {
+    activity.books.finishPromptBookRender(id, false);
+    sendJson(res, 502, { error: error instanceof Error ? error.message : String(error) });
+    return;
+  }
+  activity.books.finishPromptBookRender(id, true);
+
+  let posted = true;
+  try {
+    await activity.postImage(
+      claim.book.bot,
+      claim.book.channelId,
+      `Image prompt: ${claim.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${image.model}`,
+      image,
+    );
+  } catch (error) {
+    posted = false;
+    console.error('http activity post failed:', error instanceof Error ? error.message : String(error));
+  }
+  sendJson(res, 200, {
+    image: `data:${image.mimeType};base64,${image.bytes.toString('base64')}`,
+    model: image.model,
+    remaining: claim.remaining,
+    posted,
+  });
+}
+
 async function handle(
   req: IncomingMessage,
   res: ServerResponse,
@@ -170,6 +283,14 @@ async function handle(
   }
   if (pathname === '/health' && req.method === 'GET') {
     sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (pathname.startsWith('/activity/books/')) {
+    if (!deps.activity) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    await handleActivityBook(req, res, pathname, deps.activity);
     return;
   }
   if (pathname === '/setup') {

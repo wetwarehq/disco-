@@ -24,7 +24,7 @@ import {
 } from 'discord.js';
 import type { Envelope } from '../envelope.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
-import type { ImageInput, ImageResult } from '../tools/image.js';
+import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { RollInput } from '../tools/roll.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
@@ -488,6 +488,9 @@ export class BotClient {
       'startExploreThread' | 'getExploreThread' | 'touchExploreThread' | 'stopExploreThread'
     > | null = null,
     private routesWithoutMention: (e: Envelope) => boolean = () => false,
+    private createPromptBook: ((
+      input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle },
+    ) => Promise<{ id: string; url: string }>) | null = null,
     private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
@@ -566,7 +569,7 @@ export class BotClient {
             return;
           }
           void this.runRollGuard(m.author.id, () =>
-            this.startRollStory(send, m.author.id, scene, 3, image?.url),
+            this.startRollStory(send, m.author.id, scene, 3, image?.url, m.channelId),
           )
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
@@ -588,8 +591,10 @@ export class BotClient {
           const imageUrl = image?.url;
           const onRollError = (error: unknown) =>
             log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) });
-          if ((!text && !imageUrl) || !this.roll) return void this.rollMessage(say, text, imageUrl).catch(onRollError);
-          return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl))
+          if ((!text && !imageUrl) || !this.roll) {
+            return void this.rollMessage(say, text, imageUrl, 8, m.channelId).catch(onRollError);
+          }
+          return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl, 8, m.channelId))
             .then(async (retryAfter) => {
               if (retryAfter !== null) await say(rollBlockedMessage(retryAfter));
             })
@@ -656,7 +661,7 @@ export class BotClient {
             return;
           }
           void this.runRollGuard(m.author.id, () =>
-            this.startRollStory(send, m.author.id, scene, 3, image?.url),
+            this.startRollStory(send, m.author.id, scene, 3, image?.url, m.channelId),
           )
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
@@ -868,7 +873,7 @@ export class BotClient {
                 log('roll voice text send failed', { bot: this.bot.name, error: errorMessage(error) }),
             );
           };
-          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene, 3))
+          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene, 3, undefined, channel.id))
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
                 await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
@@ -898,6 +903,7 @@ export class BotClient {
     text?: string,
     imageUrl?: string,
     count = 8,
+    channelId?: string,
   ): Promise<void> {
     if (!text && !imageUrl) return void (await say('Give me text or an image to roll.'));
     if (!this.roll) {
@@ -918,6 +924,7 @@ export class BotClient {
       const oneLine = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
       await say(`\`${oneLine}\``);
     }
+    if (channelId) await this.publishPromptActivity(channelId, prompts, 'anime');
   }
 
   private async startRollStory(
@@ -926,6 +933,7 @@ export class BotClient {
     scene: string | undefined,
     count: number,
     imageUrl?: string,
+    channelId?: string,
   ): Promise<void> {
     const say = (content: string) => send({ content, allowedMentions: { parse: [] } });
     if (!scene) {
@@ -934,7 +942,7 @@ export class BotClient {
         return;
       }
       await say(ROLL_IMAGE_FALLBACK);
-      await this.rollMessage(say, undefined, imageUrl, count);
+      await this.rollMessage(say, undefined, imageUrl, count, channelId);
       return;
     }
     if (!this.rollStory) {
@@ -948,11 +956,14 @@ export class BotClient {
     }
     if (result.status === 'no-dynamic-body') {
       await say(ROLL_IMAGE_FALLBACK);
-      await this.rollMessage(say, scene, imageUrl, count);
+      await this.rollMessage(say, scene, imageUrl, count, channelId);
       return;
     }
     await send(rollBeatPayload(result.sessionId, result.beat));
-    if (result.closing) await send(rollClosingPayload(result.closing));
+    if (result.closing) {
+      await send(rollClosingPayload(result.closing));
+      if (channelId) await this.publishPromptActivity(channelId, result.closing.prompts ?? [], 'photoreal');
+    }
   }
 
   private async handleRollButton(interaction: ButtonInteraction): Promise<void> {
@@ -1038,10 +1049,18 @@ export class BotClient {
       }
       if (result.status === 'closed') {
         await send(rollClosingPayload(result.closing));
+        if (interaction.channelId) {
+          await this.publishPromptActivity(interaction.channelId, result.closing.prompts ?? [], 'photoreal');
+        }
         return;
       }
       await send(rollBeatPayload(match[1]!, result.beat));
-      if (result.closing) await send(rollClosingPayload(result.closing));
+      if (result.closing) {
+        await send(rollClosingPayload(result.closing));
+        if (interaction.channelId) {
+          await this.publishPromptActivity(interaction.channelId, result.closing.prompts ?? [], 'photoreal');
+        }
+      }
     } catch (error) {
       log('roll choice failed', { bot: this.bot.name, error: errorMessage(error) });
       await send({ content: 'The roll could not continue. Try again.', allowedMentions: { parse: [] } }).catch(
@@ -1141,7 +1160,12 @@ export class BotClient {
         const payload = rollBeatPayload(sessionId, update.beat);
         payload.components = update.closing ? [] : rollFlightButtons(sessionId);
         currentMessage = (await send(payload)) as Message;
-        if (update.closing) await send(rollClosingPayload(update.closing));
+        if (update.closing) {
+          await send(rollClosingPayload(update.closing));
+          if (interaction.channelId) {
+            await this.publishPromptActivity(interaction.channelId, update.closing.prompts ?? [], 'photoreal');
+          }
+        }
         return;
       }
       if (update.status === 'handback' && latestBeat) {
@@ -1386,7 +1410,7 @@ export class BotClient {
           }
           return interaction.followUp(payload);
         };
-        await this.startRollStory(send, interaction.user.id, scene, count, attachment?.url);
+        await this.startRollStory(send, interaction.user.id, scene, count, attachment?.url, interaction.channelId);
       });
       if (retryAfter !== null) {
         await interaction.reply({
@@ -2427,13 +2451,11 @@ export class BotClient {
           model: result.model,
           bytes: result.bytes.length,
         });
-        const channel = await this.client.channels.fetch(channelId);
-        if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-        await channel.send({
-          content: `Image prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`,
-          files: [{ attachment: result.bytes, name: `image.${result.extension}` }],
-          allowedMentions: { parse: [] },
-        });
+        await this.postRenderedImage(
+          channelId,
+          `Image prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`,
+          result,
+        );
       } catch (error) {
         log('image failed', { bot: this.bot.name, style: input.style ?? 'auto', error: errorMessage(error) });
         await this.sendChannelMessage(channelId, `image failed: ${errorMessage(error)}`).catch((sendError) =>
@@ -2442,6 +2464,20 @@ export class BotClient {
       }
     });
     if (blocked) await reply(imageBlockedMessage(blocked), true);
+  }
+
+  async postRenderedImage(
+    channelId: string,
+    content: string,
+    result: Pick<ImageResult, 'model' | 'extension' | 'bytes'>,
+  ): Promise<void> {
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+    await channel.send({
+      content,
+      files: [{ attachment: result.bytes, name: `image.${result.extension}` }],
+      allowedMentions: { parse: [] },
+    });
   }
 
   private async canGenerateMedia(channelId: string, reply: VideoReply): Promise<boolean> {
@@ -2532,7 +2568,11 @@ export class BotClient {
     if (ch?.isSendable()) await ch.sendTyping();
   }
 
-  async sendLaunch(channelId: string, app: { id: string; url: string }): Promise<void> {
+  async sendLaunch(
+    channelId: string,
+    app: { id: string; url: string },
+    content = 'Open the published app:',
+  ): Promise<void> {
     const ch = await this.client.channels.fetch(channelId);
     if (!ch?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
     let activities = false;
@@ -2546,7 +2586,24 @@ export class BotClient {
     }
     if (!activities) log('activity launch hidden', { bot: this.bot.name, appId: app.id, reason });
     const row = launchRow(app, activities);
-    await ch.send({ content: 'Open the published app:', components: [row], allowedMentions: { parse: [] } });
+    await ch.send({ content, components: [row], allowedMentions: { parse: [] } });
+  }
+
+  private async publishPromptActivity(channelId: string, prompts: string[], style: ImageStyle): Promise<void> {
+    const uniquePrompts = [...new Set(prompts.map((prompt) => prompt.trim()).filter(Boolean))].slice(0, 40);
+    if (!this.createPromptBook || uniquePrompts.length === 0) return;
+    try {
+      const app = await this.createPromptBook({
+        bot: this.bot.name,
+        channelId,
+        prompts: uniquePrompts,
+        style,
+      });
+      await this.setChannelApp?.(channelId, app.id);
+      await this.sendLaunch(channelId, app, 'Open prompts');
+    } catch (error) {
+      log('prompt book publish failed', { bot: this.bot.name, error: errorMessage(error) });
+    }
   }
 
   /** Sends chunks from `from` on. The nonce makes a retried chunk a no-op on Discord's side. */

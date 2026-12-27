@@ -36,6 +36,7 @@ export interface NotebookRoomNamespaceLike {
 export interface Env {
   BUCKET: R2Like;
   PUBLISH_TOKEN: string;
+  DISCO_URL: string;
   DISCORD_CLIENT_ID: string;
   ASSETS?: Fetcher;
   NOTEBOOK_ROOMS?: NotebookRoomNamespaceLike;
@@ -43,7 +44,9 @@ export interface Env {
 
 const MAX_APP_BYTES = 25 * 1024 * 1024;
 const MAX_CHANNEL_BODY_BYTES = 16 * 1024;
+const MAX_BOOK_BODY_BYTES = 1024;
 const APP_ID = /^[a-z0-9-]{1,80}$/;
+const BOOK_ID = /^[a-z0-9]{16,40}$/;
 const CHANNEL_ID = /^\d{1,25}$/;
 const BYTE_RANGE = /^bytes=(\d*)-(\d*)$/;
 const JSON_HEADERS = {
@@ -267,6 +270,46 @@ async function getChannel(env: Env, channelId: string): Promise<Response> {
   return json({ app: data.app });
 }
 
+async function proxyBook(request: Request, env: Env, pathname: string): Promise<Response> {
+  const parts = pathname.slice('/api/books/'.length).split('/');
+  const id = parts[0] ?? '';
+  if (!BOOK_ID.test(id) || (parts.length > 2) || (parts.length === 2 && parts[1] !== 'render')) {
+    return json({ error: 'invalid book id' }, 400);
+  }
+  const render = parts.length === 2;
+  const method = render ? 'POST' : 'GET';
+  if (request.method !== method) return methodNotAllowed(method);
+
+  let body: Uint8Array | undefined;
+  if (render) {
+    try {
+      body = await readBounded(request, MAX_BOOK_BODY_BYTES);
+    } catch (error) {
+      if (error instanceof BodyTooLarge) return json({ error: 'body too large' }, 413);
+      return json({ error: 'invalid request body' }, 400);
+    }
+  }
+
+  const headers = new Headers({ authorization: `Bearer ${env.PUBLISH_TOKEN}` });
+  const bookToken = request.headers.get('x-book-token');
+  if (bookToken !== null) headers.set('x-book-token', bookToken);
+  const contentType = request.headers.get('content-type');
+  if (body !== undefined && contentType) headers.set('content-type', contentType);
+  const suffix = render ? '/render' : '';
+  const bodyBuffer = body === undefined ? undefined : new ArrayBuffer(body.byteLength);
+  if (bodyBuffer && body !== undefined) new Uint8Array(bodyBuffer).set(body);
+  const upstream = await fetch(new URL(`/activity/books/${id}${suffix}`, env.DISCO_URL), {
+    method,
+    headers,
+    ...(bodyBuffer !== undefined ? { body: bodyBuffer } : {}),
+  });
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: upstream.headers,
+  });
+}
+
 async function serveShell(request: Request, env: Env): Promise<Response> {
   if (!env.ASSETS) return json({ error: 'shell unavailable' }, 500);
   const asset = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
@@ -376,6 +419,8 @@ export async function handle(request: Request, env: Env): Promise<Response> {
         forwardUrl.searchParams.set('appId', id);
         response = await stub.fetch(new Request(forwardUrl.toString(), request));
       }
+    } else if (pathname.startsWith('/api/books/')) {
+      response = await proxyBook(request, env, pathname);
     } else if (pathname.startsWith('/api/channels/')) {
       const channelId = pathname.slice('/api/channels/'.length);
       if (channelId.includes('/') || channelId === '') {

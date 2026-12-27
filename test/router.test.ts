@@ -375,9 +375,9 @@ describe('route', () => {
       anime: ['openart/kling-4-5-preview', 'kling/kling-4.5-preview'],
     });
     expect(loadFleet(path).defaults.image).toEqual({
-      photoreal: 'openart/muse-image-2',
-      pseudoreal: 'openart/wan2-7-image',
-      anime: 'openart/kling-image-4',
+      photoreal: ['openart/muse-image-2', 'openrouter/google/gemini-3-pro-image'],
+      pseudoreal: ['openart/wan2-7-image', 'openrouter/google/gemini-3.1-flash-image'],
+      anime: ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
     });
     expect(loadFleet(path).defaults.fallbacks).toEqual({
       planning: 'openrouter/~x-ai/grok-latest',
@@ -427,9 +427,32 @@ describe('route', () => {
     expect(() =>
       parseFleet({ ...base, defaults: { video: { anime: 'vendor/custom-model' } } }),
     ).toThrow('fleet: invalid video model "vendor/custom-model"');
+  });
+
+  it('validates image model provider prefixes and accepts strings or preference arrays', () => {
+    const base = { bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [] }] };
+    expect(parseFleet(base).defaults.image).toEqual({
+      photoreal: ['openart/muse-image-2', 'openrouter/google/gemini-3-pro-image'],
+      pseudoreal: ['openart/wan2-7-image', 'openrouter/google/gemini-3.1-flash-image'],
+      anime: ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
+    });
+    expect(
+      parseFleet({
+        ...base,
+        defaults: {
+          image: {
+            photoreal: 'openrouter/google/gemini-3-pro-image',
+            anime: ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
+          },
+        },
+      }).defaults.image,
+    ).toMatchObject({
+      photoreal: 'openrouter/google/gemini-3-pro-image',
+      anime: ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
+    });
     expect(() =>
-      parseFleet({ ...base, defaults: { image: { anime: 'openrouter/custom-model' } } }),
-    ).toThrow('fleet: invalid image model "openrouter/custom-model"');
+      parseFleet({ ...base, defaults: { image: { anime: 'vendor/custom-model' } } }),
+    ).toThrow('fleet: invalid image model "vendor/custom-model"');
   });
 
   it('rejects invalid and duplicate persona names and display names', () => {
