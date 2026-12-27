@@ -38,6 +38,7 @@ import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
 import { planLinearWrites } from './tools/linear-intent.js';
+import { LumaClient } from './tools/luma.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
@@ -118,6 +119,13 @@ const memoryService =
       });
 const gate = new ContextGate(rt, fleet, fetch, sheafService, memoryService);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
+const lumaConfig = fleet.integrations?.luma;
+const lumaClient = rt.lumaApiKey
+  ? new LumaClient(rt.lumaApiKey, {
+      calendarId: lumaConfig?.calendarId ?? rt.lumaCalendarId,
+      defaultTimezone: lumaConfig?.defaultTimezone,
+    })
+  : null;
 const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
 const researchRunner = rt.openrouterApiKey
   ? (subject: string, options?: ResearchOptions) =>
@@ -466,6 +474,7 @@ const bots = new Map(
       walletService,
       replySummarizer,
       memoryService,
+      lumaClient,
     );
     return [b.name, bot] as const;
   }),
@@ -856,6 +865,14 @@ const githubWebhook =
         notify: (content: string) => bots.get(firstBotName)!.notify(githubEventsChannelId, content),
       }
     : undefined;
+const lumaEventsChannelId = fleet.integrations?.luma?.eventsChannelId;
+const lumaWebhook =
+  rt.lumaWebhookSecret && lumaEventsChannelId
+    ? {
+        secret: rt.lumaWebhookSecret,
+        notify: (content: string) => bots.get(firstBotName)!.notify(lumaEventsChannelId, content),
+      }
+    : undefined;
 if (rt.httpToken || rt.hookToken || rt.appsToken) {
   httpServer = createHttpServer({
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
@@ -934,10 +951,12 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       memory: memoryService,
       sheaf: sheafService,
       publishEnsembleSurface,
+      luma: lumaClient,
       emote: bots.get(firstBotName)!,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
     ...(githubWebhook ? { githubWebhook } : {}),
+    ...(lumaWebhook ? { lumaWebhook } : {}),
   });
   httpServer.listen(rt.httpPort, rt.httpHost, () => log('http online', { host: rt.httpHost, port: rt.httpPort }));
 }

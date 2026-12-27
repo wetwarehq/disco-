@@ -89,12 +89,19 @@ export interface BotConfig {
   personas?: PersonaConfig[];
 }
 
+export interface LumaIntegrationConfig {
+  eventsChannelId?: string;
+  calendarId?: string;
+  defaultTimezone?: string;
+}
+
 export interface FleetConfig {
   bots: BotConfig[];
   integrations?: {
     specOwners?: string[];
     linear?: { eventsChannelId?: string; users?: Record<string, string> };
     github?: { eventsChannelId?: string; repos?: string[] };
+    luma?: LumaIntegrationConfig;
     ensemble?: EnsembleConfig;
     memory?: MemoryConfig;
     sheaf?: Partial<SheafConfig>;
@@ -123,6 +130,9 @@ export interface Runtime {
   githubWebhookSecret?: string;
   linearApiKey?: string;
   linearWebhookSecret?: string;
+  lumaApiKey?: string;
+  lumaCalendarId?: string;
+  lumaWebhookSecret?: string;
   openrouterApiKey?: string;
   alphaxivApiKey?: string;
   ledgerSigningKey?: string;
@@ -248,6 +258,31 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.ensemble.workspaceBackend" must be "docker" or "firecracker"');
   }
+  const lumaIntegration = r.integrations?.luma;
+  if (
+    lumaIntegration !== undefined &&
+    (!lumaIntegration || typeof lumaIntegration !== 'object' || Array.isArray(lumaIntegration))
+  ) {
+    throw new Error('fleet: "integrations.luma" must be an object');
+  }
+  if (
+    lumaIntegration?.eventsChannelId !== undefined &&
+    (typeof lumaIntegration.eventsChannelId !== 'string' || !/^\d{17,20}$/.test(lumaIntegration.eventsChannelId))
+  ) {
+    throw new Error('fleet: "integrations.luma.eventsChannelId" must be a Discord channel ID');
+  }
+  if (
+    lumaIntegration?.calendarId !== undefined &&
+    (typeof lumaIntegration.calendarId !== 'string' || !lumaIntegration.calendarId.trim())
+  ) {
+    throw new Error('fleet: "integrations.luma.calendarId" must be a non-empty string');
+  }
+  if (
+    lumaIntegration?.defaultTimezone !== undefined &&
+    (typeof lumaIntegration.defaultTimezone !== 'string' || !lumaIntegration.defaultTimezone.trim())
+  ) {
+    throw new Error('fleet: "integrations.luma.defaultTimezone" must be a non-empty IANA timezone');
+  }
   const memoryIntegration = r.integrations?.memory;
   if (
     memoryIntegration !== undefined &&
@@ -351,6 +386,7 @@ export function parseFleet(raw: unknown): FleetConfig {
           },
         }
       : {}),
+    ...(lumaIntegration !== undefined ? { luma: lumaIntegration } : {}),
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
     ...(memoryIntegration !== undefined ? { memory: memoryIntegration } : {}),
     ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
@@ -495,6 +531,9 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET,
     linearApiKey: env.LINEAR_API_KEY,
     linearWebhookSecret: env.LINEAR_WEBHOOK_SECRET,
+    lumaApiKey: env.LUMA_API_KEY,
+    lumaCalendarId: env.LUMA_CALENDAR_ID?.trim() || undefined,
+    lumaWebhookSecret: env.LUMA_WEBHOOK_SECRET,
     openrouterApiKey: env.OPENROUTER_API_KEY,
     alphaxivApiKey: env.ALPHAXIV_API_KEY,
     ledgerSigningKey: env.LEDGER_SIGNING_KEY,

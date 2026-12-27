@@ -21,6 +21,7 @@ Usage:
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
   disco wallet pay URL --channel ID
+  disco event <list|view|create|update|guests|invite|add-guest|guest-status|calendar> [event] [--name N] [--start S] [--end E] [--timezone TZ] [--location L] [--meeting-url U] [--description D] [--visibility V] [--capacity N] [--filter F] [--status S] [--emails E] [--email E] [--guest G] [--message M]
   disco memory <add|search|profile|forget|merge|root|stats> [namespace] [--text T] [--apply]
   disco emote <list|create|rename|delete|react|unreact|reactions> [--guild ID] [--name N] [--emoji E] [--url U] [--message ID] [--channel ID]
   disco [command] [arguments] [--md FILE]
@@ -78,6 +79,21 @@ source=
 repo=
 target=
 topic=
+event_name=
+event_start=
+event_end=
+event_timezone=
+event_location=
+event_meeting_url=
+event_visibility=
+event_capacity=
+event_filter=
+event_emails=
+event_email=
+event_guest=
+event_message=
+event_cursor=
+event_limit=
 memory_apply=0
 emote_guild=
 emote_name=
@@ -144,7 +160,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --description)
-      { [ "$command" = issue ] || [ "$command" = linear ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --description requires a value for issue or linear' >&2; exit 2; }
+      { [ "$command" = issue ] || [ "$command" = linear ] || [ "$command" = event ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --description requires a value for issue, linear, or event' >&2; exit 2; }
       description=$2
       linear_description=$2
       linear_description_set=1
@@ -155,10 +171,14 @@ while [ "$#" -gt 0 ]; do
       linear_text=$2
       shift 2
       ;;
-    --status|--assignee|--priority|--add-label|--remove-label|--title|--project|--cycle|--due|--estimate|--parent|--team|--label|--comment)
+    --status)
+      { [ "$command" = issue ] || [ "$command" = linear ] || [ "$command" = event ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --status requires a value for issue, linear, or event' >&2; exit 2; }
+      linear_status=$2
+      shift 2
+      ;;
+    --assignee|--priority|--add-label|--remove-label|--title|--project|--cycle|--due|--estimate|--parent|--team|--label|--comment)
       { [ "$command" = issue ] || [ "$command" = linear ]; } && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for issue or linear\n' "$1" >&2; exit 2; }
       case "$1" in
-        --status) linear_status=$2 ;;
         --assignee) linear_assignee=$2 ;;
         --priority) linear_priority=$2 ;;
         --add-label)
@@ -227,14 +247,46 @@ while [ "$#" -gt 0 ]; do
       topic=$2
       shift 2
       ;;
-    --guild|--name|--emoji|--url|--message)
+    --name|--message)
+      { [ "$command" = event ] || [ "$command" = emote ]; } && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for event or emote\n' "$1" >&2; exit 2; }
+      if [ "$command" = event ]; then
+        case "$1" in
+          --name) event_name=$2 ;;
+          --message) event_message=$2 ;;
+        esac
+      else
+        case "$1" in
+          --name) emote_name=$2 ;;
+          --message) emote_message=$2 ;;
+        esac
+      fi
+      shift 2
+      ;;
+    --start|--end|--timezone|--location|--meeting-url|--visibility|--capacity|--filter|--emails|--email|--guest|--cursor|--limit)
+      [ "$command" = event ] && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for event\n' "$1" >&2; exit 2; }
+      case "$1" in
+        --start) event_start=$2 ;;
+        --end) event_end=$2 ;;
+        --timezone) event_timezone=$2 ;;
+        --location) event_location=$2 ;;
+        --meeting-url) event_meeting_url=$2 ;;
+        --visibility) event_visibility=$2 ;;
+        --capacity) event_capacity=$2 ;;
+        --filter) event_filter=$2 ;;
+        --emails) event_emails=$2 ;;
+        --email) event_email=$2 ;;
+        --guest) event_guest=$2 ;;
+        --cursor) event_cursor=$2 ;;
+        --limit) event_limit=$2 ;;
+      esac
+      shift 2
+      ;;
+    --guild|--emoji|--url)
       [ "$command" = emote ] && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for emote\n' "$1" >&2; exit 2; }
       case "$1" in
         --guild) emote_guild=$2 ;;
-        --name) emote_name=$2 ;;
         --emoji) emote_emoji=$2 ;;
         --url) emote_url=$2 ;;
-        --message) emote_message=$2 ;;
       esac
       shift 2
       ;;
@@ -310,6 +362,15 @@ case "$command" in
       start|list) [ "$positional_count" -le 2 ] || { usage >&2; exit 2; } ;;
       status|stop|pad-read|pad-append) [ "$positional_count" -eq 2 ] || { usage >&2; exit 2; } ;;
       *) printf 'disco: unknown ensemble operation: %s\n' "$positional_one" >&2; exit 2 ;;
+    esac
+    expected_count=$positional_count
+    ;;
+  event)
+    [ "$positional_count" -ge 1 ] && [ "$positional_count" -le 2 ] || { usage >&2; exit 2; }
+    case "$positional_one" in
+      list|calendar|create) [ "$positional_count" -eq 1 ] || { usage >&2; exit 2; } ;;
+      view|update|guests|invite|add-guest|guest-status) [ "$positional_count" -eq 2 ] || { usage >&2; exit 2; } ;;
+      *) printf 'disco: unknown event operation: %s\n' "$positional_one" >&2; exit 2 ;;
     esac
     expected_count=$positional_count
     ;;
@@ -440,6 +501,27 @@ case "$command" in
     [ "$positional_count" -lt 2 ] || append_arg room "$positional_two"
     [ -z "$topic" ] || append_arg topic "$topic"
     [ -z "$linear_text" ] || append_arg text "$linear_text"
+    ;;
+  event)
+    append_arg op "$positional_one"
+    [ "$positional_count" -lt 2 ] || append_arg event "$positional_two"
+    [ -z "$event_name" ] || append_arg name "$event_name"
+    [ -z "$event_start" ] || append_arg start "$event_start"
+    [ -z "$event_end" ] || append_arg end "$event_end"
+    [ -z "$event_timezone" ] || append_arg timezone "$event_timezone"
+    [ -z "$event_location" ] || append_arg location "$event_location"
+    [ -z "$event_meeting_url" ] || append_arg meetingUrl "$event_meeting_url"
+    [ -z "$description" ] || append_arg description "$description"
+    [ -z "$event_visibility" ] || append_arg visibility "$event_visibility"
+    [ -z "$event_capacity" ] || append_json_arg capacity "$event_capacity"
+    [ -z "$event_filter" ] || append_arg filter "$event_filter"
+    [ -z "$linear_status" ] || append_arg status "$linear_status"
+    [ -z "$event_emails" ] || append_arg emails "$event_emails"
+    [ -z "$event_email" ] || append_arg email "$event_email"
+    [ -z "$event_guest" ] || append_arg guest "$event_guest"
+    [ -z "$event_message" ] || append_arg message "$event_message"
+    [ -z "$event_cursor" ] || append_arg cursor "$event_cursor"
+    [ -z "$event_limit" ] || append_json_arg limit "$event_limit"
     ;;
   memory)
     append_arg op "$positional_one"

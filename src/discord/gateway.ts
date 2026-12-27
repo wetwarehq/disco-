@@ -42,6 +42,20 @@ import {
   formatWriteResult,
 } from '../tools/linear-ops.js';
 import type { LinearIntentOp } from '../tools/linear-intent.js';
+import {
+  LumaApiError,
+  LumaClient,
+  LumaResolveError,
+  formatCalendarInfo,
+  formatEventDetail,
+  formatEventList,
+  formatGuestList,
+  parseEmailList,
+  type LumaEventFilter,
+  type LumaGuestListStatus,
+  type LumaGuestStatus,
+  type LumaVisibility,
+} from '../tools/luma.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/wallet/index.js';
 import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
@@ -629,6 +643,7 @@ export class BotClient {
     private wallet: WalletService | null = null,
     private replySummarizer: ReplySummarizer | null = null,
     private memory: MemoryService | null = null,
+    private luma: LumaClient | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -1633,6 +1648,142 @@ export class BotClient {
     return null;
   }
 
+  private async handleEventCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!this.luma) {
+      await interaction.reply({
+        content: 'Luma is not configured on this fleet (set LUMA_API_KEY).',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const sub = interaction.options.getSubcommand();
+    const isWrite = sub === 'create' || sub === 'update' || sub === 'invite' || sub === 'add-guest' || sub === 'guest-status';
+    if (isWrite && !interaction.guildId) {
+      await interaction.reply({
+        content: 'Luma write commands are disabled in DM temp mode. Run `/event` in a server channel.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    const ephemeral = sub === 'guests' || sub === 'view';
+    await interaction.deferReply({ ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}) });
+    const replyText = async (text: string) => {
+      const parts = chunk(text, DISCORD_LIMIT);
+      await interaction.editReply({ content: parts[0] ?? 'Done.', allowedMentions: { parse: [] } });
+      for (const part of parts.slice(1)) {
+        await interaction.followUp({
+          content: part,
+          ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+          allowedMentions: { parse: [] },
+        });
+      }
+    };
+    try {
+      if (sub === 'list') {
+        const filter = (interaction.options.getString('filter') as LumaEventFilter | null) ?? 'upcoming';
+        const limit = interaction.options.getInteger('limit') ?? 15;
+        const cursor = interaction.options.getString('cursor')?.trim() || undefined;
+        const result = await this.luma.listEvents({ filter, limit, cursor });
+        const label =
+          filter === 'past' ? 'Past events' : filter === 'all' ? 'All events' : 'Upcoming events';
+        const footer = result.hasMore && result.nextCursor ? `\n\n_More events available — pass \`cursor: ${result.nextCursor}\`._` : '';
+        await replyText(`${formatEventList(result.entries, label)}${footer}`);
+        return;
+      }
+      if (sub === 'view') {
+        const ref = interaction.options.getString('event', true);
+        const event = await this.luma.getEvent(ref);
+        await replyText(formatEventDetail(event));
+        return;
+      }
+      if (sub === 'calendar') {
+        const calendar = await this.luma.getCalendar();
+        await replyText(formatCalendarInfo(calendar));
+        return;
+      }
+      if (sub === 'create') {
+        const event = await this.luma.createEvent({
+          name: interaction.options.getString('name', true),
+          startAt: interaction.options.getString('start', true),
+          endAt: interaction.options.getString('end') ?? undefined,
+          timezone: interaction.options.getString('timezone') ?? undefined,
+          location: interaction.options.getString('location') ?? undefined,
+          meetingUrl: interaction.options.getString('meeting-url') ?? undefined,
+          description: interaction.options.getString('description') ?? undefined,
+          visibility: (interaction.options.getString('visibility') as LumaVisibility | null) ?? undefined,
+          maxCapacity: interaction.options.getInteger('capacity') ?? undefined,
+        });
+        await replyText(`Created Luma event:\n\n${formatEventDetail(event)}`);
+        return;
+      }
+      if (sub === 'update') {
+        const ref = interaction.options.getString('event', true);
+        const event = await this.luma.updateEvent(ref, {
+          name: interaction.options.getString('name') ?? undefined,
+          startAt: interaction.options.getString('start') ?? undefined,
+          endAt: interaction.options.getString('end') ?? undefined,
+          timezone: interaction.options.getString('timezone') ?? undefined,
+          location: interaction.options.getString('location') ?? undefined,
+          meetingUrl: interaction.options.getString('meeting-url') ?? undefined,
+          description: interaction.options.getString('description') ?? undefined,
+          visibility: (interaction.options.getString('visibility') as LumaVisibility | null) ?? undefined,
+          maxCapacity: interaction.options.getInteger('capacity') ?? undefined,
+        });
+        await replyText(`Updated Luma event:\n\n${formatEventDetail(event)}`);
+        return;
+      }
+      if (sub === 'guests') {
+        const ref = interaction.options.getString('event', true);
+        const status = (interaction.options.getString('status') as LumaGuestListStatus | null) ?? undefined;
+        const limit = interaction.options.getInteger('limit') ?? 25;
+        const cursor = interaction.options.getString('cursor')?.trim() || undefined;
+        const result = await this.luma.listGuests(ref, { status, limit, cursor });
+        const footer = result.hasMore && result.nextCursor ? `\n\n_More guests available — pass \`cursor: ${result.nextCursor}\`._` : '';
+        await replyText(`${formatGuestList(result.entries, result.eventId)}${footer}`);
+        return;
+      }
+      if (sub === 'invite') {
+        const ref = interaction.options.getString('event', true);
+        const emails = parseEmailList(interaction.options.getString('emails', true));
+        const message = interaction.options.getString('message') ?? undefined;
+        const result = await this.luma.inviteGuests(ref, emails, { message });
+        const skippedNote = result.skipped.length ? ` (${result.skipped.length} skipped)` : '';
+        await replyText(`Sent ${result.invited} Luma invite(s) for \`${result.eventId}\`${skippedNote}.`);
+        return;
+      }
+      if (sub === 'add-guest') {
+        const ref = interaction.options.getString('event', true);
+        const email = parseEmailList(interaction.options.getString('email', true))[0]!.email;
+        const name = interaction.options.getString('name')?.trim() || undefined;
+        const status = (interaction.options.getString('status') as 'approved' | 'pending_approval' | 'waitlist' | null) ?? undefined;
+        const result = await this.luma.addGuests(ref, [{ email, name }], { approvalStatus: status });
+        const skippedNote = result.skipped.length ? ` (skipped: ${result.skipped[0]?.reason ?? 'blocked/unsubscribed'})` : '';
+        await replyText(`Added ${email.replace(/@/g, '@\u200b')} to \`${result.eventId}\`${skippedNote}.`);
+        return;
+      }
+      if (sub === 'guest-status') {
+        const ref = interaction.options.getString('event', true);
+        const guest = interaction.options.getString('guest', true);
+        const status = interaction.options.getString('status', true) as LumaGuestStatus;
+        const message = interaction.options.getString('message') ?? undefined;
+        const result = await this.luma.updateGuestStatus(ref, guest, status, { message });
+        await replyText(`Updated guest \`${result.guest.replace(/@/g, '@\u200b')}\` on \`${result.eventId}\` → **${result.status}**.`);
+        return;
+      }
+      await replyText(`Unknown /event subcommand: ${sub}`);
+    } catch (error) {
+      if (error instanceof LumaResolveError || error instanceof LumaApiError) {
+        await replyText(error.message);
+        return;
+      }
+      log('event command failed', { bot: this.bot.name, sub, error: errorMessage(error) });
+      await replyText('Luma request failed.');
+    }
+  }
+
+
   private async handleMemoryCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     if (!this.memory) {
       await interaction.reply({ content: 'Memory is not configured.', flags: MessageFlags.Ephemeral });
@@ -2218,6 +2369,11 @@ export class BotClient {
 
     if (interaction.commandName === 'analyse') {
       await this.handleAnalyseCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === 'event') {
+      await this.handleEventCommand(interaction);
       return;
     }
 

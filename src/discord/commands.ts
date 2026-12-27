@@ -233,6 +233,186 @@ export const COMMANDS = [
     .addSubcommand((sub) => sub.setName('status').setDescription('Show your linked wallet'))
     .addSubcommand((sub) => sub.setName('disconnect').setDescription('Unlink your wallet')),
   new SlashCommandBuilder()
+    .setName('event')
+    .setDescription('Manage Luma events and guests')
+    .addSubcommand((sub) =>
+      sub
+        .setName('list')
+        .setDescription('List Luma calendar events')
+        .addStringOption((o) =>
+          o
+            .setName('filter')
+            .setDescription('Which events to show (default: upcoming)')
+            .addChoices(
+              { name: 'Upcoming', value: 'upcoming' },
+              { name: 'Past', value: 'past' },
+              { name: 'All', value: 'all' },
+            ),
+        )
+        .addIntegerOption((o) =>
+          o.setName('limit').setDescription('Maximum events to show (1-25)').setMinValue(1).setMaxValue(25),
+        )
+        .addStringOption((o) =>
+          o.setName('cursor').setDescription('Pagination cursor for next page').setMaxLength(200),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('view')
+        .setDescription('View details for a Luma event')
+        .addStringOption((o) =>
+          o.setName('event').setDescription('Event ID (evt-...), slug, or Luma URL').setRequired(true).setMaxLength(300),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('create')
+        .setDescription('Create a new Luma event')
+        .addStringOption((o) => o.setName('name').setDescription('Event title').setRequired(true).setMaxLength(200))
+        .addStringOption((o) =>
+          o
+            .setName('start')
+            .setDescription('Start time (YYYY-MM-DD HH:MM or ISO 8601)')
+            .setRequired(true)
+            .setMaxLength(64),
+        )
+        .addStringOption((o) =>
+          o.setName('end').setDescription('End time (YYYY-MM-DD HH:MM or ISO 8601)').setMaxLength(64),
+        )
+        .addStringOption((o) =>
+          o.setName('timezone').setDescription('IANA timezone (default: Australia/Sydney)').setMaxLength(64),
+        )
+        .addStringOption((o) => o.setName('location').setDescription('In-person address').setMaxLength(300))
+        .addStringOption((o) => o.setName('meeting-url').setDescription('Online meeting URL').setMaxLength(300))
+        .addStringOption((o) => o.setName('description').setDescription('Markdown description').setMaxLength(4000))
+        .addStringOption((o) =>
+          o
+            .setName('visibility')
+            .setDescription('Event visibility')
+            .addChoices(
+              { name: 'Public', value: 'public' },
+              { name: 'Members only', value: 'members-only' },
+              { name: 'Private', value: 'private' },
+            ),
+        )
+        .addIntegerOption((o) => o.setName('capacity').setDescription('Max guest capacity').setMinValue(1)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('update')
+        .setDescription('Update an existing Luma event')
+        .addStringOption((o) =>
+          o.setName('event').setDescription('Event ID (evt-...), slug, or Luma URL').setRequired(true).setMaxLength(300),
+        )
+        .addStringOption((o) => o.setName('name').setDescription('New event title').setMaxLength(200))
+        .addStringOption((o) =>
+          o.setName('start').setDescription('New start time (YYYY-MM-DD HH:MM or ISO 8601)').setMaxLength(64),
+        )
+        .addStringOption((o) =>
+          o.setName('end').setDescription('New end time (YYYY-MM-DD HH:MM or ISO 8601)').setMaxLength(64),
+        )
+        .addStringOption((o) => o.setName('timezone').setDescription('IANA timezone').setMaxLength(64))
+        .addStringOption((o) => o.setName('location').setDescription('In-person address').setMaxLength(300))
+        .addStringOption((o) => o.setName('meeting-url').setDescription('Online meeting URL').setMaxLength(300))
+        .addStringOption((o) => o.setName('description').setDescription('Markdown description').setMaxLength(4000))
+        .addStringOption((o) =>
+          o
+            .setName('visibility')
+            .setDescription('Event visibility')
+            .addChoices(
+              { name: 'Public', value: 'public' },
+              { name: 'Members only', value: 'members-only' },
+              { name: 'Private', value: 'private' },
+            ),
+        )
+        .addIntegerOption((o) => o.setName('capacity').setDescription('Max guest capacity').setMinValue(1)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('guests')
+        .setDescription('List guests for a Luma event')
+        .addStringOption((o) =>
+          o.setName('event').setDescription('Event ID (evt-...), slug, or Luma URL').setRequired(true).setMaxLength(300),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('status')
+            .setDescription('Filter by approval status')
+            .addChoices(
+              { name: 'Approved (Going)', value: 'approved' },
+              { name: 'Pending approval', value: 'pending_approval' },
+              { name: 'Waitlist', value: 'waitlist' },
+              { name: 'Invited', value: 'invited' },
+              { name: 'Declined', value: 'declined' },
+            ),
+        )
+        .addIntegerOption((o) =>
+          o.setName('limit').setDescription('Maximum guests to show (1-50)').setMinValue(1).setMaxValue(50),
+        )
+        .addStringOption((o) =>
+          o.setName('cursor').setDescription('Pagination cursor for next page').setMaxLength(200),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('invite')
+        .setDescription('Send Luma invites to one or more emails')
+        .addStringOption((o) =>
+          o.setName('event').setDescription('Event ID (evt-...), slug, or Luma URL').setRequired(true).setMaxLength(300),
+        )
+        .addStringOption((o) =>
+          o.setName('emails').setDescription('Comma-separated email addresses').setRequired(true).setMaxLength(1000),
+        )
+        .addStringOption((o) =>
+          o.setName('message').setDescription('Optional personal invite note (max 200 chars)').setMaxLength(200),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('add-guest')
+        .setDescription('Add a guest directly to a Luma event')
+        .addStringOption((o) =>
+          o.setName('event').setDescription('Event ID (evt-...), slug, or Luma URL').setRequired(true).setMaxLength(300),
+        )
+        .addStringOption((o) => o.setName('email').setDescription('Guest email').setRequired(true).setMaxLength(254))
+        .addStringOption((o) => o.setName('name').setDescription('Guest name').setMaxLength(120))
+        .addStringOption((o) =>
+          o
+            .setName('status')
+            .setDescription('Initial approval status (default: approved)')
+            .addChoices(
+              { name: 'Approved (Going)', value: 'approved' },
+              { name: 'Pending approval', value: 'pending_approval' },
+              { name: 'Waitlist', value: 'waitlist' },
+            ),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('guest-status')
+        .setDescription('Approve, decline, or waitlist a Luma guest')
+        .addStringOption((o) =>
+          o.setName('event').setDescription('Event ID (evt-...), slug, or Luma URL').setRequired(true).setMaxLength(300),
+        )
+        .addStringOption((o) =>
+          o.setName('guest').setDescription('Guest ID (gst-...) or email').setRequired(true).setMaxLength(254),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('status')
+            .setDescription('New guest status')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Approved (Going)', value: 'approved' },
+              { name: 'Declined', value: 'declined' },
+              { name: 'Pending approval', value: 'pending_approval' },
+              { name: 'Waitlist', value: 'waitlist' },
+            ),
+        )
+        .addStringOption((o) => o.setName('message').setDescription('Optional note emailed to guest').setMaxLength(500)),
+    )
+    .addSubcommand((sub) => sub.setName('calendar').setDescription('Show connected Luma calendar info')),
+  new SlashCommandBuilder()
     .setName('memory')
     .setDescription('Join-semilattice DAH memory graph (add, search, profile, forget, root)')
     .addSubcommand((subcommand) =>
