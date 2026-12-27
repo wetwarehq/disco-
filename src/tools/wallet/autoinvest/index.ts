@@ -115,6 +115,11 @@ export class AutoInvestService {
     return this.store.autoState(ALL).paused;
   }
 
+  /** Whether all scheduled buying is paused, or a ticker is halted after an unconfirmed swap. */
+  get held(): boolean {
+    return this.paused || [...this.targets.values()].some((target) => target.auto && this.store.autoState(target.ticker).paused);
+  }
+
   /** Stops or restarts scheduled buying; restarting also clears a ticker halted by an unconfirmed swap. */
   setPaused(paused: boolean, userId: string): void {
     assertWalletUser(userId, this.allowedUsers);

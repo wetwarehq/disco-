@@ -248,7 +248,7 @@ function investButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
 /** A Pause or Resume button under the invest status, when anything is bought on a schedule. */
 function scheduleButtons(autoinvest: AutoInvestService): ActionRowBuilder<ButtonBuilder>[] {
   if (!autoinvest.scheduled) return [];
-  const button = autoinvest.paused
+  const button = autoinvest.held
     ? new ButtonBuilder().setCustomId('invest:resume').setLabel('Resume scheduled buying').setStyle(ButtonStyle.Success)
     : new ButtonBuilder().setCustomId('invest:pause').setLabel('Pause scheduled buying').setStyle(ButtonStyle.Secondary);
   return [new ActionRowBuilder<ButtonBuilder>().addComponents(button)];

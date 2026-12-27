@@ -197,6 +197,7 @@ describe('scheduled autoinvest', () => {
     const [result] = await invest.tick(HOUR * 1000);
     expect(result!.record.status).toBe('uncertain');
     expect(invest.formatResult(result!)).toContain('Scheduled buying of DCA is paused');
+    expect(invest).toMatchObject({ paused: false, held: true });
     expect(await invest.tick(HOUR * 2000)).toEqual([]);
     invest.setPaused(false, USER);
     expect(await invest.tick(HOUR * 2000)).toHaveLength(1);
