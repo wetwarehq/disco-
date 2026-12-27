@@ -109,10 +109,20 @@ function runParseChild(
   const pages = clampInteger(opts.pages, 8, 1, 20);
   const timeoutMs = positiveOption(opts.timeoutMs, 30_000);
   const maxOutputBytes = positiveOption(opts.maxOutputBytes, 1_000_000);
-  const entry = opts.entry ?? fileURLToPath(new URL('./parse-cli.js', import.meta.url));
+  const isTypeScriptEntry = import.meta.url.endsWith('.ts');
+  const entry =
+    opts.entry ??
+    fileURLToPath(new URL(isTypeScriptEntry ? './parse-cli.ts' : './parse-cli.js', import.meta.url));
   const spawnFn = opts.spawnFn ?? spawn;
   const childEnv = { PATH: process.env.PATH ?? '' };
-  const args = ['--max-old-space-size=256', entry, url, '--pages', String(pages)];
+  const args = [
+    '--max-old-space-size=256',
+    ...(isTypeScriptEntry ? ['--import', 'tsx'] : []),
+    entry,
+    url,
+    '--pages',
+    String(pages),
+  ];
 
   return new Promise<ParseResult>((resolve, reject) => {
     let child: ChildProcess;

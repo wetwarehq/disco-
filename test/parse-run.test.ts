@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   contextFileName,
@@ -64,10 +65,35 @@ describe('parse subprocess', () => {
       { env: NodeJS.ProcessEnv; stdio: unknown },
     ];
     expect(calls[0]?.[0]).toBe(process.execPath);
-    expect(args).toEqual(['--max-old-space-size=256', '/fixture/parse-cli.js', 'https://example.com/', '--pages', '20']);
+    expect(args).toEqual([
+      '--max-old-space-size=256',
+      '--import',
+      'tsx',
+      '/fixture/parse-cli.js',
+      'https://example.com/',
+      '--pages',
+      '20',
+    ]);
     expect(options.env).toEqual({ PATH: process.env.PATH ?? '' });
     expect(Object.keys(options.env)).toEqual(['PATH']);
     expect(options.stdio).toEqual(['ignore', 'pipe', 'pipe']);
+  });
+
+  it('uses the TypeScript parser entry and tsx loader in development', async () => {
+    const { spawnFn } = spawnStub(JSON.stringify(result));
+    await parseUrl('https://example.com/', { spawnFn });
+
+    const calls = (spawnFn as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const [, args] = calls[0] as unknown as [string, string[]];
+    expect(args).toEqual([
+      '--max-old-space-size=256',
+      '--import',
+      'tsx',
+      fileURLToPath(new URL('../src/tools/parse-cli.ts', import.meta.url)),
+      'https://example.com/',
+      '--pages',
+      '8',
+    ]);
   });
 
   it('kills the child with SIGKILL on timeout and oversized stdout', async () => {
