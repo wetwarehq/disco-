@@ -110,6 +110,16 @@ function removeCodeFile(path: string): void {
   }
 }
 
+function consumeCodeFile(path: string): boolean {
+  try {
+    unlinkSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 function sendHtml(res: ServerResponse, status: number, content: string): void {
   res.writeHead(status, SECURITY_HEADERS);
   res.end(content);
@@ -255,6 +265,10 @@ export async function handleSetupRequest(req: IncomingMessage, res: ServerRespon
       const value = raw.trim();
       if (value) values.set(key, value);
     }
+    if (!consumeCodeFile(deps.codeFile)) {
+      sendHtml(res, 403, failureHtml(403));
+      return;
+    }
     if (deps.openbao) {
       await sealIntoOpenBao(deps.openbao, Object.fromEntries(values));
     } else if (deps.keystoreFile && existsSync(deps.keystoreFile)) {
@@ -262,7 +276,6 @@ export async function handleSetupRequest(req: IncomingMessage, res: ServerRespon
     } else {
       mergeSecrets(deps.secretsFile, values);
     }
-    removeCodeFile(deps.codeFile);
     sendHtml(res, 200, messageHtml(`Saved: ${[...values.keys()].join(', ')}`));
   } catch (error) {
     const status = error instanceof SetupRequestError ? error.status : 500;
