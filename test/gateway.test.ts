@@ -2770,7 +2770,7 @@ describe('media permissions', () => {
     vi.restoreAllMocks();
   });
 
-  it.each(['video', 'image'] as const)('stops %s generation when guild permissions are missing', async (kind) => {
+  it('stops video generation when guild permissions are missing', async () => {
     const video = vi.fn();
     const image = vi.fn();
     client = new BotClient(
@@ -2801,16 +2801,9 @@ describe('media permissions', () => {
         acknowledge: () => Promise<unknown>,
         reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
       ) => Promise<void>;
-      runImageRequest: (
-        userId: string,
-        input: { text: string },
-        channelId: string,
-        acknowledge: () => Promise<unknown>,
-        reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
-      ) => Promise<void>;
     };
 
-    await internals[kind === 'video' ? 'runVideoRequest' : 'runImageRequest'](
+    await internals.runVideoRequest(
       'user-1',
       { text: 'a small blue bird' },
       'channel-1',
@@ -2840,11 +2833,14 @@ describe('media permissions', () => {
     );
     Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
     const send = vi.fn().mockResolvedValue(undefined);
+    const permissions = {
+      has: vi.fn((permission: bigint) => permission !== PermissionFlagsBits.AttachFiles),
+    };
     const channel = {
       isDMBased: () => false,
       isThread: () => false,
       isSendable: () => true,
-      permissionsFor: vi.fn(() => ({ has: vi.fn(() => true) })),
+      permissionsFor: vi.fn(() => permissions),
       send,
     };
     vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
@@ -2867,6 +2863,8 @@ describe('media permissions', () => {
     );
 
     expect(image).toHaveBeenCalledWith({ text: 'a blue bird' });
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessages);
+    expect(permissions.has).not.toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
     expect(send).toHaveBeenCalledWith({
       content: 'Midjourney prompt (anime):\n```\na blue bird --niji --ar 16:9\n```',
       allowedMentions: { parse: [] },

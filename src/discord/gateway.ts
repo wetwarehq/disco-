@@ -3401,7 +3401,7 @@ export class BotClient {
       await reply('image needs OPENROUTER_API_KEY', true);
       return;
     }
-    if (!(await this.canGenerateMedia(channelId, reply))) return;
+    if (!(await this.canGenerateMedia(channelId, reply, false))) return;
     const blocked = await this.runImageGuard(userId, async () => {
       await acknowledge();
       try {
@@ -3437,7 +3437,11 @@ export class BotClient {
     });
   }
 
-  private async canGenerateMedia(channelId: string, reply: VideoReply): Promise<boolean> {
+  private async canGenerateMedia(
+    channelId: string,
+    reply: VideoReply,
+    needsAttachments = true,
+  ): Promise<boolean> {
     let channel;
     try {
       channel = await this.client.channels.fetch(channelId);
@@ -3454,11 +3458,14 @@ export class BotClient {
         : null;
     if (
       permissions?.has(sendPermission) &&
-      permissions.has(PermissionFlagsBits.AttachFiles)
+      (!needsAttachments || permissions.has(PermissionFlagsBits.AttachFiles))
     ) {
       return true;
     }
-    await reply('I need Attach Files permission here', true);
+    await reply(
+      needsAttachments ? 'I need Attach Files permission here' : 'I need Send Messages permission here',
+      true,
+    );
     return false;
   }
 
