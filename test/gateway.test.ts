@@ -55,6 +55,56 @@ describe('voiceCommand', () => {
   });
 });
 
+describe('recurse thread fallback', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it.each(['startThread', 'attachment'] as const)('posts chunked plain spec messages when %s fails', async (failure) => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const spec = 'spec content '.repeat(500);
+    const threadSend = vi.fn(async (options: unknown) => {
+      if (failure === 'attachment' && 'files' in (options as object)) {
+        throw new Error('attachment denied');
+      }
+    });
+    const thread = { id: 'created-thread', send: threadSend };
+    const startThread = vi.fn(async () => {
+      if (failure === 'startThread') throw new Error('threads denied');
+      return thread;
+    });
+    const message = { startThread };
+    const channelSend = vi.fn(async (options: unknown) => {
+      if ((options as { content?: string }).content === 'header') return message;
+      return {};
+    });
+    const channel = {
+      id: 'source-channel',
+      isTextBased: () => true,
+      isDMBased: () => false,
+      isThread: () => false,
+      send: channelSend,
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+
+    const result = await client.startRecurseThread('source-channel', 'recurse-skills', 'header', spec);
+
+    expect(result.channelId).toBe('source-channel');
+    expect(startThread).toHaveBeenCalledOnce();
+    const fallback = channelSend.mock.calls
+      .slice(1)
+      .map(([options]) => (options as { content?: string }).content);
+    expect(fallback).toEqual(chunk(spec, DISCORD_LIMIT));
+    expect(fallback.every((part) => typeof part === 'string' && part.length <= DISCORD_LIMIT)).toBe(true);
+    await result.send('follow-up');
+    expect(channelSend).toHaveBeenLastCalledWith({ content: 'follow-up', allowedMentions: { parse: [] } });
+  });
+});
+
 describe('temp mode ingress', () => {
   const clients: BotClient[] = [];
 

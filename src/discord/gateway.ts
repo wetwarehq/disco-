@@ -1458,33 +1458,51 @@ export class BotClient {
   async startRecurseThread(channelId: string, name: string, header: string, spec: string): Promise<RecurseThread> {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel || !channel.isTextBased() || channel.isDMBased()) throw new Error('channel unavailable');
-    let thread: RecurseThread;
+    const sourceThread: RecurseThread = {
+      channelId: channel.id,
+      send: async (content: string) => {
+        await channel.send({ content, allowedMentions: { parse: [] } });
+      },
+    };
+    const postSpecToChannel = async (): Promise<RecurseThread> => {
+      for (const part of chunk(spec, DISCORD_LIMIT)) {
+        await channel.send({ content: part, allowedMentions: { parse: [] } });
+      }
+      return sourceThread;
+    };
     if (channel.isThread()) {
-      thread = {
-        channelId: channel.id,
-        send: async (content: string) => {
-          await channel.send({ content, allowedMentions: { parse: [] } });
-        },
-      };
-      await channel.send({
-        files: [{ attachment: Buffer.from(spec, 'utf8'), name: 'spec.md' }],
-        allowedMentions: { parse: [] },
-      });
-      return thread;
+      try {
+        await channel.send({
+          files: [{ attachment: Buffer.from(spec, 'utf8'), name: 'spec.md' }],
+          allowedMentions: { parse: [] },
+        });
+        return sourceThread;
+      } catch {
+        return postSpecToChannel();
+      }
     }
     const message = await channel.send({ content: header, allowedMentions: { parse: [] } });
-    const created = await message.startThread({ name: name.slice(0, 100), autoArchiveDuration: 1440 });
-    thread = {
+    let created: Awaited<ReturnType<typeof message.startThread>>;
+    try {
+      created = await message.startThread({ name: name.slice(0, 100), autoArchiveDuration: 1440 });
+    } catch {
+      return postSpecToChannel();
+    }
+    const thread: RecurseThread = {
       channelId: created.id,
       send: async (content: string) => {
         await created.send({ content, allowedMentions: { parse: [] } });
       },
     };
-    await created.send({
-      files: [{ attachment: Buffer.from(spec, 'utf8'), name: 'spec.md' }],
-      allowedMentions: { parse: [] },
-    });
-    return thread;
+    try {
+      await created.send({
+        files: [{ attachment: Buffer.from(spec, 'utf8'), name: 'spec.md' }],
+        allowedMentions: { parse: [] },
+      });
+      return thread;
+    } catch {
+      return postSpecToChannel();
+    }
   }
 
   notify(channelId: string, content: string): Promise<void> {
