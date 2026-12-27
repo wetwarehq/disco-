@@ -41,6 +41,7 @@ describe('research agent tools', () => {
     expect(calls.some((url) => url.startsWith('https://export.arxiv.org/'))).toBe(true);
     expect(calls).toContain(ALPHAXIV_URL);
     expect(result).toContain('&lt;turn-context>');
+    expect(result).toContain('[arXiv 2401.12345] A paper (2024-01-02)');
     expect(result.length).toBeLessThanOrEqual(8_020);
   });
 
