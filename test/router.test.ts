@@ -102,6 +102,16 @@ describe('route', () => {
     expect(() => parseFleet({ ...base, integrations: { linear: { eventsChannelId: 123 } } })).toThrow(
       'eventsChannelId',
     );
+    expect(
+      parseFleet({ ...base, integrations: { linear: { users: { 'discord-1': 'micah@example.test' } } } }).integrations
+        ?.linear,
+    ).toEqual({ users: { 'discord-1': 'micah@example.test' } });
+    expect(() => parseFleet({ ...base, integrations: { linear: { users: ['micah'] } } })).toThrow(
+      'integrations.linear.users',
+    );
+    expect(() => parseFleet({ ...base, integrations: { linear: { users: { 'discord-1': 123 } } } })).toThrow(
+      'integrations.linear.users',
+    );
   });
 
   it('parses GitHub event and repository integration settings', () => {
