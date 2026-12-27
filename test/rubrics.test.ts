@@ -184,6 +184,32 @@ describe('resolveTarget', () => {
     await expect(resolveTarget('GPT-4', { linear: empty as never })).resolves.toEqual(expected);
   });
 
+  it('parses ordinary URL targets as pages and carries context through scoring', async () => {
+    const parsed = {
+      url: 'https://example.com/page',
+      title: 'Page title',
+      pages: [{ url: 'https://example.com/page', title: 'Page title', markdown: 'Body' }],
+      markdown: '# Page title\n\nBody',
+      truncated: false,
+    };
+    const target = await resolveTarget('Please read https://example.com/page.', {
+      parse: async () => parsed,
+    });
+
+    expect(target).toMatchObject({
+      kind: 'page',
+      label: 'Page title',
+      text: '# Page title\n\nBody',
+      context: {
+        url: parsed.url,
+        title: parsed.title,
+        pages: 1,
+        markdown: parsed.markdown,
+        fileName: 'context-example.com-page-title.md',
+      },
+    });
+  });
+
   it.each([
     '/files',
     '/commits',
@@ -206,6 +232,7 @@ describe('resolveTarget', () => {
     expect(result.kind).toBe('pr');
     expect(result.label).toBe('org/repo#27');
     expect(result.text).toContain('diff');
+    expect(result.github).toEqual({ owner: 'org', name: 'repo', pr: 27 });
     expect(calls).toEqual([
       'https://api.github.com/repos/org/repo/pulls/27',
       'https://api.github.com/repos/org/repo/pulls/27',
@@ -262,11 +289,32 @@ describe('resolveTarget', () => {
       kind: 'repo',
       label: 'org/repo',
       text: '# Repository README',
+      github: { owner: 'org', name: 'repo' },
     });
     expect(call?.url).toBe('https://api.github.com/repos/org/repo/readme');
     expect(new Headers(call?.init?.headers).get('accept')).toBe('application/vnd.github.raw');
     expect(new Headers(call?.init?.headers).get('user-agent')).toBe('disco');
     expect(new Headers(call?.init?.headers).has('authorization')).toBe(false);
+  });
+
+  it('rejects a missing README unless the caller allows it', async () => {
+    const fetchFn = (async () => new Response('not found', { status: 404 })) as typeof fetch;
+
+    await expect(resolveTarget('https://github.com/org/repo/', { fetchFn })).rejects.toThrow('GitHub 404');
+    await expect(
+      resolveTarget('https://github.com/org/repo/', { fetchFn, allowMissingReadme: true }),
+    ).resolves.toEqual({
+      kind: 'repo',
+      label: 'org/repo',
+      text: '(no README)',
+      github: { owner: 'org', name: 'repo' },
+    });
+  });
+
+  it('still rejects non-404 GitHub README errors', async () => {
+    const fetchFn = (async () => new Response('unavailable', { status: 500 })) as typeof fetch;
+
+    await expect(resolveTarget('https://github.com/org/repo/', { fetchFn })).rejects.toThrow('GitHub 500');
   });
 });
 

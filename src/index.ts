@@ -31,6 +31,7 @@ import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
+import { parseUrl } from './tools/parse-run.js';
 
 applyKeystore(process.env);
 const rt = loadRuntime();
@@ -45,6 +46,7 @@ const researchRunner = rt.openrouterApiKey
         apiKey: rt.openrouterApiKey!,
         model: fleet.defaults.models?.planning ?? fleet.defaults.model,
         alphaxivApiKey: rt.alphaxivApiKey,
+        parse: parseUrl,
       }, options)
   : null;
 const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
@@ -54,15 +56,22 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
           ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
+          ...(rt.xBearerToken ? { xBearerToken: rt.xBearerToken } : {}),
           ...(linearClient ? { linear: linearClient } : {}),
+          parse: parseUrl,
         }),
-      check: (target) =>
-        analyzeCheck(target, {
+      check: (target) => {
+        const workDir = join(rt.dataDir, 'tmp');
+        mkdirSync(workDir, { recursive: true });
+        return analyzeCheck(target, {
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.engineering ?? fleet.defaults.model,
           ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
           ...(linearClient ? { linear: linearClient } : {}),
-        }),
+          parse: parseUrl,
+          workDir,
+        });
+      },
       confirm: (claim, options) =>
         analyzeConfirm(
           claim,
@@ -70,6 +79,7 @@ const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
             apiKey: rt.openrouterApiKey!,
             model: fleet.defaults.models?.planning ?? fleet.defaults.model,
             ...(rt.alphaxivApiKey ? { alphaxivApiKey: rt.alphaxivApiKey } : {}),
+            parse: parseUrl,
           },
           options,
         ),
@@ -91,7 +101,11 @@ const rubricRunner =
     ? async (name: string, input: string): Promise<RubricResult | null> => {
         const rubric = await rubricRegistry.get(name);
         if (!rubric) return null;
-        const target = await resolveTarget(input, { githubToken: rt.githubToken, linear: linearClient });
+        const target = await resolveTarget(input, {
+          githubToken: rt.githubToken,
+          linear: linearClient,
+          parse: parseUrl,
+        });
         return scoreRubric(rubric, target, {
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.planning ?? fleet.defaults.model,
@@ -253,6 +267,7 @@ const bots = new Map(
       b.name === firstBotName ? rubricAccess : null,
       analyzeRunners,
       nameThreadRunner,
+      parseUrl,
     );
     return [b.name, bot] as const;
   }),
@@ -482,6 +497,7 @@ if (rt.httpToken || rt.hookToken) {
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
     answer,
+    parse: parseUrl,
     ...(rt.httpToken
       ? {
           setup: {

@@ -33,6 +33,8 @@ import type { LinearIntentOp } from '../tools/linear-intent.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
+import type { ParseResult } from '../tools/parse.js';
+import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } from '../tools/parse-run.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
@@ -200,13 +202,14 @@ export class BotClient {
       ) => Promise<LinearIntentOp[] | null>;
     } | null = null,
     private githubBuilds: Pick<GitHubBuilds, 'start'> | null = null,
-    private research: ((subject: string, options?: ResearchOptions) => Promise<string>) | null = null,
+    private research: ((subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>) | null = null,
     private rubrics: {
       run: (name: string, target: string) => Promise<RubricResult | null>;
       list: () => Promise<RubricDef[]>;
     } | null = null,
     private analyze: AnalyzeRunners | null = null,
     private nameThread: ((subject: string) => Promise<string>) | null = null,
+    private parse: ((url: string) => Promise<ParseResult>) | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -369,7 +372,18 @@ export class BotClient {
       const result = await rubrics.run(name, target.trim());
       if (!result) throw new Error('unknown rubric');
       const parts = chunk(formatRubric(result), DISCORD_LIMIT);
-      await status.edit({ content: parts[0] ?? '', allowedMentions: { parse: [] } });
+      const canAttach =
+        !m.guildId ||
+        ('permissionsFor' in m.channel &&
+          typeof m.channel.permissionsFor === 'function' &&
+          m.channel.permissionsFor(this.client.user!)?.has(PermissionFlagsBits.AttachFiles) === true);
+      await status.edit({
+        content: parts[0] ?? '',
+        allowedMentions: { parse: [] },
+        ...(result.context && canAttach
+          ? { files: [{ attachment: Buffer.from(result.context.markdown, 'utf8'), name: result.context.fileName }] }
+          : {}),
+      });
       for (const part of parts.slice(1)) {
         await m.reply({ content: part, allowedMentions: { parse: [] } });
       }
@@ -574,8 +588,29 @@ export class BotClient {
         content: `> ${prompt}`.slice(0, 1900),
         allowedMentions: { parse: [] },
       });
-      this.onMessage(
-        slashEnvelope(this.bot.name, {
+      let parsed: ParseResult | null = null;
+      if (this.parse) {
+        try {
+          parsed = await parseFirstUrl(prompt, this.parse);
+        } catch {}
+      }
+      if (parsed) {
+        const canAttach = interaction.appPermissions?.has(PermissionFlagsBits.AttachFiles) ?? false;
+        const title = Array.from(parsed.title);
+        const displayTitle = title.length > 150 ? `${title.slice(0, 149).join('')}…` : parsed.title;
+        try {
+          await interaction.followUp({
+            content: `Parsed ${displayTitle} (${parsed.pages.length} pages)`,
+            allowedMentions: { parse: [] },
+            ...(canAttach
+              ? { files: [{ attachment: Buffer.from(parsed.markdown, 'utf8'), name: contextFileName(parsed) }] }
+              : {}),
+          });
+        } catch (error) {
+          log('parsed page follow-up failed', { bot: this.bot.name, error: errorMessage(error) });
+        }
+      }
+      const envelope = slashEnvelope(this.bot.name, {
           id: interaction.id,
           guildId: interaction.guildId,
           channelId: interaction.channelId,
@@ -593,9 +628,15 @@ export class BotClient {
                 },
               }
             : {}),
-        }),
-        true,
-      );
+        });
+      if (parsed) {
+        envelope.context = {
+          url: parsed.url,
+          title: parsed.title,
+          markdown: capUtf8Text(parsed.markdown, 64 * 1024),
+        };
+      }
+      this.onMessage(envelope, true);
       return;
     }
 
@@ -963,7 +1004,13 @@ export class BotClient {
 
     await interaction.deferReply();
     const canStartThread = canStartResearchThread(interaction);
-    let researchResult: { subject: string; report: string; chunks: string[]; namePromise: Promise<string> };
+    let researchResult: {
+      subject: string;
+      report: string;
+      chunks: string[];
+      namePromise: Promise<string>;
+      context?: ParsedTextResult['context'];
+    };
     const requestedDepth = interaction.options.getString('depth');
     const depth = requestedDepth === 'quick' || requestedDepth === 'deep' ? requestedDepth : 'deep';
     try {
@@ -973,19 +1020,29 @@ export class BotClient {
         ? this.nameThread(subject)
         : Promise.resolve(fallbackThreadName(subject));
       void namePromise.catch(() => {});
-      const report = await this.research(subject, { depth });
+      const result = await this.research(subject, { depth });
+      const report = result.text;
       const chunks = chunk(report, DISCORD_LIMIT);
       if (chunks.length === 0) throw new Error('empty research response');
-      researchResult = { subject, report, chunks, namePromise };
+      researchResult = { subject, report, chunks, namePromise, ...(result.context ? { context: result.context } : {}) };
     } catch {
       log('research failed', { bot: this.bot.name, command: 'research' });
       await interaction.editReply({ content: 'Research failed.', allowedMentions: { parse: [] } });
       return;
     }
-    const { subject, report, chunks, namePromise } = researchResult;
+    const { subject, report, chunks, namePromise, context } = researchResult;
+    const canAttach = context
+      ? interaction.appPermissions?.has(PermissionFlagsBits.AttachFiles) ?? false
+      : false;
 
     const sendReplyChunks = async () => {
-      await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
+      await interaction.editReply({
+        content: chunks[0]!,
+        allowedMentions: { parse: [] },
+        ...(canAttach && context
+          ? { files: [{ attachment: Buffer.from(context.markdown, 'utf8'), name: context.fileName }] }
+          : {}),
+      });
       for (const part of chunks.slice(1)) {
         await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
       }
@@ -1018,7 +1075,12 @@ export class BotClient {
         });
         try {
           await thread.send({
-            files: [{ attachment: Buffer.from(report, 'utf8'), name: researchFileName(subject) }],
+            files: [
+              { attachment: Buffer.from(report, 'utf8'), name: researchFileName(subject) },
+              ...(canAttach && context
+                ? [{ attachment: Buffer.from(context.markdown, 'utf8'), name: context.fileName }]
+                : []),
+            ],
           });
           for (const part of chunks) {
             await thread.send({ content: part, allowedMentions: { parse: [] } });
@@ -1121,9 +1183,18 @@ export class BotClient {
           : command === 'check'
             ? await this.analyze.check(input)
             : await this.analyze.confirm(input, { depth });
-      const chunks = chunk(output, DISCORD_LIMIT);
+      const chunks = chunk(output.text, DISCORD_LIMIT);
       if (chunks.length === 0) throw new Error('empty analysis response');
-      await interaction.editReply({ content: chunks[0]!, allowedMentions: { parse: [] } });
+      const canAttach = output.context
+        ? interaction.appPermissions?.has(PermissionFlagsBits.AttachFiles) ?? false
+        : false;
+      await interaction.editReply({
+        content: chunks[0]!,
+        allowedMentions: { parse: [] },
+        ...(canAttach && output.context
+          ? { files: [{ attachment: Buffer.from(output.context.markdown, 'utf8'), name: output.context.fileName }] }
+          : {}),
+      });
       for (const part of chunks.slice(1)) {
         await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
       }

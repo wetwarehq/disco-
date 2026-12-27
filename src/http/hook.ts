@@ -4,6 +4,7 @@ import type { Envelope } from '../envelope.js';
 import type { FleetConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
+import type { ParsedTextResult } from '../tools/parse-run.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
   LinearOps,
@@ -26,7 +27,7 @@ type HookLinear = Pick<LinearClient, 'createIssue' | 'comment'>;
 type HookBuilds = Pick<GitHubBuilds, 'start'>;
 type HookImage = (input: ImageInput) => Promise<ImageResult>;
 type HookVideo = (input: VideoInput) => Promise<VideoResult>;
-type HookResearch = (subject: string, options?: ResearchOptions) => Promise<string>;
+type HookResearch = (subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>;
 type HookRubric = (name: string, target: string) => Promise<RubricResult | null>;
 type HookFile = { attachment: Buffer; name: string };
 
@@ -214,7 +215,11 @@ async function runCommand(
     const text = requiredString(args, 'text', 8000);
     return {
       status: 200,
-      fields: { reply: answer.text, ...(answer.app ? { app: answer.app } : {}) },
+      fields: {
+        reply: answer.text,
+        ...(answer.app ? { app: answer.app } : {}),
+        ...(answer.context ? { context_md: answer.context.markdown } : {}),
+      },
       primary: answer.text,
       ...(channel
         ? {
@@ -238,18 +243,21 @@ async function runCommand(
     const depth = rawDepth === 'quick' ? 'quick' : 'deep';
     const issue = args.issue === undefined ? undefined : issueId(args, 'issue');
     if (!deps.research || (issue && !deps.linear && !deps.linearOps)) toolUnavailable(cmd);
-    let report: string;
+    let report: ParsedTextResult;
     try {
       report = await deps.research(subject, { depth });
     } catch (error) {
       return toolFailed(cmd, error);
     }
-    const fields: Record<string, unknown> = { report };
+    const fields: Record<string, unknown> = {
+      report: report.text,
+      ...(report.context ? { context_md: report.context.markdown } : {}),
+    };
     if (issue) {
       try {
         const comment = deps.linearOps
-          ? await deps.linearOps.comment({ name: 'hook' }, issue, report)
-          : await deps.linear!.comment(issue, `${report}\n\n— requested via disco hook`);
+          ? await deps.linearOps.comment({ name: 'hook' }, issue, report.text)
+          : await deps.linear!.comment(issue, `${report.text}\n\n— requested via disco hook`);
         fields.linear = { url: comment.url };
       } catch (error) {
         logFailure('http /hook research Linear comment failed:', error);
@@ -259,12 +267,12 @@ async function runCommand(
     return {
       status: 200,
       fields,
-      primary: report,
+      primary: report.text,
       ...(channel
         ? {
             echo: (channelId: string) =>
               echoFile(deps, channelId, `**Research (hook):** ${subject.slice(0, 150)}`, {
-                attachment: Buffer.from(report, 'utf8'),
+                attachment: Buffer.from(report.text, 'utf8'),
                 name: researchFileName(subject),
               }),
           }
@@ -276,7 +284,7 @@ async function runCommand(
     const target = requiredString(args, 'target', 2000);
     const analyze = deps.analyze;
     if (!analyze) toolUnavailable(cmd);
-    let output: string;
+    let output: ParsedTextResult;
     try {
       output = cmd === 'explain' ? await analyze.explain(target) : await analyze.check(target);
     } catch (error) {
@@ -284,9 +292,9 @@ async function runCommand(
     }
     return {
       status: 200,
-      fields: { output },
-      primary: output,
-      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output) } : {}),
+      fields: { output: output.text, ...(output.context ? { context_md: output.context.markdown } : {}) },
+      primary: output.text,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output.text) } : {}),
     };
   }
 
@@ -299,7 +307,7 @@ async function runCommand(
     const analyze = deps.analyze;
     if (!analyze) toolUnavailable(cmd);
     const depth = rawDepth === 'deep' ? 'deep' : 'quick';
-    let output: string;
+    let output: ParsedTextResult;
     try {
       output = await analyze.confirm(claim, { depth });
     } catch (error) {
@@ -307,9 +315,9 @@ async function runCommand(
     }
     return {
       status: 200,
-      fields: { output },
-      primary: output,
-      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output) } : {}),
+      fields: { output: output.text, ...(output.context ? { context_md: output.context.markdown } : {}) },
+      primary: output.text,
+      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, output.text) } : {}),
     };
   }
 
@@ -337,6 +345,7 @@ async function runCommand(
         weakest: result.weakest,
         scores: result.scores,
         markdown,
+        ...(result.context ? { context_md: result.context.markdown } : {}),
       },
       primary: markdown,
       ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, markdown) } : {}),

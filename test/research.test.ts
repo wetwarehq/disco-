@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadRuntime } from '../src/fleet/config.js';
 import { RESEARCH_PROMPT } from '../src/tools/research-prompt.js';
+import { RESEARCH_TOOLS_NOTE } from '../src/tools/research-agent.js';
 import { discoverAlphaxiv, gatherSources, parseAtom, research, researchTerms } from '../src/tools/research.js';
+import type { ParseResult } from '../src/tools/parse.js';
 
 const ALPHAXIV_URL = 'https://api.alphaxiv.org/mcp/v1';
 
@@ -41,7 +43,7 @@ async function runResearchWithAlphaFailure(alphaFetch: () => Promise<Response>):
     fetchFn,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
   });
-  return { report, userMessage };
+  return { report: report.text, userMessage };
 }
 
 const fallbackUserMessage =
@@ -198,6 +200,42 @@ describe('discoverAlphaxiv', () => {
 });
 
 describe('research', () => {
+  it('adds a parsed page to report sources and returns its context', async () => {
+    let userMessage = '';
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'Page title',
+      pages: [{ url: 'https://example.com/page', title: 'Page title', markdown: 'Page body' }],
+      markdown: '# Page title\n\nPage body',
+      truncated: false,
+    };
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) return new Response('<feed></feed>');
+      const request = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+      userMessage = request.messages.find((message) => message.role === 'user')!.content;
+      return jsonResponse({ choices: [{ message: { content: 'Research report' } }] });
+    }) as typeof fetch;
+    const result = await research('Research https://example.com/page', {
+      apiKey: 'openrouter-key',
+      model: 'planning-model',
+      fetchFn,
+      parse: async () => parsed,
+    });
+
+    expect(result).toEqual({
+      text: 'Research report',
+      context: {
+        url: parsed.url,
+        title: parsed.title,
+        pages: 1,
+        markdown: parsed.markdown,
+        fileName: 'context-example.com-page-title.md',
+      },
+    });
+    expect(userMessage).toContain(`CITED PAGE (${parsed.title}, ${parsed.url}):\n${parsed.markdown}`);
+  });
+
   it('gathers the arXiv fallback sources without code text', async () => {
     const fetchFn = (async () =>
       new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')))) as typeof fetch;
@@ -244,19 +282,60 @@ describe('research', () => {
     expect(chatBody).toMatchObject({
       model: '~google/gemini-neon-latest',
       messages: [
-        { role: 'system', content: RESEARCH_PROMPT },
+        { role: 'system', content: `${RESEARCH_PROMPT}\n\n${RESEARCH_TOOLS_NOTE}` },
         {
           role: 'user',
           content:
             'SUBJECT: Quantum error correction\nDATE: 2026-12-26\n\nSOURCES:\n[arXiv 2401.12345] A finding (2024-01-02)\nAn abstract.',
         },
       ],
+      usage: { include: true },
       plugins: [{ id: 'web', max_results: 8 }],
+    });
+    expect(chatBody).toMatchObject({
+      tools: [
+        { type: 'function', function: { name: 'search_papers' } },
+        { type: 'function', function: { name: 'read_paper' } },
+        { type: 'function', function: { name: 'read_url' } },
+      ],
     });
     expect(Buffer.byteLength(RESEARCH_PROMPT)).toBe(1363);
     expect(calls.filter((call) => call.url.includes('openrouter.ai'))).toHaveLength(1);
     expect(calls.filter((call) => call.url === ALPHAXIV_URL)).toHaveLength(0);
-    expect(result).toBe('### research::quantum-error-correction (2026-12-26)');
+    expect(result.text).toBe('### research::quantum-error-correction (2026-12-26)');
+  });
+
+  it('falls back to the unchanged direct research request when the agent fails', async () => {
+    const openrouterBodies: Record<string, unknown>[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('https://export.arxiv.org/')) {
+        return new Response(atom(entry('2401.12345', '2024-01-02', 'A paper', 'An abstract.')));
+      }
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      openrouterBodies.push(body);
+      if (openrouterBodies.length === 1) return new Response('', { status: 503 });
+      return jsonResponse({ choices: [{ message: { content: 'Fallback report' } }] });
+    }) as typeof fetch;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(
+        research('Neural systems', { apiKey: 'openrouter-key', model: 'planning', fetchFn }),
+      ).resolves.toMatchObject({ text: 'Fallback report' });
+      expect(errorSpy).toHaveBeenCalledWith('research agent failed, falling back', {
+        error: 'OpenRouter 503',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(openrouterBodies).toHaveLength(2);
+    expect(openrouterBodies[0]).toHaveProperty('tools');
+    expect(openrouterBodies[1]).not.toHaveProperty('tools');
+    const messages = openrouterBodies[1]?.messages as { role: string; content: string }[];
+    expect(messages[0]).toEqual({ role: 'system', content: RESEARCH_PROMPT });
+    expect(openrouterBodies[1]).toMatchObject({ plugins: [{ id: 'web', max_results: 8 }] });
   });
 
   it('loads alphaXiv results concurrently and includes cleaned SSE text ahead of arXiv sources', async () => {
@@ -314,7 +393,7 @@ describe('research', () => {
       now: () => new Date('2026-12-26T12:00:00.000Z'),
     }, { depth: 'quick' });
 
-    expect(report).toBe('Research report');
+    expect(report.text).toBe('Research report');
     expect(overlapped).toBe(true);
     expect(chatBody?.messages[1]?.content).toBe(
       'SUBJECT: Neural systems\nDATE: 2026-12-26\n\nSOURCES:\n' +
@@ -640,5 +719,9 @@ describe('research', () => {
 
   it('loads ALPHAXIV_API_KEY from runtime configuration', () => {
     expect(loadRuntime({ ALPHAXIV_API_KEY: 'alphaxiv-key' }).alphaxivApiKey).toBe('alphaxiv-key');
+  });
+
+  it('loads X_BEARER_TOKEN from runtime configuration', () => {
+    expect(loadRuntime({ X_BEARER_TOKEN: 'x-bearer-token' }).xBearerToken).toBe('x-bearer-token');
   });
 });

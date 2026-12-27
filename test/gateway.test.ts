@@ -9,6 +9,9 @@ import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 import { LinearResolveError } from '../src/tools/linear.js';
 import { parseLinearWritePlan, type LinearIntentOp } from '../src/tools/linear-intent.js';
 import type { LinearOps } from '../src/tools/linear-ops.js';
+import type { ParsedTextResult } from '../src/tools/parse-run.js';
+import type { ParseResult } from '../src/tools/parse.js';
+import type { AnalyzeRunners } from '../src/tools/analyze.js';
 
 const app = { id: 'my-app', url: 'https://apps.example/a/my-app/' };
 
@@ -129,6 +132,195 @@ describe('/ask permissions', () => {
       allowedMentions: { parse: [] },
     });
     expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('parses slash /ask URLs before enqueueing and sends a Markdown follow-up', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'Example page',
+      pages: [{ url: 'https://example.com/page', title: 'Example page', markdown: 'Page body' }],
+      markdown: '# Example page\n\nPage body',
+      truncated: false,
+    };
+    (client as unknown as { parse: (url: string) => Promise<ParseResult> }).parse = vi.fn(async () => parsed);
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const followUp = vi.fn().mockResolvedValue(undefined);
+    const interaction = {
+      id: 'interaction-1',
+      commandName: 'ask',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: vi.fn().mockReturnValue(true) },
+      channel: { isThread: () => false },
+      options: {
+        getString: () => 'Explain https://example.com/page',
+        getAttachment: () => null,
+      },
+      reply,
+      followUp,
+    } as unknown as ChatInputCommandInteraction;
+    const handle = (
+      client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> }
+    ).handleChatInput.bind(client);
+
+    await handle(interaction);
+
+    expect(followUp).toHaveBeenCalledWith({
+      content: 'Parsed Example page (1 pages)',
+      allowedMentions: { parse: [] },
+      files: [{ attachment: Buffer.from(parsed.markdown, 'utf8'), name: 'context-example.com-example-page.md' }],
+    });
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ context: { url: parsed.url, title: parsed.title, markdown: parsed.markdown } }),
+      true,
+    );
+  });
+
+  it('retains slash /ask context when AttachFiles permission is missing', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'Example page',
+      pages: [{ url: 'https://example.com/page', title: 'Example page', markdown: 'Page body' }],
+      markdown: 'Page body',
+      truncated: false,
+    };
+    (client as unknown as { parse: (url: string) => Promise<ParseResult> }).parse = async () => parsed;
+    const followUp = vi.fn().mockResolvedValue(undefined);
+    const interaction = {
+      id: 'interaction-2',
+      commandName: 'ask',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: vi.fn((permission) => permission !== PermissionFlagsBits.AttachFiles) },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+      followUp,
+    } as unknown as ChatInputCommandInteraction;
+    const handle = (
+      client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> }
+    ).handleChatInput.bind(client);
+
+    await handle(interaction);
+
+    expect(followUp).toHaveBeenCalledWith({
+      content: 'Parsed Example page (1 pages)',
+      allowedMentions: { parse: [] },
+    });
+    expect(onMessage.mock.calls[0]?.[0]).toMatchObject({ context: { markdown: parsed.markdown } });
+  });
+
+  it('caps the parsed page title in the slash /ask follow-up', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'T'.repeat(151),
+      pages: [{ url: 'https://example.com/page', title: 'Page', markdown: 'Page body' }],
+      markdown: 'Page body',
+      truncated: false,
+    };
+    (client as unknown as { parse: (url: string) => Promise<ParseResult> }).parse = async () => parsed;
+    const followUp = vi.fn().mockResolvedValue(undefined);
+    const interaction = {
+      id: 'interaction-3',
+      commandName: 'ask',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: {
+        has: vi.fn((permission) => permission !== PermissionFlagsBits.AttachFiles),
+      },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+      followUp,
+    } as unknown as ChatInputCommandInteraction;
+    const handle = (
+      client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> }
+    ).handleChatInput.bind(client);
+
+    await handle(interaction);
+
+    expect(followUp).toHaveBeenCalledWith({
+      content: `Parsed ${'T'.repeat(149)}… (1 pages)`,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('queues slash /ask context when the parsed-page follow-up fails', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const parsed: ParseResult = {
+      url: 'https://example.com/page',
+      title: 'Example page',
+      pages: [{ url: 'https://example.com/page', title: 'Example page', markdown: 'Page body' }],
+      markdown: 'Page body',
+      truncated: false,
+    };
+    (client as unknown as { parse: (url: string) => Promise<ParseResult> }).parse = async () => parsed;
+    const followUp = vi.fn().mockRejectedValue(new Error('Discord unavailable'));
+    const interaction = {
+      id: 'interaction-4',
+      commandName: 'ask',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: {
+        has: vi.fn((permission) => permission !== PermissionFlagsBits.AttachFiles),
+      },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+      followUp,
+    } as unknown as ChatInputCommandInteraction;
+    const handle = (
+      client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> }
+    ).handleChatInput.bind(client);
+
+    await handle(interaction);
+
+    expect(followUp).toHaveBeenCalledOnce();
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ context: { url: parsed.url, title: parsed.title, markdown: parsed.markdown } }),
+      true,
+    );
+    expect(output.mock.calls.flat().join(' ')).toContain('Discord unavailable');
+  });
+
+  it('continues slash /ask without parsed context when parsing fails', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    (client as unknown as { parse: (url: string) => Promise<ParseResult> }).parse = async () => {
+      throw new Error('parser failed');
+    };
+    const interaction = {
+      id: 'interaction-3',
+      commandName: 'ask',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: vi.fn().mockReturnValue(true) },
+      channel: { isThread: () => false },
+      options: { getString: () => 'Explain https://example.com/page', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+      followUp: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ChatInputCommandInteraction;
+    const handle = (
+      client as unknown as { handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void> }
+    ).handleChatInput.bind(client);
+
+    await handle(interaction);
+
+    expect(interaction.followUp).not.toHaveBeenCalled();
+    expect(onMessage.mock.calls[0]?.[0].context).toBeUndefined();
   });
 });
 
@@ -273,7 +465,7 @@ describe('/research', () => {
   });
 
   const makeClient = (
-    runResearch: ((subject: string, options?: { depth?: 'quick' | 'deep' }) => Promise<string>) | null,
+    runResearch: ((subject: string, options?: { depth?: 'quick' | 'deep' }) => Promise<ParsedTextResult>) | null,
     linear: {
       client: {
         createIssue: (input: { teamKey: string; title: string; description: string }) => Promise<{ identifier: string; url: string }>;
@@ -340,7 +532,7 @@ describe('/research', () => {
     ).handleChatInput(interaction);
 
   it('rejects invalid issue IDs ephemerally before running research', async () => {
-    const runResearch = vi.fn(async () => 'report');
+    const runResearch = vi.fn(async () => ({ text: 'report' }));
     const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
     client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
     const { interaction, mocks } = makeInteraction('frontier topic', 'wet198');
@@ -362,7 +554,7 @@ describe('/research', () => {
       { length: 4 },
       (_, index) => `## section ${index + 1}\n${'x'.repeat(1700)}`,
     ).join('\n\n')}`;
-    const runResearch = vi.fn(async () => report);
+    const runResearch = vi.fn(async () => ({ text: report }));
     const comment = vi.fn(async () => ({ url: 'https://linear.app/comment/1' }));
     client = makeClient(runResearch, { client: { createIssue: vi.fn(), comment }, teamKey: null });
     const { interaction, mocks } = makeInteraction('frontier topic', ' wet-198 ');
@@ -387,7 +579,7 @@ describe('/research', () => {
   });
 
   it('passes an explicitly selected depth to the research runner', async () => {
-    const runResearch = vi.fn(async () => 'report');
+    const runResearch = vi.fn(async () => ({ text: 'report' }));
     client = makeClient(runResearch);
     const { interaction } = makeInteraction('frontier topic', null, 'quick');
 
@@ -398,10 +590,17 @@ describe('/research', () => {
 
   it('sends the attachment and report chunks in a thread, then posts Linear status there', async () => {
     const report = 'A complete research report.';
+    const context = {
+      url: 'https://example.com/page',
+      title: 'Page title',
+      pages: 1,
+      markdown: '# Page title\n\nPage body',
+      fileName: 'context-example.com-page-title.md',
+    };
     const callOrder: string[] = [];
     const runResearch = vi.fn(async () => {
       callOrder.push('research');
-      return report;
+      return { text: report, context };
     });
     const nameThread = vi.fn(async () => {
       callOrder.push('name');
@@ -423,8 +622,11 @@ describe('/research', () => {
     const attachmentMessage = thread.send.mock.calls[0]![0] as {
       files: { attachment: Buffer; name: string }[];
     };
+    expect(attachmentMessage.files).toHaveLength(2);
     expect(attachmentMessage.files[0]?.name).toBe('research-neural-systems.md');
     expect(attachmentMessage.files[0]?.attachment.toString()).toBe(report);
+    expect(attachmentMessage.files[1]?.name).toBe(context.fileName);
+    expect(attachmentMessage.files[1]?.attachment.toString()).toBe(context.markdown);
     expect(thread.send.mock.calls[1]![0]).toEqual({ content: report, allowedMentions: { parse: [] } });
     expect(thread.send.mock.calls[2]![0]).toEqual({
       content: 'Posted to **WET-198**: <https://linear.app/comment/1>',
@@ -437,7 +639,7 @@ describe('/research', () => {
   });
 
   it('uses the fallback thread name when name generation rejects', async () => {
-    const runResearch = vi.fn(async () => 'The report.');
+    const runResearch = vi.fn(async () => ({ text: 'The report.' }));
     const nameThread = vi.fn(async () => {
       throw new Error('name generation failed');
     });
@@ -452,7 +654,7 @@ describe('/research', () => {
 
   it('falls back to reply chunks without naming when thread attachment permission is missing', async () => {
     const report = 'x'.repeat(DISCORD_LIMIT + 1);
-    const runResearch = vi.fn(async () => report);
+    const runResearch = vi.fn(async () => ({ text: report }));
     const nameThread = vi.fn(async () => 'frontier-topic-🧵');
     client = makeClient(runResearch, null, nameThread);
     const { interaction, mocks } = makeInteraction('frontier topic', null);
@@ -484,7 +686,7 @@ describe('/research', () => {
   });
 
   it('falls back to reply chunks when thread creation throws', async () => {
-    const runResearch = vi.fn(async () => 'The report.');
+    const runResearch = vi.fn(async () => ({ text: 'The report.' }));
     client = makeClient(runResearch);
     const { interaction, mocks } = makeInteraction('frontier topic', null);
     const startThread = vi.fn(async () => {
@@ -507,7 +709,7 @@ describe('/research', () => {
 
   it('falls back to follow-up chunks when posting to a created thread fails', async () => {
     const report = 'Thread report.';
-    const runResearch = vi.fn(async () => report);
+    const runResearch = vi.fn(async () => ({ text: report }));
     client = makeClient(runResearch);
     const { interaction, mocks } = makeInteraction('frontier topic', null);
     const thread = {
@@ -536,7 +738,7 @@ describe('/research', () => {
   it('delivers the report when a Linear comment fails', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const report = '### research::frontier (2026-12-26)\n\nThe finished report.';
-    const runResearch = vi.fn(async () => report);
+    const runResearch = vi.fn(async () => ({ text: report }));
     const comment = vi.fn(async () => {
       throw new Error('Linear unavailable');
     });
@@ -1161,10 +1363,19 @@ describe('rubric callsigns', () => {
     run: vi.fn(async () => result),
     list: vi.fn(async () => definitions),
   };
-  const makeMessage = (content: string, userId = 'user-1') => {
+  const makeMessage = (
+    content: string,
+    userId = 'user-1',
+    options: { guildId?: string | null; canAttach?: boolean } = {},
+  ) => {
     const status = { edit: vi.fn(async () => {}) };
     const reply = vi.fn(async () => status);
-    const channel = { isSendable: () => true, isThread: () => false, send: vi.fn() };
+    const channel = {
+      isSendable: () => true,
+      isThread: () => false,
+      send: vi.fn(),
+      permissionsFor: vi.fn(() => ({ has: vi.fn().mockReturnValue(options.canAttach ?? true) })),
+    };
     return {
       message: {
         id: 'message-1',
@@ -1174,13 +1385,14 @@ describe('rubric callsigns', () => {
         cleanContent: content,
         channel,
         channelId: 'channel-1',
-        guildId: null,
+        guildId: options.guildId ?? null,
         mentions: { has: () => false },
         attachments: new Map(),
         reply,
       },
       reply,
       status,
+      channel,
     };
   };
   const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -1218,6 +1430,31 @@ describe('rubric callsigns', () => {
       content: expect.stringContaining('### :from-core — 0.75'),
       allowedMentions: { parse: [] },
     });
+  });
+
+  it('keeps rubric scores when a guild channel cannot attach files', async () => {
+    const { bot } = makeClient();
+    const withContext: RubricResult = {
+      ...result,
+      context: {
+        url: 'https://example.com/page',
+        title: 'Page',
+        pages: 1,
+        markdown: '# Page',
+        fileName: 'context-example.com-page.md',
+      },
+    };
+    access.run.mockResolvedValueOnce(withContext);
+    const sent = makeMessage(':from-core x', 'user-1', { guildId: 'guild-1', canAttach: false });
+
+    bot.client.emit(Events.MessageCreate, sent.message as never);
+    await flush();
+
+    expect(sent.status.edit).toHaveBeenCalledWith({
+      content: expect.stringContaining('### :from-core — 0.75'),
+      allowedMentions: { parse: [] },
+    });
+    expect(sent.channel.permissionsFor).toHaveBeenCalled();
   });
 
   it('lists rubrics, gives usage for a missing target, and falls through unknown callsigns', async () => {
@@ -1303,11 +1540,7 @@ describe('/explain, /check and /confirm', () => {
     vi.restoreAllMocks();
   });
 
-  const makeClient = (analyze: {
-    explain: (target: string) => Promise<string>;
-    check: (target: string) => Promise<string>;
-    confirm: (claim: string, options?: { depth?: 'quick' | 'deep' }) => Promise<string>;
-  } | null) =>
+  const makeClient = (analyze: AnalyzeRunners | null) =>
     new BotClient(
       { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
       () => {},
@@ -1357,9 +1590,9 @@ describe('/explain, /check and /confirm', () => {
   it.each(cases)('chunks the $command result into safe replies', async ({ command }) => {
     const output = 'x'.repeat(DISCORD_LIMIT + 1);
     const analyze = {
-      explain: vi.fn(async () => output),
-      check: vi.fn(async () => output),
-      confirm: vi.fn(async () => output),
+      explain: vi.fn(async () => ({ text: output })),
+      check: vi.fn(async () => ({ text: output })),
+      confirm: vi.fn(async () => ({ text: output })),
     };
     client = makeClient(analyze);
     const { interaction, mocks } = makeInteraction(command);
@@ -1373,6 +1606,32 @@ describe('/explain, /check and /confirm', () => {
     if (command === 'explain') expect(analyze.explain).toHaveBeenCalledWith('a target');
     if (command === 'check') expect(analyze.check).toHaveBeenCalledWith('a target');
     if (command === 'confirm') expect(analyze.confirm).toHaveBeenCalledWith('a claim', { depth: 'quick' });
+  });
+
+  it('attaches parsed Markdown to the first analysis reply when permitted', async () => {
+    const context = {
+      url: 'https://example.com/page',
+      title: 'Page title',
+      pages: 1,
+      markdown: '# Page title\n\nPage body',
+      fileName: 'context-example.com-page-title.md',
+    };
+    const analyze: AnalyzeRunners = {
+      explain: vi.fn(async () => ({ text: 'Explained.', context })),
+      check: vi.fn(async () => ({ text: 'Checked.' })),
+      confirm: vi.fn(async () => ({ text: 'Confirmed.' })),
+    };
+    client = makeClient(analyze);
+    const { interaction, mocks } = makeInteraction('explain');
+    (interaction as unknown as { appPermissions: { has: () => boolean } }).appPermissions = { has: () => true };
+
+    await handle(client, interaction);
+
+    expect(mocks.editReply).toHaveBeenCalledWith({
+      content: 'Explained.',
+      allowedMentions: { parse: [] },
+      files: [{ attachment: Buffer.from(context.markdown, 'utf8'), name: context.fileName }],
+    });
   });
 
   it.each(cases)('hides upstream failures for $command', async ({ command, failure }) => {

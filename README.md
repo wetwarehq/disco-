@@ -182,11 +182,15 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/linear view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Read and update Linear issues, projects, cycles and documents. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
-| `/explain target` | Explain text, a Linear issue, a GitHub pull request, or a repository README. |
+| `/explain question, URL or ID` | Explain any URL, a Linear issue ID, or a question in your own words, including a sentence with a link. X posts use the X API when `X_BEARER_TOKEN` is configured. |
 | `/check target` | Check a target for concrete engineering defects. |
 | `/confirm claim depth?` | Check a claim against arXiv, alphaXiv, and web sources (quick by default). |
 
-These analysis commands are also available through the CLI (`disco explain "target"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
+These analysis commands are also available through the CLI (`disco explain "question, URL or ID"`, `disco check "target"`, `disco confirm "claim" [--depth quick|deep]`) and the authenticated `/hook` commands `explain {target}`, `check {target}`, and `confirm {claim, depth?}`.
+
+### Parsed URLs
+
+`/explain`, `/check`, `/confirm`, `/research`, `/ask`, and rubric scoring can include a URL. Disco parses eligible pages into bounded Markdown context; explain retains the full request and uses web search when a page cannot be read. Discord sends parsed Markdown as a file when possible, and hook JSON responses include it as `context_md`. Use `disco explain "question, URL or ID" --md context.md` to save that context from the CLI.
 
 Research threads use three kebab-case slug words followed by one emoji, for example `swarms-from-ensemble-🐝`.
 
