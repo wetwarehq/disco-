@@ -42,7 +42,7 @@ import { requestRollStagings, repairRollStagingPhysics } from './tools/roll-stag
 import { runWaterRoll, runWaterVocabulary, type WaterRollInput } from './tools/water-roll.js';
 import { RecurseService } from './tools/recurse.js';
 
-applyKeystore(process.env);
+await applyKeystore(process.env);
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
@@ -767,6 +767,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
             codeFile: rt.setupCodeFile,
             secretsFile: rt.secretsFile,
             keystoreFile: rt.keystoreFile,
+            openbao: rt.openbao,
             allowed: SETUP_KEYS,
           },
         }

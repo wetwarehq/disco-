@@ -2,11 +2,21 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSy
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { armor, dearmor, fingerprint, masterKeyPath } from './master.js';
-import { generateKeys, MASTER_KEM, open, publicFromPrivate, seal, type PublicKeyJson } from './seal.js';
-import { createEmptyStore, keystorePath, openStore, readStore, sealInto, SECRET_NAME } from './store.js';
+import {
+  initOpenBaoStore,
+  listOpenBaoSecrets,
+  openBaoConfigFromEnv,
+  openOpenBaoStore,
+  readOpenBaoPublicKey,
+  sealIntoOpenBao,
+  type OpenBaoConfig,
+} from './openbao.js';
+import { generateKeys, KEM, MASTER_KEM, open, publicFromPrivate, seal, type Kem, type PublicKeyJson } from './seal.js';
+import { createEmptyStore, keystorePath, openStore, privateKeyPath, readStore, sealInto, SECRET_NAME } from './store.js';
 
 interface CliIo {
   env?: NodeJS.ProcessEnv;
+  openbao?: OpenBaoConfig;
   readStdin?: () => string;
   stdout?: (text: string) => void;
   write?: (text: string) => void;
@@ -18,7 +28,9 @@ interface ParsedArgs {
 }
 
 const USAGE = [
-  'usage: keystore <init|import|set|list|check|master-init|master-pub|seal|unseal>',
+  'usage: keystore <init|import|set|list|check|migrate|master-init|master-pub|seal|unseal>',
+  '  init --key P [--store P] [--kem X25519MLKEM1024|X25519MLKEM768]',
+  '  migrate --key P [--store P] [--new-key P]',
   '  master-init [--key P] [--pub P]',
   '  master-pub [--key P]',
   '  seal NAME [--pub P | --key P] [--from-store --store-key P]',
@@ -28,7 +40,7 @@ const USAGE = [
 function parseArgs(args: string[]): ParsedArgs {
   const positional: string[] = [];
   const options: Record<string, string> = {};
-  const valueOptions = new Set(['--store', '--key', '--pub', '--store-key']);
+  const valueOptions = new Set(['--store', '--key', '--pub', '--store-key', '--kem', '--new-key']);
   const flagOptions = new Set(['--from-store', '--into-store']);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -255,13 +267,191 @@ export function runCli(args: string[], io: CliIo = {}): void {
   throw new Error(`unknown command "${command}"`);
 }
 
-function main(): void {
+function parseKemOption(value: string | undefined, fallback: Kem): Kem {
+  if (!value) return fallback;
+  if (value === KEM || value === MASTER_KEM) return value;
+  throw new Error(`unsupported --kem "${value}" (expected ${KEM} or ${MASTER_KEM})`);
+}
+
+function samePublicKey(a: PublicKeyJson, b: PublicKeyJson): boolean {
+  return a.v === b.v && a.kem === b.kem && a.x25519 === b.x25519 && a.mlkem === b.mlkem;
+}
+
+async function initOpenBaoWithNewKey(baoConfig: OpenBaoConfig, keyPath: string, kem: Kem): Promise<void> {
+  mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
+  const keys = generateKeys(kem);
+  let keyCreated = false;
   try {
-    runCli(process.argv.slice(2));
+    writeFileSync(keyPath, `${keys.privateKey}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o400 });
+    chmodSync(keyPath, 0o400);
+    keyCreated = true;
+    await initOpenBaoStore(baoConfig, keys.publicKey);
+  } catch (error) {
+    if (keyCreated) {
+      let safeToDelete = false;
+      try {
+        const remoteKey = await readOpenBaoPublicKey(baoConfig);
+        if (samePublicKey(remoteKey, keys.publicKey)) return;
+        safeToDelete = true;
+      } catch (checkError) {
+        if (checkError instanceof Error && checkError.message.includes('not initialized')) {
+          safeToDelete = true;
+        }
+      }
+      if (safeToDelete) {
+        try {
+          unlinkSync(keyPath);
+        } catch {}
+      }
+    }
+    throw error;
+  }
+}
+
+export async function runCliAsync(args: string[], io: CliIo = {}): Promise<void> {
+  const [command, ...rest] = args;
+  if (!command) throw new Error(USAGE);
+  const env = io.env ?? process.env;
+  const baoConfig = io.openbao ?? openBaoConfigFromEnv(env);
+  if (!baoConfig) {
+    if (command === 'migrate') throw new Error('migrate requires OPENBAO_ADDR to be set');
+    runCli(args, io);
+    return;
+  }
+
+  const { positional, options } = parseArgs(rest);
+  const storePath = options['--store'] ?? keystorePath(env);
+
+  if (command === 'master-init' || command === 'master-pub') {
+    runCli(args, io);
+    return;
+  }
+
+  if (command === 'init') {
+    if (positional.length > 0) throw new Error('init accepts options only');
+    const keyPath = requireOption(options, '--key');
+    if (existsSync(keyPath)) throw new Error('refusing to overwrite an existing key');
+    const kem = parseKemOption(options['--kem'], MASTER_KEM);
+    await initOpenBaoWithNewKey(baoConfig, keyPath, kem);
+    output(`Initialized OpenBao ${baoConfig.mount}/${baoConfig.path} (${kem})`, io);
+    return;
+  }
+
+  if (command === 'migrate') {
+    if (positional.length > 0) throw new Error('migrate accepts options only');
+    const sourceKeyPath = options['--key'] ?? privateKeyPath(env);
+    if (!sourceKeyPath) throw new Error('migrate requires --key (or KEYSTORE_KEY_FILE / CREDENTIALS_DIRECTORY)');
+    const sourceKey = readFileSync(sourceKeyPath, 'utf8');
+    const values = openStore(storePath, sourceKey);
+
+    let initialized = true;
+    try {
+      await readOpenBaoPublicKey(baoConfig);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('not initialized')) initialized = false;
+      else throw error;
+    }
+
+    if (!initialized) {
+      if (options['--new-key']) {
+        const newKeyPath = options['--new-key'];
+        if (existsSync(newKeyPath)) throw new Error('refusing to overwrite an existing --new-key file');
+        const kem = parseKemOption(options['--kem'], MASTER_KEM);
+        await initOpenBaoWithNewKey(baoConfig, newKeyPath, kem);
+      } else {
+        await initOpenBaoStore(baoConfig, publicFromPrivate(sourceKey));
+      }
+    }
+
+    await sealIntoOpenBao(baoConfig, values);
+    output(Object.keys(values).sort().join('\n'), io);
+    return;
+  }
+
+  if (command === 'import') {
+    if (positional.length === 0) throw new Error('import requires at least one env file');
+    const entries = parseEnvFiles(positional);
+    await sealIntoOpenBao(baoConfig, entries);
+    output(Object.keys(entries).sort().join('\n'), io);
+    return;
+  }
+
+  if (command === 'set') {
+    const [name, ...extra] = positional;
+    if (!name || extra.length > 0) throw new Error('set requires one secret name');
+    if (!SECRET_NAME.test(name)) throw new Error(`invalid secret name "${name}"`);
+    const value = (io.readStdin ?? (() => readFileSync(0, 'utf8')))().replace(/[\r\n]+$/, '');
+    await sealIntoOpenBao(baoConfig, { [name]: value });
+    output(name, io);
+    return;
+  }
+
+  if (command === 'list') {
+    if (positional.length > 0) throw new Error('list accepts options only');
+    output((await listOpenBaoSecrets(baoConfig)).join('\n'), io);
+    return;
+  }
+
+  if (command === 'check') {
+    if (positional.length > 0) throw new Error('check accepts options only');
+    const keyPath = requireOption(options, '--key');
+    const values = await openOpenBaoStore(baoConfig, readFileSync(keyPath, 'utf8'));
+    output([...Object.keys(values).sort(), 'ok'].join('\n'), io);
+    return;
+  }
+
+  if (command === 'seal') {
+    const [name] = positional;
+    if (positional.length !== 1 || !name || !SECRET_NAME.test(name)) throw new Error('seal requires a valid secret name');
+    const fromStore = options['--from-store'] !== undefined;
+    if (!fromStore) {
+      runCli(args, io);
+      return;
+    }
+    if (options['--store-key'] === undefined) throw new Error('--from-store requires --store-key');
+    if (options['--pub'] !== undefined && options['--key'] !== undefined) {
+      throw new Error('choose either --pub or --key');
+    }
+    const storeKey = readFileSync(requireOption(options, '--store-key'), 'utf8');
+    const values = await openOpenBaoStore(baoConfig, storeKey);
+    const value = values[name];
+    if (value === undefined) throw new Error(`secret ${name} not found in OpenBao store`);
+    const publicKey =
+      options['--pub'] !== undefined
+        ? readPublicKey(options['--pub'])
+        : publicFromPrivate(readFileSync(options['--key'] ?? masterKeyPath(env), 'utf8'));
+    if (publicKey.kem !== MASTER_KEM) throw new Error('recipient must use X25519MLKEM1024');
+    output(armor(name, seal(publicKey, name, value), publicKey), io);
+    return;
+  }
+
+  if (command === 'unseal') {
+    if (options['--into-store'] === undefined) {
+      runCli(args, io);
+      return;
+    }
+    if (positional.length > 0) throw new Error('unseal accepts options only');
+    const privateKey = readFileSync(options['--key'] ?? masterKeyPath(env), 'utf8');
+    const publicKey = publicFromPrivate(privateKey);
+    if (publicKey.kem !== MASTER_KEM) throw new Error('master key must use X25519MLKEM1024');
+    const { name, fpr, record } = dearmor((io.readStdin ?? (() => readFileSync(0, 'utf8')))());
+    if (fingerprint(publicKey) !== fpr) throw new Error('fingerprint mismatch');
+    const value = open(privateKey, name, record);
+    await sealIntoOpenBao(baoConfig, { [name]: value });
+    output(name, io);
+    return;
+  }
+
+  throw new Error(`unknown command "${command}"`);
+}
+
+async function main(): Promise<void> {
+  try {
+    await runCliAsync(process.argv.slice(2));
   } catch (error) {
     console.error(`keystore: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) void main();

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { openBaoConfigFromEnv, type OpenBaoConfig } from '../keystore/openbao.js';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
@@ -146,6 +147,7 @@ export interface Runtime {
   sshHypervisorKey?: string;
   sshHypervisorKnownHosts?: string;
   keystoreFile: string;
+  openbao?: OpenBaoConfig;
   setupCodeFile: string;
   secretsFile: string;
   classifierModel?: string;
@@ -473,6 +475,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     sshHypervisorKey: env.SSH_HYPERVISOR_KEY?.trim() || undefined,
     sshHypervisorKnownHosts: env.SSH_HYPERVISOR_KNOWN_HOSTS?.trim() || undefined,
     keystoreFile: env.KEYSTORE_FILE || join(dataDir, 'keystore.sealed'),
+    openbao: openBaoConfigFromEnv(env),
     setupCodeFile: env.SETUP_CODE_FILE ?? join(dataDir, 'setup-code'),
     secretsFile: env.SECRETS_FILE ?? join(dataDir, 'secrets.env'),
     classifierModel: env.CLASSIFIER_MODEL,

@@ -374,7 +374,7 @@ describe('keystore store and CLI', () => {
     expect(existsSync(unusedKey)).toBe(false);
   });
 
-  it('fills unset environment values and logs shadowed names only', () => {
+  it('fills unset environment values and logs shadowed names only', async () => {
     const directory = tempDir();
     const storePath = join(directory, 'keystore.sealed');
     const keyPath = join(directory, 'disco.keystore.key');
@@ -393,7 +393,7 @@ describe('keystore store and CLI', () => {
       KEEP_ME: 'unchanged',
     };
     const logs: string[] = [];
-    applyKeystore(env, (line) => logs.push(line));
+    await applyKeystore(env, (line) => logs.push(line));
 
     expect(env.OPENROUTER_API_KEY).toBe('plaintext-old');
     expect(env.DISCORD_TOKEN_DISCO).toBe('discord-secret');
@@ -409,16 +409,16 @@ describe('keystore store and CLI', () => {
     expect(logs.join('\n')).not.toContain('sealed-ledger-secret');
   });
 
-  it('does nothing without a store and fails clearly when the store has no private key', () => {
+  it('does nothing without a store and fails clearly when the store has no private key', async () => {
     const directory = tempDir();
     expect(keystorePath({ DATA_DIR: directory, KEYSTORE_FILE: '' })).toBe(join(directory, 'keystore.sealed'));
     const logs: string[] = [];
     const env: NodeJS.ProcessEnv = { DATA_DIR: directory };
-    expect(() => applyKeystore(env, (line) => logs.push(line))).not.toThrow();
+    await expect(applyKeystore(env, (line) => logs.push(line))).resolves.toBeUndefined();
     expect(logs).toHaveLength(0);
 
     createEmptyStore(join(directory, 'keystore.sealed'), generateKeys().publicKey);
-    expect(() => applyKeystore(env, (line) => logs.push(line))).toThrow(/no private key is available/);
+    await expect(applyKeystore(env, (line) => logs.push(line))).rejects.toThrow(/no private key is available/);
   });
 
   it('prefers the systemd credential path and prints names, never values, in CLI commands', () => {

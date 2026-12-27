@@ -1,12 +1,14 @@
 [Unit]
 Description=Wetware Discord fleet
-After=network-online.target docker.service
-Wants=network-online.target
+After=network-online.target docker.service disco-openbao.service
+Wants=network-online.target disco-openbao.service
 
 [Service]
 User=disco
 WorkingDirectory=/opt/disco
 ImportCredential=disco.keystore.key
+ImportCredential=openbao.token
+ImportCredential=openbao.secret_id
 EnvironmentFile=/etc/disco/env
 EnvironmentFile=-/var/lib/disco/secrets.env
 Environment=DATA_DIR=/var/lib/disco FLEET_CONFIG=/etc/disco/fleet.json PI_SANDBOX_IMAGE=disco-pi

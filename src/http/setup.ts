@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, dirname, join } from 'node:path';
+import { sealIntoOpenBao, type OpenBaoConfig } from '../keystore/openbao.js';
 import { sealInto } from '../keystore/store.js';
 
 export const SETUP_KEYS = [
@@ -24,6 +25,7 @@ export interface SetupDeps {
   codeFile: string;
   secretsFile: string;
   keystoreFile?: string;
+  openbao?: OpenBaoConfig;
   allowed: readonly string[];
   now?: () => number;
 }
@@ -105,6 +107,16 @@ function removeCodeFile(path: string): void {
     unlinkSync(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function consumeCodeFile(path: string): boolean {
+  try {
+    unlinkSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
   }
 }
 
@@ -253,12 +265,17 @@ export async function handleSetupRequest(req: IncomingMessage, res: ServerRespon
       const value = raw.trim();
       if (value) values.set(key, value);
     }
-    if (deps.keystoreFile && existsSync(deps.keystoreFile)) {
+    if (!consumeCodeFile(deps.codeFile)) {
+      sendHtml(res, 403, failureHtml(403));
+      return;
+    }
+    if (deps.openbao) {
+      await sealIntoOpenBao(deps.openbao, Object.fromEntries(values));
+    } else if (deps.keystoreFile && existsSync(deps.keystoreFile)) {
       sealInto(deps.keystoreFile, Object.fromEntries(values));
     } else {
       mergeSecrets(deps.secretsFile, values);
     }
-    removeCodeFile(deps.codeFile);
     sendHtml(res, 200, messageHtml(`Saved: ${[...values.keys()].join(', ')}`));
   } catch (error) {
     const status = error instanceof SetupRequestError ? error.status : 500;
