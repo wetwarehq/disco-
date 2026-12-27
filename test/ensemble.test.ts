@@ -148,8 +148,19 @@ describe('EnsembleManager', () => {
     });
     const room = manager.create({ channelId: '100', topic: 'Architecture', createdBy: 'mc', roomId: 'ens-alpha' });
     expect(room.id).toBe('ens-alpha');
-    expect(room.rustpadUrl).toBe('https://apps.getwetware.xyz/ensemble/pad/ens-alpha');
+    expect(room.rustpadDocId).toMatch(/^ens-alpha-[0-9a-f]{8}$/);
+    expect(room.rustpadUrl).toBe(`https://apps.getwetware.xyz/ensemble/pad/${room.rustpadDocId}`);
     expect(manager.findByChannel('100')?.id).toBe('ens-alpha');
+
+    // Recreated room slug gets a fresh Rustpad document ID
+    manager.close('ens-alpha');
+    const recreated = manager.create({ channelId: '100', topic: 'Architecture', createdBy: 'mc', roomId: 'ens-alpha' });
+    expect(recreated.rustpadDocId).not.toBe(room.rustpadDocId);
+
+    // Rooms created via /hook with --channel <threadId> are found in that thread
+    const hookThreadRoom = manager.create({ channelId: 'thread-999', createdBy: 'hook', roomId: 'ens-thread' });
+    expect(manager.findByChannel('parent-111', 'thread-999')?.id).toBe(hookThreadRoom.id);
+    manager.close('ens-thread');
 
     const attached = manager.attach('ens-alpha', 'engineer')!;
     expect(attached.participants).toEqual(['mc', 'engineer']);
@@ -159,6 +170,14 @@ describe('EnsembleManager', () => {
     manager.create({ channelId: '200', createdBy: 'mc', roomId: 'ens-beta' });
     expect(() => manager.create({ channelId: '300', createdBy: 'mc', roomId: 'ens-gamma' })).toThrow(/max active rooms/);
     expect(formatEnsembleRoomList(manager.list())).toContain('ens-beta');
+
+    // Long room lists stay within Discord's 2,000-character limit
+    const manyRooms = Array.from({ length: 20 }, (_, i) => ({
+      ...recreated,
+      id: `ens-long-${i}`,
+      topic: 'x'.repeat(300),
+    }));
+    expect(formatEnsembleRoomList(manyRooms).length).toBeLessThanOrEqual(1900);
 
     clock += 130_000;
     expect(manager.list()).toHaveLength(0);
