@@ -23,6 +23,7 @@ interface RenderContext {
   links: string[];
   title: string;
   firstHeading: string;
+  inHeading: boolean;
 }
 
 const REMOVED_ELEMENTS = new Set([
@@ -125,7 +126,7 @@ const NAMED_ENTITIES = new Map([
 export function htmlToMarkdown(html: string, baseUrl: string): HtmlToMarkdownResult {
   const base = new URL(baseUrl);
   const root = parseHtml(html);
-  const context: RenderContext = { base, links: [], title: '', firstHeading: '' };
+  const context: RenderContext = { base, links: [], title: '', firstHeading: '', inHeading: false };
   collectMetadata(root, context);
   const markdown = cleanMarkdown(renderChildren(root.children, context));
 
@@ -421,7 +422,14 @@ function renderNode(node: HtmlNode, context: RenderContext): string {
 
   const headingLevel = headingLevelFor(node.tag);
   if (headingLevel) {
-    const content = renderChildren(node.children, context).trim();
+    const wasInHeading = context.inHeading;
+    context.inHeading = true;
+    let content: string;
+    try {
+      content = renderChildren(node.children, context).trim();
+    } finally {
+      context.inHeading = wasInHeading;
+    }
     return content ? `\n\n${'#'.repeat(headingLevel)} ${content}\n\n` : '';
   }
 
@@ -468,8 +476,9 @@ function isBlockElement(tag: string): boolean {
 }
 
 function renderLink(node: HtmlElement, context: RenderContext): string {
-  const content = renderChildren(node.children, context).trim();
   const href = node.attributes.get('href');
+  if (context.inHeading && href?.startsWith('#') && isHeadingPermalink(node, href)) return '';
+  const content = renderChildren(node.children, context).trim();
   if (!href) return content;
 
   const resolved = resolveHttpUrl(href, context.base);
@@ -477,6 +486,12 @@ function renderLink(node: HtmlElement, context: RenderContext): string {
   const destination = href.startsWith('#') ? href : resolved?.href ?? href;
   if (!content) return escapeDestination(destination);
   return `[${content}](${escapeDestination(destination)})`;
+}
+
+function isHeadingPermalink(node: HtmlElement, href: string): boolean {
+  const text = collapseWhitespace(rawText(node)).trim();
+  const fragment = href.slice(1);
+  return text === '' || text === '#' || text === '¶' || text === '🔗' || text === fragment;
 }
 
 function renderImage(node: HtmlElement, context: RenderContext): string {
@@ -500,10 +515,16 @@ function renderPre(node: HtmlElement): string {
 function renderBlockquote(node: HtmlElement, context: RenderContext): string {
   const content = renderChildren(node.children, context).trim();
   if (!content) return '';
-  const quoted = content
-    .split('\n')
-    .map((line) => (line ? `> ${line}` : '>'))
-    .join('\n');
+  const lines: string[] = [];
+  for (const line of content.split('\n')) {
+    if (!line.trim()) {
+      if (lines.length && lines[lines.length - 1] !== '') lines.push('');
+    } else {
+      lines.push(line);
+    }
+  }
+  while (lines[lines.length - 1] === '') lines.pop();
+  const quoted = lines.map((line) => (line ? `> ${line}` : '>')).join('\n');
   return `\n\n${quoted}\n\n`;
 }
 

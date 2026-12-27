@@ -100,6 +100,26 @@ describe('htmlToMarkdown', () => {
     expect(result.markdown).not.toMatch(/nav|header|footer|aside|form|frame|no js|svg|template/);
   });
 
+  it('drops heading permalink anchors and collapses blockquote empty lines', () => {
+    const result = htmlToMarkdown(
+      '<h2><a href="#getting-started"></a>Getting Started</h2>' +
+        '<h2><a href="#intro">#</a>Intro</h2><h2><a href="#symbol">¶</a>Symbol</h2>' +
+        '<h2><a href="#icon">🔗</a>Icon</h2><h2><a href="#same">same</a>Same</h2>' +
+        '<blockquote><p>First paragraph</p><p>Second paragraph</p></blockquote>',
+      baseUrl,
+    );
+
+    expect(result.markdown).toContain('## Getting Started');
+    expect(result.markdown).toContain('## Intro');
+    expect(result.markdown).toContain('## Symbol');
+    expect(result.markdown).toContain('## Icon');
+    expect(result.markdown).toContain('## Same');
+    expect(result.markdown).not.toContain('#getting-started');
+    expect(result.markdown).not.toContain('[#]');
+    expect(result.markdown).toContain('> First paragraph\n>\n> Second paragraph');
+    expect(result.markdown).not.toContain('>\n>\n>');
+  });
+
   it('renders nested lists and ordered-list start values', () => {
     const result = htmlToMarkdown(
       '<ul><li>One<ul><li>Nested</li></ul></li><li>Two</li></ul>' +
