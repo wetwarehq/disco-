@@ -666,14 +666,14 @@ async function run(job: Job): Promise<void> {
     if (activeRoom && activeRoom.status === 'active' && ensemble.hasRustpad()) {
       if (parsed.delegations.length > 0) {
         const handoff = parsed.delegations.map((d) => `- ${d.persona}: ${d.text.slice(0, 300)}`).join('\n');
-        void ensemble.appendPad(activeRoom.id, `Delegations:\n${handoff}`, e.bot).catch((error) => {
+        await ensemble.appendPad(activeRoom.id, `Delegations:\n${handoff}`, e.bot).catch((error) => {
           log('ensemble pad append failed', {
             room: activeRoom!.id,
             error: error instanceof Error ? error.message : String(error),
           });
         });
       } else if (e.persona && visible.trim()) {
-        void ensemble.appendPad(activeRoom.id, visible.slice(0, 1500), e.persona).catch((error) => {
+        await ensemble.appendPad(activeRoom.id, visible.slice(0, 1500), e.persona).catch((error) => {
           log('ensemble pad append failed', {
             room: activeRoom!.id,
             error: error instanceof Error ? error.message : String(error),
