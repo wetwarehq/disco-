@@ -44,7 +44,7 @@ function fence(lang: string, body: string): string {
 function displayMath(source: string, start: number, end: number, tex: string): string {
   const before = source.slice(source.lastIndexOf('\n', start - 1) + 1, start);
   const quote = /^\s*(?:> ?)+/.exec(before)?.[0] ?? '';
-  const lines = tex.split('\n').map((line) => (quote ? line.replace(/^\s*(?:> ?)+/, '') : line));
+  const lines = tex.split('\n').map((line, i) => (quote && i > 0 ? line.replace(/^\s*(?:> ?)+/, '') : line));
   const block = fence('latex', lines.join('\n').trim()).split('\n').join(`\n${quote}`);
   const lead = before.slice(quote.length).trim() ? `\n${quote}` : '';
   const trail = /^[^\S\n]*(?:\n|$)/.test(source.slice(end)) ? '' : `\n${quote}`;

@@ -122,6 +122,10 @@ it('keeps copied and rewritten files in one patch', () => {
   expect(prettify(`Patch:\n${patch.join('\n')}`)).toBe(`Patch:\n${block('diff', patch.join('\n'))}`);
 });
 
+it('keeps a leading comparison in quoted heavy math', () => {
+  expect(prettify('> p $> \\frac{1}{2}$')).toBe(`> p \n> ${block('latex', '> \\frac{1}{2}').split('\n').join('\n> ')}`);
+});
+
 describe('outgoing messages', () => {
   it('keeps chunks within the limit with balanced fences', () => {
     const parts = chunk(`$$\n${'x_1 + y^2 = z\n'.repeat(400)}$$`);
