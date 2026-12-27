@@ -2838,7 +2838,17 @@ export class BotClient {
           { userId: interaction.user.id, channelId: interaction.channelId, readOnlyPreview },
         );
         if (readOnlyPreview) {
-          const components = this.buildQuoteButtons(interaction.user.id, mode, venue, side, asset, quoteAsset, amount);
+          const flipAmount = amount.endsWith('%') ? amount : record.preview.estimatedOutput;
+          const components = this.buildQuoteButtons(
+            interaction.user.id,
+            mode,
+            venue,
+            side,
+            asset,
+            quoteAsset,
+            amount,
+            flipAmount,
+          );
           await interaction.editReply({
             content: formatApprovalMarkdown(record),
             components,
@@ -2887,17 +2897,23 @@ export class BotClient {
     asset: string,
     quoteAsset: string,
     amount: string,
+    flipAmount?: string,
   ): ActionRowBuilder<ButtonBuilder>[] {
-    const payload = `${userId}:${mode}:${venue}:${side}:${asset.toUpperCase()}:${quoteAsset.toUpperCase()}:${amount}`;
-    const stageId = `invest:stage:${payload}`;
-    const flipId = `invest:flipq:${payload}`;
-    if (stageId.length > 100 || flipId.length > 100) return [];
-    return [
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId(stageId).setLabel('Stage Approval').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(flipId).setLabel('Flip FROM$/TO$').setStyle(ButtonStyle.Secondary),
-      ),
-    ];
+    const base = `${userId}:${mode}:${venue}:${side}:${asset.toUpperCase()}:${quoteAsset.toUpperCase()}`;
+    const stageId = `invest:stage:${base}:${amount}`;
+    const buttons: ButtonBuilder[] = [];
+    if (stageId.length <= 100) {
+      buttons.push(new ButtonBuilder().setCustomId(stageId).setLabel('Stage Approval').setStyle(ButtonStyle.Primary));
+    }
+    if (flipAmount) {
+      const flipId = `invest:flipq:${base}:${flipAmount}`;
+      if (flipId.length <= 100) {
+        buttons.push(
+          new ButtonBuilder().setCustomId(flipId).setLabel('Flip FROM$/TO$').setStyle(ButtonStyle.Secondary),
+        );
+      }
+    }
+    return buttons.length > 0 ? [new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons)] : [];
   }
 
   private async handleInvestButton(interaction: ButtonInteraction): Promise<void> {
@@ -2971,6 +2987,7 @@ export class BotClient {
               flipped.asset,
               flipped.quoteAsset,
               flipped.amount,
+              flipped.amount.endsWith('%') ? flipped.amount : record.preview.estimatedOutput,
             ),
             allowedMentions: { parse: [] },
           });
@@ -3045,8 +3062,14 @@ export class BotClient {
       await interaction.deferUpdate();
       try {
         const { fromAsset, toAsset } = tradeToFromTo(existing.side, existing.asset, existing.quoteAsset);
+        const reverseAmount = existing.amountInput.endsWith('%')
+          ? existing.amountInput
+          : existing.preview.estimatedOutput;
+        if (!reverseAmount) {
+          throw new Error('Cannot flip a fixed-size approval without a quoted output amount.');
+        }
         const flipped = parseFromTo({
-          from: `${existing.amountInput} ${toAsset}`,
+          from: `${reverseAmount} ${toAsset}`,
           to: fromAsset,
           mode: existing.mode,
         });
@@ -3058,6 +3081,7 @@ export class BotClient {
             asset: flipped.asset,
             quoteAsset: flipped.quoteAsset,
             amount: flipped.amount,
+            ...(existing.preview.limitPrice ? { limitPrice: existing.preview.limitPrice } : {}),
           },
           { userId: interaction.user.id, channelId: interaction.channelId },
         );

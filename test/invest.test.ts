@@ -551,6 +551,14 @@ describe('five venue adapters and InvestService orchestration', () => {
     expect(tradeToFromTo('sell', 'SOL', 'USDC')).toEqual({ fromAsset: 'SOL', toAsset: 'USDC' });
 
     expect(() => parseFromTo({ from: '$25 USDC', to: 'USDC' })).toThrow(/same currency/);
+    expect(() => parseFromTo({ from: '$25 USDC', to: 'ETH', side: 'sell' })).toThrow(/Conflicting side/);
+    expect(() => parseFromTo({ from: '50% SOL', to: 'USDC', side: 'buy' })).toThrow(/Conflicting side/);
+    expect(parseFromTo({ from: '$25 USDT', to: 'USD' })).toMatchObject({
+      side: 'sell',
+      asset: 'USDT',
+      quoteAsset: 'USD',
+      amount: '25',
+    });
     expect(() => parseTradeExpression('not a pair')).toThrow(/FROM\$ -> TO\$/);
   });
 });
