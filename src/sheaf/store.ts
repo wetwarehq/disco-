@@ -76,6 +76,7 @@ interface StalkRow {
   atoms_json: string;
   nomenclature_json: string;
   prose_hash: string;
+  embedding_model?: string | null;
   embedding: Uint8Array | null;
   stalk: Uint8Array;
   updated_at: number;
@@ -94,6 +95,7 @@ function rowToStalk(row: StalkRow): ThreadStalk {
     atoms: JSON.parse(row.atoms_json) as ContextAtom[],
     nomenclature: JSON.parse(row.nomenclature_json) as string[],
     proseHash: row.prose_hash,
+    embeddingModel: row.embedding_model ?? null,
     embedding: bufferToFloat32(row.embedding),
     stalk: bufferToFloat32(row.stalk) ?? new Float32Array(0),
     updatedAt: row.updated_at,
@@ -120,6 +122,7 @@ export class SheafStore {
         atoms_json TEXT NOT NULL,
         nomenclature_json TEXT NOT NULL,
         prose_hash TEXT NOT NULL,
+        embedding_model TEXT,
         embedding BLOB,
         stalk BLOB NOT NULL,
         updated_at INTEGER NOT NULL
@@ -140,6 +143,11 @@ export class SheafStore {
         created_at INTEGER NOT NULL
       );
     `);
+    try {
+      this.db.exec('ALTER TABLE thread_stalks ADD COLUMN embedding_model TEXT');
+    } catch {
+      // Column already exists on fresh or migrated DBs.
+    }
   }
 
   upsertStalk(stalk: ThreadStalk): void {
@@ -148,8 +156,8 @@ export class SheafStore {
         `INSERT INTO thread_stalks (
           thread_key, guild_id, parent_channel_id, thread_id, bot, title,
           graph_json, root_hex, atoms_json, nomenclature_json, prose_hash,
-          embedding, stalk, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          embedding_model, embedding, stalk, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(thread_key) DO UPDATE SET
           guild_id = excluded.guild_id,
           parent_channel_id = excluded.parent_channel_id,
@@ -161,6 +169,7 @@ export class SheafStore {
           atoms_json = excluded.atoms_json,
           nomenclature_json = excluded.nomenclature_json,
           prose_hash = excluded.prose_hash,
+          embedding_model = excluded.embedding_model,
           embedding = excluded.embedding,
           stalk = excluded.stalk,
           updated_at = excluded.updated_at`,
@@ -177,6 +186,7 @@ export class SheafStore {
         JSON.stringify(stalk.atoms),
         JSON.stringify(stalk.nomenclature),
         stalk.proseHash,
+        stalk.embeddingModel ?? null,
         stalk.embedding ? float32ToBuffer(stalk.embedding) : null,
         float32ToBuffer(stalk.stalk),
         stalk.updatedAt,

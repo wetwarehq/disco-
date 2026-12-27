@@ -244,6 +244,7 @@ export class ThreadSheafService {
       atoms,
       nomenclature: [...mergedSymbols].sort((a, b) => a.localeCompare(b)),
       proseHash,
+      embeddingModel: embedding ? this.config.embeddingModel : null,
       embedding,
       stalk: stalkVec,
       updatedAt: ts,
@@ -285,26 +286,34 @@ export class ThreadSheafService {
     );
     const { embedding: queryEmb } = await this.embedMaskedProse(querySplit.maskedProse);
     const hasQueryProse = querySplit.maskedProse.length > 0;
-    const selfEmb = queryEmb ?? (!hasQueryProse ? (existingSelf?.embedding ?? null) : null);
+    const activeModel = this.config.embeddingModel;
+    const existingCompatible =
+      existingSelf && (!existingSelf.embedding || existingSelf.embeddingModel === activeModel);
+    const selfEmb = queryEmb ?? (!hasQueryProse && existingCompatible ? (existingSelf?.embedding ?? null) : null);
+    const selfModel = selfEmb ? activeModel : null;
     const selfStalk =
       queryEmb
         ? this.toStalkVector(queryEmb, querySplit.maskedProse)
         : hasQueryProse
           ? this.toStalkVector(null, querySplit.maskedProse)
-          : existingSelf?.stalk.length === this.config.stalkDim
+          : existingCompatible && existingSelf?.stalk.length === this.config.stalkDim
             ? existingSelf.stalk
             : this.toStalkVector(null, '');
 
     // Score candidate threads with the lattice-connection kernel K(u, v)
     const scored = candidates
       .map((candidate) => {
+        const modelsCompatible =
+          Boolean(selfModel && candidate.embeddingModel && selfModel === candidate.embeddingModel);
         const k = computeLatticeKernel(
           selfSymbols,
           candidate.nomenclature,
-          selfEmb,
-          candidate.embedding,
+          modelsCompatible ? selfEmb : null,
+          modelsCompatible ? candidate.embedding : null,
           selfStalk,
-          candidate.stalk,
+          modelsCompatible || !candidate.embedding
+            ? candidate.stalk
+            : this.toStalkVector(null, candidate.atoms.map((a) => a.maskedProse ?? '').join(' ')),
           this.config,
         );
         return { candidate, ...k };
@@ -358,11 +367,14 @@ export class ThreadSheafService {
         const a = scored[i]!.candidate;
         const b = scored[j]!.candidate;
         if (this.store.isUnlinked(a.threadKey, b.threadKey)) continue;
+        const pairCompatible = Boolean(
+          a.embeddingModel && b.embeddingModel && a.embeddingModel === b.embeddingModel,
+        );
         const k = computeLatticeKernel(
           a.nomenclature,
           b.nomenclature,
-          a.embedding,
-          b.embedding,
+          pairCompatible ? a.embedding : null,
+          pairCompatible ? b.embedding : null,
           nodes[i + 1]!,
           nodes[j + 1]!,
           this.config,

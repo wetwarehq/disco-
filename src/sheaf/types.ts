@@ -72,6 +72,7 @@ export interface ThreadStalk {
   atoms: ContextAtom[];
   nomenclature: string[];
   proseHash: string;
+  embeddingModel?: string | null;
   embedding: Float32Array | null;
   stalk: Float32Array;
   updatedAt: number;
