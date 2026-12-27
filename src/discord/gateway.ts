@@ -850,6 +850,7 @@ export class BotClient {
     try {
       const resolved = await collectReplyChain(m, {
         referenceId: messageId,
+        ephemeral: m.guildId === null,
         summarize: this.replySummarizer,
       });
       chain = resolved.chain ?? undefined;
@@ -884,6 +885,7 @@ export class BotClient {
     try {
       const resolved = await collectReplyChain(m, {
         referenceId: messageId,
+        ephemeral: m.guildId === null,
         summarize: this.replySummarizer,
       });
       chain = resolved.chain ?? undefined;

@@ -3983,4 +3983,78 @@ describe('Discord.Replies continuity', () => {
       true,
     );
   });
+
+  it('marks DM reply compaction as ephemeral so summaries do not enter the shared cache', async () => {
+    const onMessage = vi.fn();
+    const summarize = vi.fn(async () => '- compacted DM summary');
+    const client = new BotClient(
+      { name: 'disco', tokenEnv: 'T', role: 'assistant', channels: [] },
+      onMessage,
+      null,
+      () => {},
+      'https://apps.getwetware.xyz',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      null,
+      null,
+      null,
+      null,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      null,
+      summarize,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
+    const byId = new Map<string, Record<string, unknown>>();
+    for (let i = 1; i <= 7; i++) {
+      byId.set(`dm-${i}`, {
+        id: `dm-${i}`,
+        channelId: 'dm-chan',
+        author: { id: i % 2 === 0 ? 'bot-1' : 'user-1', username: i % 2 === 0 ? 'disco' : 'alice', bot: i % 2 === 0 },
+        content: `DM turn ${i}: ${'word '.repeat(700)}`,
+        cleanContent: `DM turn ${i}: ${'word '.repeat(700)}`,
+        reference: i > 1 ? { messageId: `dm-${i - 1}`, channelId: 'dm-chan' } : null,
+        embeds: [],
+        attachments: new Map(),
+        createdTimestamp: 1700000000000,
+      });
+    }
+
+    client.client.emit(Events.MessageCreate, {
+      id: 'dm-reply',
+      guildId: null,
+      channelId: 'dm-chan',
+      author: { id: 'user-1', bot: false, username: 'alice' },
+      content: 'Follow up in DM',
+      cleanContent: 'Follow up in DM',
+      system: false,
+      mentions: { has: vi.fn(() => true) },
+      attachments: new Map(),
+      reference: { messageId: 'dm-7', channelId: 'dm-chan' },
+      channel: {
+        isSendable: () => true,
+        isThread: () => false,
+        messages: {
+          cache: new Map(),
+          fetch: vi.fn(async (id: string) => byId.get(id) ?? Promise.reject(new Error('missing'))),
+        },
+      },
+    } as never);
+
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    expect(summarize).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ ephemeral: true }));
+  });
 });
