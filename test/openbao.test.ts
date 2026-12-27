@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadRuntime } from '../src/fleet/config.js';
 import { handleSetupRequest, issueCode, SETUP_KEYS } from '../src/http/setup.js';
-import { runInvestKeyAsync } from '../src/invest-key.js';
+import { runWalletKeyAsync } from '../src/wallet-key.js';
 import { runCliAsync } from '../src/keystore/cli.js';
 import {
   initOpenBaoStore,
@@ -320,7 +320,7 @@ describe('OpenBao + P==BQP lattice keystore', () => {
     expect(cliOut.at(-1)).toBe('GITHUB_TOKEN\nHOOK_TOKEN\nOPENROUTER_API_KEY\nok');
   });
 
-  it('writes /setup submissions, invest-key, and ledger-key directly into OpenBao when configured', async () => {
+  it('writes /setup submissions, wallet-key, and ledger-key directly into OpenBao when configured', async () => {
     const bao = await startMockBao();
     const dir = tempDir();
     const keys = generateKeys(MASTER_KEM);
@@ -351,11 +351,11 @@ describe('OpenBao + P==BQP lattice keystore', () => {
     });
     expect(response.status).toBe(200);
 
-    // Test invest-key and ledger-key against OpenBao
-    const investOut: string[] = [];
-    await runInvestKeyAsync([], (text) => investOut.push(text), { openbao: config });
-    expect(investOut.join('')).toContain('evm 0x');
-    await expect(runInvestKeyAsync([], () => {}, { openbao: config })).rejects.toThrow(/already exist/);
+    // Test wallet-key and ledger-key against OpenBao
+    const walletOut: string[] = [];
+    await runWalletKeyAsync([], (text) => walletOut.push(text), { openbao: config });
+    expect(walletOut.join('')).toContain('evm 0x');
+    await expect(runWalletKeyAsync([], () => {}, { openbao: config })).rejects.toThrow(/already exist/);
 
     const ledgerOut: string[] = [];
     await runLedgerKeyAsync([], (text) => ledgerOut.push(text), { openbao: config });
@@ -405,7 +405,7 @@ describe('OpenBao + P==BQP lattice keystore', () => {
         return fetch(input, init);
       },
     };
-    await expect(runInvestKeyAsync([], () => {}, { openbao: failingConfig })).rejects.toThrow(/injected failure/);
+    await expect(runWalletKeyAsync([], () => {}, { openbao: failingConfig })).rejects.toThrow(/injected failure/);
     await expect(listOpenBaoSecrets(config)).resolves.toEqual([]);
 
     // CREDENTIALS_DIRECTORY containing only openbao.token falls back to KEYSTORE_KEY_FILE
