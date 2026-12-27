@@ -138,6 +138,10 @@ export function applyNotebookOp(
   if (clientRevision < 0 || clientRevision > room.revision) {
     throw new Error(`invalid revision ${clientRevision}`);
   }
+  const oldestAvailableBase = room.history.length > 0 ? room.history[0]!.revision - 1 : room.revision;
+  if (clientRevision < oldestAvailableBase) {
+    throw new Error(`revision ${clientRevision} pruned from history; resync required`);
+  }
   let op: NotebookOp = incoming;
   if (op.type === 'text') {
     const cellId = op.cellId;
@@ -319,17 +323,20 @@ export class NotebookRoom {
   }
 
   async webSocketMessage(ws: HibernatingSocket, raw: string | ArrayBuffer): Promise<void> {
-    if (typeof raw !== 'string' || raw.length > MAX_MESSAGE_BYTES) return;
+    if (typeof raw !== 'string') return;
+    const appId = this.appId ?? (await this.state.storage.get<string>('appId')) ?? '';
+    const room = await this.ensureRoom(appId);
+    if (!room) return;
+    if (raw.length > MAX_MESSAGE_BYTES) {
+      ws.send(JSON.stringify({ type: 'resync', revision: room.revision, spec: room.spec }));
+      return;
+    }
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(raw) as Record<string, unknown>;
     } catch {
       return;
     }
-
-    const appId = this.appId ?? (await this.state.storage.get<string>('appId')) ?? '';
-    const room = await this.ensureRoom(appId);
-    if (!room) return;
 
     if (msg.type === 'hello') {
       const peer: PeerInfo = {
