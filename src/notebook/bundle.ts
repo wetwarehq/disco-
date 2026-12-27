@@ -314,10 +314,23 @@ function transformCursor(pos, op) {
 // --- Marimo DAG primitives ---
 function stripSC(src) {
   const out = []; let i = 0, n = src.length;
+  let lastSig = '';
   while (i < n) {
     const c = src[i], nx = src[i + 1];
     if (c === '/' && nx === '/') { out.push('  '); i += 2; while (i < n && src[i] !== '\\n') { out.push(' '); i++; } continue; }
     if (c === '/' && nx === '*') { out.push('  '); i += 2; while (i < n && !(src[i] === '*' && src[i + 1] === '/')) { out.push(src[i] === '\\n' ? '\\n' : ' '); i++; } if (i < n) { out.push('  '); i += 2; } continue; }
+    if (c === '/' && (lastSig === '' || '([{:;,=!&|?+-*%^~<>'.includes(lastSig))) {
+      out.push(' '); i++; let inClass = false;
+      while (i < n && src[i] !== '\\n') {
+        if (src[i] === '\\\\') { out.push('  '); i += 2; continue; }
+        if (src[i] === '[') inClass = true;
+        else if (src[i] === ']') inClass = false;
+        else if (src[i] === '/' && !inClass) { out.push(' '); i++; while (i < n && /[a-z]/i.test(src[i])) { out.push(' '); i++; } break; }
+        out.push(' '); i++;
+      }
+      lastSig = ')';
+      continue;
+    }
     if (c === "'" || c === '"' || c === '\`') {
       const q = c; out.push(' '); i++;
       while (i < n) {
@@ -325,8 +338,10 @@ function stripSC(src) {
         if (src[i] === q) { out.push(' '); i++; break; }
         out.push(src[i] === '\\n' ? '\\n' : ' '); i++;
       }
+      lastSig = ')';
       continue;
     }
+    if (!/\\s/.test(c)) lastSig = c;
     out.push(c); i++;
   }
   return out.join('');
@@ -353,6 +368,7 @@ function collectPatternIdents(src, start, end, out) {
     if (c === '{') {
       i++;
       while (i < end) {
+        const before = i;
         skipWs();
         if (src[i] === '}') { i++; break; }
         if (src.startsWith('...', i)) {
@@ -363,6 +379,7 @@ function collectPatternIdents(src, start, end, out) {
             i = e;
           }
           skipWs(); if (src[i] === ',') i++;
+          if (i === before) i++;
           continue;
         }
         let keyName = null;
@@ -380,10 +397,12 @@ function collectPatternIdents(src, start, end, out) {
         if (src[i] === '=') { i++; skipDefault(); }
         skipWs();
         if (src[i] === ',') i++;
+        if (i === before) i++;
       }
     } else if (c === '[') {
       i++;
       while (i < end) {
+        const before = i;
         skipWs();
         if (src[i] === ']') { i++; break; }
         if (src[i] === ',') { i++; continue; }
@@ -392,6 +411,7 @@ function collectPatternIdents(src, start, end, out) {
         if (src[i] === '=') { i++; skipDefault(); }
         skipWs();
         if (src[i] === ',') i++;
+        if (i === before) i++;
       }
     } else if (isS(c)) {
       let e = i; while (e < end && isP(src[e])) e++;
@@ -941,8 +961,15 @@ function renderPeers() {
 
 function flushOps() {
   if (inflight || !welcomed || !ws || ws.readyState !== WebSocket.OPEN || pendingQueue.length === 0) return;
-  inflight = pendingQueue.shift();
-  ws.send(JSON.stringify({ type: 'op', revision, op: inflight }));
+  const next = pendingQueue.shift();
+  const payload = JSON.stringify({ type: 'op', revision, op: next });
+  if (payload.length > 120 * 1024) {
+    pendingQueue.length = 0;
+    ws.send(JSON.stringify({ type: 'hello', clientId, name: myName, color: myColor }));
+    return;
+  }
+  inflight = next;
+  ws.send(payload);
 }
 
 function sendOp(op) {
@@ -956,27 +983,53 @@ function scheduleRefresh() {
 }
 
 function rebasePendingAgainstWelcome(serverSpec) {
-  const nextOps = [];
+  const touchedText = new Set();
+  const addedIds = new Set();
+  const deletedIds = new Set();
+  const touchedControls = new Set();
+  for (const op of pendingQueue) {
+    if (op.type === 'text') touchedText.add(op.cellId);
+    else if (op.type === 'add_cell') { addedIds.add(op.cell.id); deletedIds.delete(op.cell.id); }
+    else if (op.type === 'delete_cell') { deletedIds.add(op.cellId); addedIds.delete(op.cellId); touchedText.delete(op.cellId); }
+    else if (op.type === 'control') touchedControls.add(op.key);
+  }
+  const merged = structuredClone(serverSpec);
   const serverCells = new Map((serverSpec.cells || []).map(c => [c.id, c]));
   const localCells = new Map((spec.cells || []).map(c => [c.id, c]));
-  for (const [id, lc] of localCells) {
-    const sc = serverCells.get(id);
-    if (!sc) {
+  const nextOps = [];
+  for (const id of deletedIds) {
+    if (serverCells.has(id)) {
+      merged.cells = merged.cells.filter(c => c.id !== id);
+      nextOps.push({ type: 'delete_cell', cellId: id });
+    }
+  }
+  for (const id of addedIds) {
+    const lc = localCells.get(id);
+    if (lc && !serverCells.has(id)) {
+      merged.cells.push(structuredClone(lc));
       nextOps.push({ type: 'add_cell', cell: structuredClone(lc) });
-    } else if (sc.source !== lc.source) {
+    }
+  }
+  for (const id of touchedText) {
+    const lc = localCells.get(id);
+    const sc = serverCells.get(id);
+    if (lc && sc && sc.source !== lc.source) {
+      const target = merged.cells.find(c => c.id === id);
+      if (target) target.source = lc.source;
       nextOps.push({ type: 'text', cellId: id, op: diffToTextOp(sc.source, lc.source) });
     }
   }
-  for (const [id] of serverCells) {
-    if (!localCells.has(id)) nextOps.push({ type: 'delete_cell', cellId: id });
+  for (const k of touchedControls) {
+    if (k in (spec.controls || {})) {
+      merged.controls = { ...(merged.controls || {}), [k]: spec.controls[k] };
+      nextOps.push({ type: 'control', key: k, value: spec.controls[k] });
+    }
   }
-  const scControls = serverSpec.controls || {};
-  for (const [k, v] of Object.entries(spec.controls || {})) {
-    if (scControls[k] !== v) nextOps.push({ type: 'control', key: k, value: v });
-  }
+  spec = merged;
   pendingQueue.length = 0;
   inflight = null;
   for (const op of nextOps) pendingQueue.push(op);
+  renderNotebook();
 }
 
 function connectCollab(roomId) {
@@ -1105,6 +1158,70 @@ function updateDagBanner(evalRes) {
   }
 }
 
+function controlsSignature(ctrls) {
+  return JSON.stringify((ctrls || []).map(c => ({
+    k: c.key, t: c.controlType, l: c.label, min: c.min, max: c.max, step: c.step, opts: c.options,
+  })));
+}
+
+function buildControlsBar(ctrls) {
+  const bar = document.createElement('div');
+  bar.className = 'controls-bar';
+  bar.dataset.controlsSig = controlsSignature(ctrls);
+  for (const ctrl of ctrls) {
+    const cEl = document.createElement('div'); cEl.className = 'control';
+    const lbl = document.createElement('label');
+    lbl.innerHTML = '<span>' + esc(ctrl.label) + '</span><strong data-control-val="' + esc(ctrl.key) + '">' + esc(ctrl.value) + '</strong>';
+    cEl.append(lbl);
+    if (ctrl.controlType === 'slider') {
+      const inp = document.createElement('input'); inp.type = 'range'; inp.dataset.controlKey = ctrl.key;
+      inp.min = ctrl.min; inp.max = ctrl.max; inp.step = ctrl.step ?? 1; inp.value = ctrl.value;
+      inp.addEventListener('input', () => {
+        const v = Number(inp.value);
+        spec.controls[ctrl.key] = v;
+        sendOp({ type: 'control', key: ctrl.key, value: v });
+        refreshOutputsOnly();
+      });
+      cEl.append(inp);
+    } else if (ctrl.controlType === 'select') {
+      const sel = document.createElement('select'); sel.dataset.controlKey = ctrl.key;
+      for (const opt of ctrl.options || []) {
+        const o = document.createElement('option'); o.value = opt; o.textContent = opt; o.selected = opt === ctrl.value;
+        sel.append(o);
+      }
+      sel.addEventListener('change', () => {
+        spec.controls[ctrl.key] = sel.value;
+        sendOp({ type: 'control', key: ctrl.key, value: sel.value });
+        refreshOutputsOnly();
+      });
+      cEl.append(sel);
+    } else if (ctrl.controlType === 'toggle') {
+      const inp = document.createElement('input'); inp.type = 'checkbox'; inp.dataset.controlKey = ctrl.key; inp.checked = Boolean(ctrl.value);
+      inp.style.width = '24px'; inp.style.height = '24px';
+      inp.addEventListener('change', () => {
+        spec.controls[ctrl.key] = inp.checked;
+        sendOp({ type: 'control', key: ctrl.key, value: inp.checked });
+        refreshOutputsOnly();
+      });
+      cEl.append(inp);
+    } else if (ctrl.controlType === 'number') {
+      const inp = document.createElement('input'); inp.type = 'number'; inp.dataset.controlKey = ctrl.key;
+      if (ctrl.min !== undefined) inp.min = ctrl.min;
+      if (ctrl.max !== undefined) inp.max = ctrl.max;
+      inp.step = ctrl.step ?? 1; inp.value = ctrl.value;
+      inp.addEventListener('change', () => {
+        const v = Number(inp.value);
+        spec.controls[ctrl.key] = v;
+        sendOp({ type: 'control', key: ctrl.key, value: v });
+        refreshOutputsOnly();
+      });
+      cEl.append(inp);
+    }
+    bar.append(cEl);
+  }
+  return bar;
+}
+
 function refreshOutputsOnly() {
   const evalRes = evaluateNotebook(spec.cells, spec.controls || {});
   spec.controls = evalRes.controls;
@@ -1133,6 +1250,20 @@ function refreshOutputsOnly() {
       meta.innerHTML = '<span class="cell-title">' + esc(cell.title || cell.id) + '</span>' +
         outs.map(v => '<span class="tag out">' + esc(v) + '</span>').join('') +
         deps.map(d => '<span class="tag dep">← ' + esc(d) + '</span>').join('');
+    }
+    const body = sec.querySelector('.cell-body');
+    const existingBar = body?.querySelector('.controls-bar');
+    const nextCtrls = res?.controls || [];
+    const nextSig = controlsSignature(nextCtrls);
+    const activeInsideBar = existingBar && document.activeElement && existingBar.contains(document.activeElement);
+    if (body && !activeInsideBar) {
+      if (nextCtrls.length === 0 && existingBar) {
+        existingBar.remove();
+      } else if (nextCtrls.length > 0 && (!existingBar || existingBar.dataset.controlsSig !== nextSig)) {
+        const freshBar = buildControlsBar(nextCtrls);
+        if (existingBar) existingBar.replaceWith(freshBar);
+        else body.prepend(freshBar);
+      }
     }
     const outBox = sec.querySelector('.cell-output');
     if (outBox) {
@@ -1204,59 +1335,7 @@ function renderNotebook() {
 
     const body = document.createElement('div'); body.className = 'cell-body';
     if (res?.controls?.length) {
-      const bar = document.createElement('div'); bar.className = 'controls-bar';
-      for (const ctrl of res.controls) {
-        const cEl = document.createElement('div'); cEl.className = 'control';
-        const lbl = document.createElement('label');
-        lbl.innerHTML = '<span>' + esc(ctrl.label) + '</span><strong data-control-val="' + esc(ctrl.key) + '">' + esc(ctrl.value) + '</strong>';
-        cEl.append(lbl);
-        if (ctrl.controlType === 'slider') {
-          const inp = document.createElement('input'); inp.type = 'range'; inp.dataset.controlKey = ctrl.key;
-          inp.min = ctrl.min; inp.max = ctrl.max; inp.step = ctrl.step ?? 1; inp.value = ctrl.value;
-          inp.addEventListener('input', () => {
-            const v = Number(inp.value);
-            spec.controls[ctrl.key] = v;
-            sendOp({ type: 'control', key: ctrl.key, value: v });
-            refreshOutputsOnly();
-          });
-          cEl.append(inp);
-        } else if (ctrl.controlType === 'select') {
-          const sel = document.createElement('select'); sel.dataset.controlKey = ctrl.key;
-          for (const opt of ctrl.options || []) {
-            const o = document.createElement('option'); o.value = opt; o.textContent = opt; o.selected = opt === ctrl.value;
-            sel.append(o);
-          }
-          sel.addEventListener('change', () => {
-            spec.controls[ctrl.key] = sel.value;
-            sendOp({ type: 'control', key: ctrl.key, value: sel.value });
-            refreshOutputsOnly();
-          });
-          cEl.append(sel);
-        } else if (ctrl.controlType === 'toggle') {
-          const inp = document.createElement('input'); inp.type = 'checkbox'; inp.dataset.controlKey = ctrl.key; inp.checked = Boolean(ctrl.value);
-          inp.style.width = '24px'; inp.style.height = '24px';
-          inp.addEventListener('change', () => {
-            spec.controls[ctrl.key] = inp.checked;
-            sendOp({ type: 'control', key: ctrl.key, value: inp.checked });
-            refreshOutputsOnly();
-          });
-          cEl.append(inp);
-        } else if (ctrl.controlType === 'number') {
-          const inp = document.createElement('input'); inp.type = 'number'; inp.dataset.controlKey = ctrl.key;
-          if (ctrl.min !== undefined) inp.min = ctrl.min;
-          if (ctrl.max !== undefined) inp.max = ctrl.max;
-          inp.step = ctrl.step ?? 1; inp.value = ctrl.value;
-          inp.addEventListener('change', () => {
-            const v = Number(inp.value);
-            spec.controls[ctrl.key] = v;
-            sendOp({ type: 'control', key: ctrl.key, value: v });
-            refreshOutputsOnly();
-          });
-          cEl.append(inp);
-        }
-        bar.append(cEl);
-      }
-      body.append(bar);
+      body.append(buildControlsBar(res.controls));
     }
 
     const outBox = document.createElement('div'); outBox.className = 'cell-output';
@@ -1284,7 +1363,7 @@ document.getElementById('btn-add-cell').addEventListener('click', () => {
   const cell = { id, title: 'New Cell', kind: 'code', source: 'return ui.md("Edit this cell to add a table, graph, or diagram.");' };
   spec.cells.push(cell);
   expandedCode.add(id);
-  sendOp({ type: 'add_cell', cell });
+  sendOp({ type: 'add_cell', cell: structuredClone(cell) });
   renderNotebook();
 });
 document.getElementById('btn-export').addEventListener('click', () => {

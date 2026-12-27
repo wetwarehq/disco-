@@ -283,6 +283,7 @@ describe('Worker /api/notebooks routes', () => {
       BUCKET: memoryBucket({ 'apps/notebook-abc/notebook.json': JSON.stringify(sampleNotebook()) }),
       PUBLISH_TOKEN: 'tok',
       DISCORD_CLIENT_ID: '123',
+      DISCO_URL: 'https://disco.getwetware.xyz',
     };
     const res = await handle(new Request('https://apps.getwetware.xyz/api/notebooks/notebook-abc/state'), env);
     expect(res.status).toBe(200);
@@ -301,6 +302,7 @@ describe('Worker /api/notebooks routes', () => {
       BUCKET: memoryBucket(),
       PUBLISH_TOKEN: 'tok',
       DISCORD_CLIENT_ID: '123',
+      DISCO_URL: 'https://disco.getwetware.xyz',
       NOTEBOOK_ROOMS: {
         idFromName,
         get: () => ({ fetch: stubFetch }),
