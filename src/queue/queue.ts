@@ -27,6 +27,12 @@ export interface PromptBook {
   style: PromptBookStyle;
   prompts: string[];
   renders: number;
+  videos: number;
+  videoStatus: 'running' | 'done' | 'failed' | null;
+  videoIndex: number | null;
+  videoUrl: string | null;
+  videoModel: string | null;
+  videoError: string | null;
   createdAt: number;
   expiresAt: number;
 }
@@ -39,9 +45,16 @@ export type PromptBookRenderClaim =
   | { status: 'ok'; book: PromptBook; prompt: string; remaining: number }
   | { status: 'not-found' | 'forbidden' | 'expired' | 'bad-index' | 'cap' | 'busy' };
 
+export type PromptBookVideoClaim =
+  | { status: 'ok'; book: PromptBook; prompt: string; remaining: number }
+  | { status: 'not-found' | 'forbidden' | 'expired' | 'bad-index' | 'cap' | 'busy' };
+
+export type PromptBookVideoResult = { url: string; model: string } | { error: string };
+
 const EXPLORE_TTL_MS = 24 * 60 * 60 * 1000;
 const PROMPT_BOOK_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_PROMPT_BOOK_RENDERS = 8;
+export const MAX_PROMPT_BOOK_VIDEOS = 1;
 
 interface EphemeralJob {
   job: Job;
@@ -96,6 +109,20 @@ export class Queue {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );`);
+    const videoColumns = [
+      ['videos', 'INTEGER NOT NULL DEFAULT 0'],
+      ['video_status', 'TEXT'],
+      ['video_index', 'INTEGER'],
+      ['video_url', 'TEXT'],
+      ['video_model', 'TEXT'],
+      ['video_error', 'TEXT'],
+    ] as const;
+    for (const [name, definition] of videoColumns) {
+      const columns = this.db.prepare('PRAGMA table_info(prompt_books)').all() as { name: string }[];
+      if (!columns.some((column) => column.name === name)) {
+        this.db.exec(`ALTER TABLE prompt_books ADD COLUMN ${name} ${definition}`);
+      }
+    }
     this.expireExploreThreads();
     const queued = this.db
       .prepare("SELECT rowid FROM jobs WHERE state = 'queued' ORDER BY rowid")
@@ -309,6 +336,12 @@ export class Queue {
       style: input.style,
       prompts: [...input.prompts],
       renders: 0,
+      videos: 0,
+      videoStatus: null,
+      videoIndex: null,
+      videoUrl: null,
+      videoModel: null,
+      videoError: null,
       createdAt: now,
       expiresAt: now + PROMPT_BOOK_TTL_MS,
     };
@@ -335,7 +368,8 @@ export class Queue {
   getPromptBook(id: string, token: string, now = Date.now()): PromptBookAccess {
     const row = this.db
       .prepare(
-        `SELECT id, token_hash, bot, channel_id, style, prompts, renders, created_at, expires_at
+        `SELECT id, token_hash, bot, channel_id, style, prompts, renders, videos, video_status, video_index,
+                video_url, video_model, video_error, created_at, expires_at
          FROM prompt_books WHERE id = ?`,
       )
       .get(id) as
@@ -347,6 +381,12 @@ export class Queue {
           style: PromptBookStyle;
           prompts: string;
           renders: number;
+          videos: number;
+          video_status: 'running' | 'done' | 'failed' | null;
+          video_index: number | null;
+          video_url: string | null;
+          video_model: string | null;
+          video_error: string | null;
           created_at: number;
           expires_at: number;
         }
@@ -364,6 +404,12 @@ export class Queue {
       style: row.style,
       prompts: JSON.parse(row.prompts) as string[],
       renders: row.renders,
+      videos: row.videos,
+      videoStatus: row.video_status,
+      videoIndex: row.video_index,
+      videoUrl: row.video_url,
+      videoModel: row.video_model,
+      videoError: row.video_error,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
     };
@@ -417,8 +463,81 @@ export class Queue {
     this.promptBooksInFlight.delete(id);
   }
 
+  claimPromptBookVideo(id: string, token: string, index: number, now = Date.now()): PromptBookVideoClaim {
+    const access = this.getPromptBook(id, token, now);
+    if (access.status !== 'ok') return access;
+    if (!Number.isInteger(index) || index < 0 || index >= access.book.prompts.length) {
+      return { status: 'bad-index' };
+    }
+    if (access.book.videoStatus === 'running') return { status: 'busy' };
+    if (access.book.videos >= MAX_PROMPT_BOOK_VIDEOS) return { status: 'cap' };
+
+    const updated = this.db
+      .prepare(
+        `UPDATE prompt_books
+         SET videos = videos + 1, video_status = 'running', video_index = ?,
+             video_url = NULL, video_model = NULL, video_error = NULL
+         WHERE id = ? AND videos < ? AND expires_at > ? AND (video_status IS NULL OR video_status <> 'running')`,
+      )
+      .run(index, id, MAX_PROMPT_BOOK_VIDEOS, now);
+    if (Number(updated.changes) !== 1) {
+      const refreshed = this.getPromptBook(id, token, now);
+      if (refreshed.status !== 'ok') return refreshed;
+      return refreshed.book.videoStatus === 'running'
+        ? { status: 'busy' }
+        : refreshed.book.videos >= MAX_PROMPT_BOOK_VIDEOS
+          ? { status: 'cap' }
+          : { status: 'busy' };
+    }
+
+    const book: PromptBook = {
+      ...access.book,
+      videos: access.book.videos + 1,
+      videoStatus: 'running',
+      videoIndex: index,
+      videoUrl: null,
+      videoModel: null,
+      videoError: null,
+    };
+    return {
+      status: 'ok',
+      book,
+      prompt: book.prompts[index]!,
+      remaining: MAX_PROMPT_BOOK_VIDEOS - book.videos,
+    };
+  }
+
+  finishPromptBookVideo(id: string, result: PromptBookVideoResult): void {
+    if ('error' in result) {
+      this.db
+        .prepare(
+          `UPDATE prompt_books
+           SET videos = MAX(0, videos - 1), video_status = 'failed',
+               video_url = NULL, video_model = NULL, video_error = ?
+           WHERE id = ? AND video_status = 'running'`,
+        )
+        .run(result.error, id);
+      return;
+    }
+    this.db
+      .prepare(
+        `UPDATE prompt_books
+         SET video_status = 'done', video_url = ?, video_model = ?, video_error = NULL
+         WHERE id = ? AND video_status = 'running'`,
+      )
+      .run(result.url, result.model, id);
+  }
+
   /** Call once at startup. Returns interrupted runs (now failed) and deliveries to resume. */
   recover(): { interrupted: Job[]; resume: Job[] } {
+    this.db
+      .prepare(
+        `UPDATE prompt_books
+         SET videos = MAX(0, videos - 1), video_status = 'failed',
+             video_url = NULL, video_model = NULL, video_error = 'interrupted by restart'
+         WHERE video_status = 'running'`,
+      )
+      .run();
     const rows = (state: string) =>
       (this.db.prepare('SELECT rowid, envelope, response, sent FROM jobs WHERE state = ? ORDER BY rowid').all(state) as {
         rowid: number;
