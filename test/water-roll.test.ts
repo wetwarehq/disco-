@@ -151,7 +151,7 @@ waterDescribe('water roll subprocess', () => {
     expect(screenplay).toBe(golden);
   });
 
-  it('keeps equal outcomes when a control has no effect', async () => {
+  it('keeps distinct absolute outcomes for a zero-speed hinge', async () => {
     const initial = await runWaterRoll({ scene, rewrites: [] }, { waterPath });
     const result = await runWaterRoll(
       {
@@ -163,7 +163,8 @@ waterDescribe('water roll subprocess', () => {
     );
 
     expect(result.options).toHaveLength(4);
-    expect(new Set(result.options?.map((option) => option.universe_id)).size).toBe(1);
+    expect(result.options?.map((option) => option.value)).toEqual([2, 5, 10, 20]);
+    expect(new Set(result.options?.map((option) => option.universe_id)).size).toBe(4);
   });
 
   it('distinguishes a scene with no moving body for image-only fallback', async () => {
