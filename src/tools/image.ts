@@ -106,7 +106,9 @@ async function produce(
     typeof produced.aspect_ratio === 'string' && VALID_ASPECT_RATIOS.includes(produced.aspect_ratio as (typeof VALID_ASPECT_RATIOS)[number])
       ? produced.aspect_ratio
       : '16:9';
-  const prompt = stripMidjourneyFlags(boundedPrompt(produced.prompt)).replace(/`/g, 'ˋ');
+  const prompt = boundedPrompt(
+    typeof produced.prompt === 'string' ? stripMidjourneyFlags(produced.prompt.trim()) : produced.prompt,
+  ).replace(/`/g, 'ˋ');
   return { style, prompt: `${prompt} ${midjourneyFlags(style, aspectRatio)}` };
 }
 

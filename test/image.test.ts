@@ -54,6 +54,26 @@ describe('Midjourney image prompts', () => {
     });
   });
 
+  it('strips producer flags before bounding a long prompt', async () => {
+    const body = `${'word '.repeat(118)}words`;
+    const fetchFn = mockFetch(
+      producerResponse({
+        style: 'photoreal',
+        prompt: `${body} --ar 16:9 --raw`,
+        aspect_ratio: '16:9',
+      }),
+    );
+
+    const result = await makeImage(
+      { text: 'long image prompt' },
+      { apiKey: 'test-key', producerModel: 'producer', fetchFn },
+    );
+
+    expect(body).toHaveLength(595);
+    expect(result.prompt).toBe(`${body} --ar 16:9 --raw`);
+    expect(result.prompt.match(/--ar/g)).toHaveLength(1);
+  });
+
   it.each([undefined, '4:3', 4])('defaults an invalid or missing aspect ratio to 16:9 (%s)', async (aspect_ratio) => {
     const fetchFn = mockFetch(producerResponse({ style: 'anime', prompt: 'a fox', aspect_ratio }));
 
