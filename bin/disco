@@ -58,6 +58,7 @@ linear_remove_labels_json=
 linear_remove_labels_count=0
 linear_title=
 linear_description=
+linear_description_set=0
 linear_project=
 linear_cycle=
 linear_due=
@@ -122,7 +123,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --description)
       { [ "$command" = issue ] || [ "$command" = linear ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --description requires a value for issue or linear' >&2; exit 2; }
-      if [ "$command" = issue ]; then description=$2; else linear_description=$2; fi
+      if [ "$command" = issue ]; then description=$2; else linear_description=$2; linear_description_set=1; fi
       shift 2
       ;;
     --status|--assignee|--priority|--add-label|--remove-label|--title|--project|--cycle|--due|--estimate|--parent|--team|--label|--comment|--text)
@@ -278,7 +279,7 @@ case "$command" in
     [ "$linear_add_labels_count" -eq 0 ] || append_json_arg addLabels "$linear_add_labels_json"
     [ "$linear_remove_labels_count" -eq 0 ] || append_json_arg removeLabels "$linear_remove_labels_json"
     [ -z "$linear_title" ] || append_arg title "$linear_title"
-    [ -z "$linear_description" ] || append_arg description "$linear_description"
+    [ "$linear_description_set" -eq 0 ] || append_arg description "$linear_description"
     [ -z "$linear_project" ] || append_arg project "$linear_project"
     [ -z "$linear_cycle" ] || append_arg cycle "$linear_cycle"
     [ -z "$linear_due" ] || append_arg due "$linear_due"

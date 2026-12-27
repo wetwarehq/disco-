@@ -195,11 +195,18 @@ describe.skipIf(!available)('bin/disco', () => {
       },
     });
 
+    const clearDescription = await runCli(url, tempDir, ['linear', 'update', 'wet-198', '--description', '']);
+    expect(clearDescription.code).toBe(0);
+    expect(requests[1]?.body).toEqual({
+      cmd: 'linear',
+      args: { op: 'update', issue: 'wet-198', description: '' },
+    });
+
     const edited = await runCli(url, tempDir, [
       'linear', 'edit-comment', '--comment', 'https://linear.app/issue/WET-198#comment-abc', '--text', 'Updated',
     ]);
     expect(edited.code).toBe(0);
-    expect(requests[1]?.body).toEqual({
+    expect(requests[2]?.body).toEqual({
       cmd: 'linear',
       args: { op: 'edit-comment', comment: 'https://linear.app/issue/WET-198#comment-abc', text: 'Updated' },
     });
