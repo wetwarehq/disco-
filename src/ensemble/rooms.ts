@@ -186,12 +186,7 @@ export class EnsembleManager {
     const activeCount = (
       this.db.prepare(`SELECT COUNT(*) AS c FROM ensemble_rooms WHERE status = 'active'`).get() as { c: number }
     ).c;
-    if (activeCount >= this.maxRooms) {
-      const oldest = this.db
-        .prepare(`SELECT id FROM ensemble_rooms WHERE status = 'active' ORDER BY updated_at ASC LIMIT 1`)
-        .get() as { id: string } | undefined;
-      if (oldest) this.close(oldest.id);
-    }
+    if (activeCount >= this.maxRooms) return null;
     return this.create(input);
   }
 

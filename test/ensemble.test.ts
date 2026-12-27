@@ -222,7 +222,7 @@ describe('EnsembleManager', () => {
     expect(COMMANDS.find((c) => c.name === 'ensemble')).toBeUndefined();
   });
 
-  it('auto-provisions, reuses, evicts at capacity, and releases resources on expiry', async () => {
+  it('auto-provisions, reuses, fails soft at capacity, and releases resources on expiry', async () => {
     let now = 1_000_000;
     const closedTunnels: string[] = [];
     const manager = new EnsembleManager({
@@ -258,19 +258,19 @@ describe('EnsembleManager', () => {
       const second = manager.ensureRoom({ channelId: 'c2', threadId: null, topic: 'Second', createdBy: 'disco' });
       expect(second).not.toBeNull();
 
-      // Capacity is 2: ensuring a third room evicts the oldest active room (first)
+      // Capacity is 2: ensuring a third room fails soft without evicting existing rooms
       now += 1_000;
       const third = manager.ensureRoom({ channelId: 'c3', threadId: null, topic: 'Third', createdBy: 'disco' });
-      expect(third).not.toBeNull();
-      expect(manager.list().map((r) => r.id).sort()).toEqual([second!.id, third!.id].sort());
-      expect(closedTunnels).toContain(first!.id);
+      expect(third).toBeNull();
+      expect(manager.list().map((r) => r.id).sort()).toEqual([first!.id, second!.id].sort());
+      expect(closedTunnels).toEqual([]);
 
       // Advancing past TTL closes remaining rooms and releases their resources
       now += 120_000;
       const pruned = manager.pruneExpired();
       expect(pruned).toBe(2);
+      expect(closedTunnels).toContain(first!.id);
       expect(closedTunnels).toContain(second!.id);
-      expect(closedTunnels).toContain(third!.id);
       expect(manager.list()).toEqual([]);
     } finally {
       manager.closeDb();
