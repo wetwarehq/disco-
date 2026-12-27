@@ -131,6 +131,10 @@ describe('repository tools', () => {
         timeout: 10_000,
         maxBuffer: 2 * 1024 * 1024,
       });
+      const grepEnv = options?.env as NodeJS.ProcessEnv;
+      expect(grepEnv.GIT_CONFIG_COUNT).toBeUndefined();
+      expect(grepEnv.GIT_CONFIG_KEY_0).toBeUndefined();
+      expect(grepEnv.GIT_CONFIG_VALUE_0).toBeUndefined();
       const home = (options?.env as NodeJS.ProcessEnv).HOME!;
       expect(home).not.toBe(root);
       expect(dirname(home)).toBe(dirname(root));
@@ -233,12 +237,14 @@ describe('withRepoCheckout', () => {
     });
     const workspace = await workDir();
     let checkout = '';
+    let grepEnv: NodeJS.ProcessEnv | undefined;
     try {
       const result = await withRepoCheckout(
         { owner: 'wetwarehq', name: 'disco-', pr: 34 },
         { token: 'github-secret', workDir: workspace },
-        async (root) => {
+        async (root, gitContext) => {
           checkout = root;
+          grepEnv = gitContext.env;
           expect(existsSync(root)).toBe(true);
           expect((await stat(root)).mode & 0o777).toBe(0o700);
           return root;
@@ -293,6 +299,13 @@ describe('withRepoCheckout', () => {
       });
       expect(cloneEnv.HOME).not.toBe(checkout);
       expect(dirname(cloneEnv.HOME!)).toBe(workspace);
+      expect(grepEnv).toEqual({
+        PATH: process.env.PATH ?? '',
+        HOME: cloneEnv.HOME,
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      });
       expect(JSON.stringify(execFileMock.mock.calls.map((call) => call[1]))).not.toContain('github-secret');
       expect(existsSync(checkout)).toBe(false);
       expect(existsSync(cloneEnv.HOME!)).toBe(false);

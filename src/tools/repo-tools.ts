@@ -21,20 +21,26 @@ export interface RepoGitContext {
   env: NodeJS.ProcessEnv;
 }
 
-function createGitContext(home: string, token?: string): RepoGitContext {
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH ?? '',
-    HOME: home,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
+function createGitContext(home: string): RepoGitContext {
+  return {
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: home,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
   };
+}
+
+function gitEnvironment(context: RepoGitContext, token?: string): NodeJS.ProcessEnv {
+  const env = { ...context.env };
   if (token) {
     env.GIT_CONFIG_COUNT = '1';
     env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
     env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`;
   }
-  return { env };
+  return env;
 }
 
 function gitArgs(args: string[]): string[] {
@@ -252,21 +258,22 @@ export async function withRepoCheckout<T>(
   const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   try {
     home = await mkdtemp(join(opts.workDir, 'eng-home-'));
-    const gitContext = createGitContext(home, opts.token);
+    const gitContext = createGitContext(home);
+    const env = gitEnvironment(gitContext, opts.token);
     await runGit(
       ['clone', '--depth', '1', '--no-tags', `https://github.com/${repo.owner}/${repo.name}.git`, root],
-      { env: gitContext.env, timeout, maxBuffer: 10 * 1024 * 1024 },
+      { env, timeout, maxBuffer: 10 * 1024 * 1024 },
     );
     if (repo.pr !== undefined) {
       await runGit(['fetch', '--depth', '1', 'origin', `pull/${repo.pr}/head`], {
         cwd: root,
-        env: gitContext.env,
+        env,
         timeout,
         maxBuffer: 10 * 1024 * 1024,
       });
       await runGit(['checkout', '--detach', 'FETCH_HEAD'], {
         cwd: root,
-        env: gitContext.env,
+        env,
         timeout,
         maxBuffer: 10 * 1024 * 1024,
       });
