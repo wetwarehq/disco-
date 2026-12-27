@@ -8,6 +8,7 @@ import { BotClient } from '../src/discord/gateway.js';
 import { parseFleet } from '../src/fleet/config.js';
 import { evmAddressFromPrivateKey } from '../src/tools/wallet/keys.js';
 import { PaymentService, formatPaymentRequest, formatPaymentResult, type PaymentOptions } from '../src/tools/wallet/payments.js';
+import { WalletError } from '../src/tools/wallet/policy.js';
 import { WalletStore } from '../src/tools/wallet/store.js';
 
 const USER = '100000000000000001';
@@ -200,6 +201,9 @@ describe('PaymentService', () => {
     await expect(pay.request(URL_, USER)).rejects.toThrow('does not accept USDC on Base');
     await expect(pay.request('http://shop.example/', USER)).rejects.toThrow('Only https');
     await expect(pay.request('https://127.0.0.1/', USER)).rejects.toThrow('not public');
+    await expect(pay.request('not a link', USER)).rejects.toBeInstanceOf(WalletError);
+    const offline = async () => Promise.reject(new Error('getaddrinfo ENOTFOUND'));
+    await expect(service({ fetchFn: offline }).request(URL_, USER)).rejects.toBeInstanceOf(WalletError);
     await expect(service({ fetchFn: async () => new Response('free') }).request(URL_, USER)).rejects.toThrow('HTTP 200');
     await expect(service({ fetchFn, evmKey: undefined }).request(URL_, USER)).rejects.toThrow('no Base wallet');
     await expect(service({ fetchFn }, []).request(URL_, USER)).rejects.toThrow('allowedUsers');

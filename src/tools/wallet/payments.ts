@@ -102,11 +102,21 @@ export class PaymentService {
   async request(rawUrl: string, requestedBy: string): Promise<PaymentRecord> {
     assertWalletUser(requestedBy, this.allowedUsers);
     this.signer();
-    const parsed = validateUrl(rawUrl.trim());
+    let parsed: URL;
+    try {
+      parsed = validateUrl(rawUrl.trim());
+    } catch (error) {
+      throw new WalletError(error instanceof Error ? error.message : 'invalid URL');
+    }
     if (parsed.protocol !== 'https:') throw new WalletError('Only https links can be paid.');
     parsed.hash = '';
     const url = parsed.href;
-    const response = await this.fetchFn(url, { headers: new Headers(), signal: AbortSignal.timeout(QUOTE_TIMEOUT_MS) });
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, { headers: new Headers(), signal: AbortSignal.timeout(QUOTE_TIMEOUT_MS) });
+    } catch (error) {
+      throw new WalletError(`That link could not be read: ${error instanceof Error ? error.message : 'request failed'}`);
+    }
     if (response.status !== 402) {
       throw new WalletError(`That link did not ask for payment (HTTP ${response.status}).`);
     }
