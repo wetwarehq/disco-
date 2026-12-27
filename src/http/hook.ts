@@ -1044,6 +1044,7 @@ export async function handleHookRequest(
       'flip',
       'recurse',
       'ensemble',
+      'threads',
       'image',
       'video',
     ].includes(cmd)
