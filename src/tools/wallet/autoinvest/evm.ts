@@ -6,6 +6,7 @@ import {
   erc20Abi,
   http,
   parseAbi,
+  parseEventLogs,
   type Address,
   type Hex,
 } from 'viem';
@@ -280,12 +281,13 @@ export class EvmVenue implements Venue {
       signing?.();
       return signer.sendRawTransaction({ serializedTransaction: await signer.signTransaction(request as never) });
     };
-    const confirmed = async (hash: Hex): Promise<boolean> => {
+    const mined = async (hash: Hex) => {
       const receipt = await reader.waitForTransactionReceipt({ hash, timeout: this.opts.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS });
       // A receipt for another hash means a different transaction took this nonce, so this one's fate is unknown.
       if (receipt.transactionHash !== hash) throw new WalletError('Another transaction replaced this one.');
-      return receipt.status === 'success';
+      return receipt;
     };
+    const confirmed = async (hash: Hex): Promise<boolean> => (await mined(hash)).status === 'success';
 
     const allowance = await reader.readContract({ address: src, abi: erc20Abi, functionName: 'allowance', args: [account.address, router] });
     if (allowance < amount) {
@@ -309,7 +311,13 @@ export class EvmVenue implements Venue {
       throw new WalletError(`The swap was refused: ${error instanceof Error ? ((error as { shortMessage?: string }).shortMessage ?? error.message) : 'unknown error'}`);
     }
     hooks.sent(hash);
-    if (!(await confirmed(hash))) throw new SwapReverted(hash);
-    return { transaction: hash, received: (await balance()) - before };
+    const receipt = await mined(hash);
+    if (receipt.status !== 'success') throw new SwapReverted(hash);
+    if (same(trade.receiver, account.address)) return { transaction: hash, received: (await balance()) - before };
+    // Someone else's wallet can move funds meanwhile, so what it was paid is read from this transaction's own transfers.
+    const paid = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs: receipt.logs })
+      .filter((log) => same(log.address, trade.dst) && same(log.args.to, trade.receiver))
+      .reduce((sum, log) => sum + log.args.value, 0n);
+    return { transaction: hash, received: paid };
   }
 }
