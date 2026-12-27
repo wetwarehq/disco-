@@ -482,6 +482,58 @@ describe('roll story sessions', () => {
     }
   });
 
+  it('accepts a plural cast noun for duplicate Water bodies', async () => {
+    const physics = 'Two 0.2 kg glass marbles collide head-on at 9 m/s each.';
+    const baseWater = stagedWater((scene) =>
+      scene === 'concept' ? { error: new NoDynamicBodyError() } : {},
+    );
+    const water = vi.fn(async (input: WaterRollInput) => {
+      const result = await baseWater(input);
+      if (input.scene !== physics) return result;
+      const marble1 = { ...result.body, name: 'marble1', mass: 0.2, material: 'glass' };
+      const marble2 = { ...marble1, id: 'marble-body-2', name: 'marble2' };
+      return { ...result, body: marble1, bodies: [marble1, marble2] };
+    });
+    const candidate = {
+      ...stageCandidates()[0]!,
+      physics,
+      cast: { marbles: { name: 'Decoys', description: 'two glass spheres' } },
+    };
+    const roll = service({
+      water,
+      vocabulary: async () => stageVocabulary,
+      stage: async () => [candidate],
+    });
+
+    const started = await roll.start('reader', 'concept');
+
+    expect(started.status).toBe('started');
+  });
+
+  it('matches boxes to box1 but does not match ball to bob', async () => {
+    const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
+    const boxesStaging = {
+      ...stageCandidates()[0]!,
+      cast: { boxes: { name: 'Decoys', description: 'a steel container' } },
+    };
+    expect(
+      incipitFor({ ...state, body: { ...state.body, name: 'box1' } }, undefined, undefined, boxesStaging),
+    ).toContain('The DECOYS (2 kg copper sphere, r 0.5 m)');
+
+    const ballStaging = {
+      ...stageCandidates()[0]!,
+      cast: { ball: { name: 'Mara', description: 'a careful thief' } },
+    };
+    const bobIncipit = incipitFor(
+      { ...state, body: { ...state.body, name: 'bob' } },
+      undefined,
+      undefined,
+      ballStaging,
+    );
+    expect(bobIncipit).toContain('The BOB (2 kg copper sphere, r 0.5 m)');
+    expect(bobIncipit).not.toContain('The MARA');
+  });
+
   it('repairs each invalid physics sentence once and drops a staging that still fails', async () => {
     const water = stagedWater((scene) => {
       if (scene === 'concept') return { unread: ['concept'] };

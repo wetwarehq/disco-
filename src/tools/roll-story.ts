@@ -250,20 +250,22 @@ function settingFor(state: WaterRollResult): string {
   return (surface.name || 'GROUND').toUpperCase();
 }
 
+function nounForms(value: string): Set<string> {
+  const noun = value.toLowerCase().replace(/\d+$/, '');
+  const forms = new Set([noun]);
+  if (noun.endsWith('ies')) forms.add(`${noun.slice(0, -3)}y`);
+  if (noun.endsWith('es')) forms.add(noun.slice(0, -2));
+  if (noun.endsWith('s')) forms.add(noun.slice(0, -1));
+  return forms;
+}
+
 function castMemberForName(
   cast: RollStageCandidate['cast'] | undefined,
   name: string | undefined,
 ): { name: string; description: string } | undefined {
   if (!cast || !name) return undefined;
-  const normalizeNoun = (value: string) => {
-    const lower = value.toLowerCase().replace(/\d+$/, '');
-    if (lower.endsWith('ies')) return lower.slice(0, -3) + 'y';
-    if (lower.endsWith('es')) return lower.slice(0, -2);
-    if (lower.endsWith('s')) return lower.slice(0, -1);
-    return lower;
-  };
-  const normalized = normalizeNoun(name);
-  return Object.entries(cast).find(([noun]) => normalizeNoun(noun) === normalized)?.[1];
+  const bodyForms = nounForms(name);
+  return Object.entries(cast).find(([noun]) => [...nounForms(noun)].some((form) => bodyForms.has(form)))?.[1];
 }
 
 function castMatchesBodies(staging: RollStageCandidate, result: WaterRollResult): boolean {
