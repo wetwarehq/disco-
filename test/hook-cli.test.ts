@@ -24,11 +24,8 @@ async function listen() {
       accept: req.headers.accept,
     });
     if (body.cmd === 'image') {
-      res.writeHead(200, {
-        'content-type': 'image/png',
-        'content-disposition': 'attachment; filename="disco-image-20261226-203638-ab12.png"',
-      });
-      res.end(Buffer.from([0, 1, 2, 255]));
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('Midjourney prompt (anime): a blue bird --niji --ar 16:9');
       return;
     }
     let output = 'plain reply';
@@ -151,24 +148,15 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(json.stdout).toBe('{"reply":"json reply"}');
     expect(requests[1]?.accept).toBe('application/json');
 
-    const output = join(tempDir, 'image-output.bin');
-    const image = await runCli(url, tempDir, ['image', 'blue bird', '--style', 'anime', '--out', output]);
+    const image = await runCli(url, tempDir, ['image', 'blue bird', '--style', 'anime']);
     expect(image.code).toBe(0);
-    expect(image.stdout.trim()).toBe(output);
-    expect(requests[2]?.accept).toBe('application/octet-stream');
+    expect(image.stdout.trim()).toBe('Midjourney prompt (anime): a blue bird --niji --ar 16:9');
+    expect(requests[2]?.accept).toBe('text/plain');
     expect(requests[2]?.body).toMatchObject({ cmd: 'image', args: { prompt: 'blue bird', style: 'anime' } });
-    expect(readFileSync(output)).toEqual(Buffer.from([0, 1, 2, 255]));
 
-    const serverNamed = await runCli(url, tempDir, ['image', 'server name']);
-    expect(serverNamed.code).toBe(0);
-    const serverFilename = 'disco-image-20261226-203638-ab12.png';
-    expect(serverNamed.stdout.trim()).toBe(serverFilename);
-    expect(readFileSync(join(tempDir, serverFilename))).toEqual(Buffer.from([0, 1, 2, 255]));
-
-    const repeated = await runCli(url, tempDir, ['image', 'another bird']);
-    expect(repeated.code).toBe(1);
-    expect(repeated.stderr).toBe(`disco: ${serverFilename} exists\n`);
-    expect(readFileSync(join(tempDir, serverFilename))).toEqual(Buffer.from([0, 1, 2, 255]));
+    const outRejected = await runCli(url, tempDir, ['image', 'blue bird', '--out', join(tempDir, 'image.png')]);
+    expect(outRejected.code).toBe(2);
+    expect(outRejected.stderr).toContain('--out requires a file for video');
   });
 
   it('sends rubric names and targets as JSON arguments', async () => {

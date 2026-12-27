@@ -3409,13 +3409,11 @@ export class BotClient {
         log('image', {
           bot: this.bot.name,
           style: result.style,
-          model: result.model,
-          bytes: result.bytes.length,
+          promptLength: result.prompt.length,
         });
-        await this.postRenderedImage(
+        await this.sendChannelMessage(
           channelId,
-          `Image prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`,
-          result,
+          `Midjourney prompt (${result.style}):\n\`\`\`\n${result.prompt}\n\`\`\``,
         );
       } catch (error) {
         log('image failed', { bot: this.bot.name, style: input.style ?? 'auto', error: errorMessage(error) });
@@ -3425,20 +3423,6 @@ export class BotClient {
       }
     });
     if (blocked) await reply(imageBlockedMessage(blocked), true);
-  }
-
-  async postRenderedImage(
-    channelId: string,
-    content: string,
-    result: Pick<ImageResult, 'model' | 'extension' | 'bytes'>,
-  ): Promise<void> {
-    const channel = await this.client.channels.fetch(channelId);
-    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-    await channel.send({
-      content,
-      files: [{ attachment: result.bytes, name: `image.${result.extension}` }],
-      allowedMentions: { parse: [] },
-    });
   }
 
   async postPromptBookVideo(channelId: string, result: VideoResult, url: string): Promise<void> {

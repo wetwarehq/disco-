@@ -28,7 +28,6 @@ export interface PromptBook {
   style: PromptBookStyle;
   medium: PromptBookMedium;
   prompts: string[];
-  renders: number;
   videos: number;
   videoStatus: 'running' | 'done' | 'failed' | null;
   videoIndex: number | null;
@@ -43,10 +42,6 @@ export type PromptBookAccess =
   | { status: 'ok'; book: PromptBook }
   | { status: 'not-found' | 'forbidden' | 'expired' };
 
-export type PromptBookRenderClaim =
-  | { status: 'ok'; book: PromptBook; prompt: string; remaining: number }
-  | { status: 'not-found' | 'forbidden' | 'expired' | 'bad-index' | 'cap' | 'busy' };
-
 export type PromptBookVideoClaim =
   | { status: 'ok'; book: PromptBook; prompt: string; remaining: number }
   | { status: 'not-found' | 'forbidden' | 'expired' | 'bad-index' | 'cap' | 'busy' };
@@ -55,7 +50,6 @@ export type PromptBookVideoResult = { url: string; model: string } | { error: st
 
 const EXPLORE_TTL_MS = 24 * 60 * 60 * 1000;
 const PROMPT_BOOK_TTL_MS = 24 * 60 * 60 * 1000;
-export const MAX_PROMPT_BOOK_RENDERS = 8;
 export const MAX_PROMPT_BOOK_VIDEOS = 1;
 
 interface EphemeralJob {
@@ -75,7 +69,6 @@ export class Queue {
   private ephemeral = new Map<number, EphemeralJob>();
   private ephemeralIds = new Set<string>();
   private dbSequence = new Map<number, number>();
-  private promptBooksInFlight = new Set<string>();
   private nextSequence = 0;
   private nextEphemeralRowid = -Date.now();
 
@@ -340,7 +333,6 @@ export class Queue {
       style: input.style,
       medium,
       prompts: [...input.prompts],
-      renders: 0,
       videos: 0,
       videoStatus: null,
       videoIndex: null,
@@ -387,7 +379,6 @@ export class Queue {
           style: PromptBookStyle;
           medium: PromptBookMedium | null;
           prompts: string;
-          renders: number;
           videos: number;
           video_status: 'running' | 'done' | 'failed' | null;
           video_index: number | null;
@@ -411,7 +402,6 @@ export class Queue {
       style: row.style,
       medium: row.medium === 'video' ? 'video' : 'image',
       prompts: JSON.parse(row.prompts) as string[],
-      renders: row.renders,
       videos: row.videos,
       videoStatus: row.video_status,
       videoIndex: row.video_index,
@@ -423,52 +413,6 @@ export class Queue {
     };
     if (book.expiresAt <= now) return { status: 'expired' };
     return { status: 'ok', book };
-  }
-
-  claimPromptBookRender(id: string, token: string, index: number, now = Date.now()): PromptBookRenderClaim {
-    const access = this.getPromptBook(id, token, now);
-    if (access.status !== 'ok') return access;
-    if (!Number.isInteger(index) || index < 0 || index >= access.book.prompts.length) {
-      return { status: 'bad-index' };
-    }
-    if (this.promptBooksInFlight.has(id)) return { status: 'busy' };
-    if (access.book.renders >= MAX_PROMPT_BOOK_RENDERS) return { status: 'cap' };
-
-    this.promptBooksInFlight.add(id);
-    try {
-      const updated = this.db
-        .prepare('UPDATE prompt_books SET renders = renders + 1 WHERE id = ? AND renders < ? AND expires_at > ?')
-        .run(id, MAX_PROMPT_BOOK_RENDERS, now);
-      if (Number(updated.changes) !== 1) {
-        this.promptBooksInFlight.delete(id);
-        const refreshed = this.getPromptBook(id, token, now);
-        return refreshed.status === 'ok' && refreshed.book.renders >= MAX_PROMPT_BOOK_RENDERS
-          ? { status: 'cap' }
-          : refreshed.status === 'ok'
-            ? { status: 'busy' }
-            : refreshed;
-      }
-      const book = { ...access.book, renders: access.book.renders + 1 };
-      return {
-        status: 'ok',
-        book,
-        prompt: book.prompts[index]!,
-        remaining: MAX_PROMPT_BOOK_RENDERS - book.renders,
-      };
-    } catch (error) {
-      this.promptBooksInFlight.delete(id);
-      throw error;
-    }
-  }
-
-  finishPromptBookRender(id: string, succeeded: boolean): void {
-    if (!this.promptBooksInFlight.has(id)) return;
-    if (!succeeded) {
-      this.db
-        .prepare('UPDATE prompt_books SET renders = MAX(0, renders - 1) WHERE id = ?')
-        .run(id);
-    }
-    this.promptBooksInFlight.delete(id);
   }
 
   claimPromptBookVideo(id: string, token: string, index: number, now = Date.now()): PromptBookVideoClaim {

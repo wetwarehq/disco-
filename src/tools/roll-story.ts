@@ -8,6 +8,7 @@ import type {
 } from './water-roll.js';
 import { openRouterChat } from './openrouter-chat.js';
 import type { RollMedium, RollStyle } from './roll.js';
+import { midjourneyFlags } from './midjourney.js';
 import type { RollStageCandidate } from './roll-staging.js';
 
 export const FRAME_NARRATOR_INSTRUCTIONS =
@@ -498,12 +499,12 @@ export function shotPromptsFor(
       return `cinematic live-action film shot, ${shot.description}, ${frame.subject}, ${frame.setting}, natural camera movement, 35mm film look, motivated lighting, realistic motion`;
     }
     if (style === 'anime') {
-      return `anime keyframe still, ${shot.description}, ${frame.subject}, ${frame.setting}, expressive cel shading, cinematic anime lighting, crisp linework --niji --ar 16:9`;
+      return `anime keyframe still, ${shot.description}, ${frame.subject}, ${frame.setting}, expressive cel shading, cinematic anime lighting, crisp linework ${midjourneyFlags('anime', '16:9')}`;
     }
     if (style === 'pseudoreal') {
-      return `stylised pseudoreal film frame, ${shot.description}, ${frame.subject}, ${frame.setting}, painterly 3D CG lighting, tactile textures, atmospheric depth --ar 16:9`;
+      return `stylised pseudoreal film frame, ${shot.description}, ${frame.subject}, ${frame.setting}, painterly 3D CG lighting, tactile textures, atmospheric depth ${midjourneyFlags('pseudoreal', '16:9')}`;
     }
-    return `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field --ar 239:100 --style raw`;
+    return `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field ${midjourneyFlags('photoreal', '239:100')}`;
   });
 }
 

@@ -33,7 +33,7 @@ import {
   type AnalyzeRunners,
 } from './tools/analyze.js';
 import { germinateNotebook, publishNotebook, type AnalyseInput, type PublishedNotebook } from './tools/analyse.js';
-import { makeImage, renderImagePrompt, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
+import { makeImage, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
@@ -356,10 +356,6 @@ const imageRunner = rt.openrouterApiKey
       makeImage(input, {
         apiKey: rt.openrouterApiKey!,
         producerModel: fleet.defaults.video.producer,
-        models: fleet.defaults.image,
-        openartBin: rt.openartBin,
-        openartHome: rt.openartHome,
-        openartToken: rt.openartToken,
       })
   : null;
 const analyseRunner: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null =
@@ -867,21 +863,6 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
           activity: {
             token: rt.appsToken,
             books: queue,
-            models: fleet.defaults.image,
-            render: (prompt, models, style) =>
-              renderImagePrompt(prompt, models, {
-                apiKey: rt.openrouterApiKey,
-                style,
-                openartToken: rt.openartToken,
-                openartBin: rt.openartBin,
-                openartHome: rt.openartHome,
-                fetchFn: fetch,
-              }),
-            postImage: (botName, channelId, content, image) => {
-              const bot = bots.get(botName);
-              if (!bot) throw new Error(`unknown prompt book bot: ${botName}`);
-              return bot.postRenderedImage(channelId, content, image);
-            },
             video: async (prompt, style) => {
               if (!videoRunner) throw new Error('video needs OPENROUTER_API_KEY');
               return videoRunner({ text: stripMidjourneyFlags(prompt), style });

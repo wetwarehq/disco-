@@ -14,20 +14,30 @@ const promptBookInput = {
 };
 
 describe('prompt books', () => {
-  it('renders a self-contained Activity document with the book token and same-origin routes', () => {
+  it('renders a self-contained Activity document with copy controls and same-origin video routes', () => {
     const html = promptBookHtml('abcdef0123456789abcd', 'book-secret');
 
     expect(html).toContain('const bookId="abcdef0123456789abcd"');
     expect(html).toContain('const bookToken="book-secret"');
     expect(html).toContain("fetch(base,{headers:tokenHeaders})");
-    expect(html).toContain("fetch(base+'/render'");
+    expect(html).not.toContain("fetch(base+'/render'");
     expect(html).toContain("fetch(base+'/video'");
-    expect(html).toContain('class="spinner"');
+    expect(html).toContain("navigator.clipboard.writeText(prompt)");
+    expect(html).toContain("copyButton.className='copy-button'");
+    expect(html).toContain("copyButton.textContent='Copy'");
+    expect(html).toContain("copyButton.textContent='Copied'");
+    expect(html).toContain('setTimeout(()=>{if(copyButton.isConnected&&copyButton.textContent===\'Copied\')copyButton.textContent=\'Copy\'},1500)');
+    expect(html).toContain('user-select:text');
+    expect(html).toContain('range.selectNodeContents(text)');
+    expect(html).toContain('selection.addRange(range)');
+    expect(html).not.toContain('>Render<');
     expect(html).toContain('Making video… (a few minutes)');
     expect(html).toContain('setTimeout(resolve,5000)');
     expect(html).toContain('15*60*1000');
     expect(html).toContain("player.preload='metadata'");
-    expect(html).toContain("Rendered here, but couldn't post it to the channel.");
+    expect(html).toContain("if(medium==='video') actions.append(videoButton,copyButton)");
+    expect(html).toContain("else actions.append(copyButton,videoButton)");
+    expect(html).toContain('Press and hold the prompt to copy it.');
     expect(html).not.toMatch(/<(?:script|link)[^>]+(?:src|href)=["']https?:/i);
   });
 
@@ -63,40 +73,6 @@ describe('prompt books', () => {
       const now = 1_700_000_000_000;
       const { book, token } = queue.createPromptBook(promptBookInput, now);
       expect(queue.getPromptBook(book.id, token, book.expiresAt)).toEqual({ status: 'expired' });
-    } finally {
-      queue.close();
-    }
-  });
-
-  it('allows only one in-flight render and enforces the eight-render cap', () => {
-    const queue = new Queue(':memory:');
-    try {
-      const { book, token } = queue.createPromptBook(promptBookInput);
-      for (let index = 0; index < 8; index += 1) {
-        const claim = queue.claimPromptBookRender(book.id, token, 0);
-        expect(claim.status).toBe('ok');
-        if (claim.status !== 'ok') throw new Error('expected render claim');
-        expect(claim.remaining).toBe(7 - index);
-        if (index === 0) {
-          expect(queue.claimPromptBookRender(book.id, token, 1)).toEqual({ status: 'busy' });
-        }
-        queue.finishPromptBookRender(book.id, true);
-      }
-      expect(queue.claimPromptBookRender(book.id, token, 0)).toEqual({ status: 'cap' });
-    } finally {
-      queue.close();
-    }
-  });
-
-  it('refunds a render claim after failure', () => {
-    const queue = new Queue(':memory:');
-    try {
-      const { book, token } = queue.createPromptBook(promptBookInput);
-      expect(queue.claimPromptBookRender(book.id, token, 0).status).toBe('ok');
-      queue.finishPromptBookRender(book.id, false);
-      const retry = queue.claimPromptBookRender(book.id, token, 1);
-
-      expect(retry).toMatchObject({ status: 'ok', prompt: 'a marble at rest', remaining: 7 });
     } finally {
       queue.close();
     }

@@ -374,11 +374,6 @@ describe('route', () => {
       pseudoreal: ['openart/happywan', 'openrouter/alibaba/happywan'],
       anime: ['openart/kling-4-5-preview', 'kling/kling-4.5-preview'],
     });
-    expect(loadFleet(path).defaults.image).toEqual({
-      photoreal: ['openart/muse-image-2', 'openrouter/google/gemini-3-pro-image'],
-      pseudoreal: ['openart/wan2-7-image', 'openrouter/google/gemini-3.1-flash-image'],
-      anime: ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
-    });
     expect(loadFleet(path).defaults.fallbacks).toEqual({
       planning: 'openrouter/~x-ai/grok-latest',
     });
@@ -409,13 +404,14 @@ describe('route', () => {
       path,
       JSON.stringify({
         bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [], models: { research: 'legacy-bot-model' } }],
-        defaults: { models: { research: 'legacy-default-model' } },
+        defaults: { models: { research: 'legacy-default-model' }, image: { anime: 'vendor/old-image-model' } },
       }),
     );
     const legacy = loadFleet(path);
     expect(legacy.bots[0]?.models).toEqual({ conversation: 'legacy-bot-model' });
     expect(legacy.defaults.models?.conversation).toBe('legacy-default-model');
     expect(legacy.bots[0]?.models).not.toHaveProperty('research');
+    expect(legacy.defaults).not.toHaveProperty('image');
   });
 
   it('validates video model provider prefixes', () => {
@@ -429,30 +425,13 @@ describe('route', () => {
     ).toThrow('fleet: invalid video model "vendor/custom-model"');
   });
 
-  it('validates image model provider prefixes and accepts strings or preference arrays', () => {
+  it('ignores legacy image model configuration', () => {
     const base = { bots: [{ name: 'a', tokenEnv: 'T', role: 'builder', channels: [] }] };
-    expect(parseFleet(base).defaults.image).toEqual({
-      photoreal: ['openart/muse-image-2', 'openrouter/google/gemini-3-pro-image'],
-      pseudoreal: ['openart/wan2-7-image', 'openrouter/google/gemini-3.1-flash-image'],
-      anime: ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
+    const parsed = parseFleet({
+      ...base,
+      defaults: { image: { anime: 'vendor/legacy-image-model' } },
     });
-    expect(
-      parseFleet({
-        ...base,
-        defaults: {
-          image: {
-            photoreal: 'openrouter/google/gemini-3-pro-image',
-            anime: ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
-          },
-        },
-      }).defaults.image,
-    ).toMatchObject({
-      photoreal: 'openrouter/google/gemini-3-pro-image',
-      anime: ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
-    });
-    expect(() =>
-      parseFleet({ ...base, defaults: { image: { anime: 'vendor/custom-model' } } }),
-    ).toThrow('fleet: invalid image model "vendor/custom-model"');
+    expect(parsed.defaults).not.toHaveProperty('image');
   });
 
   it('rejects invalid and duplicate persona names and display names', () => {

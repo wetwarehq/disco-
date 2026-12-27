@@ -21,24 +21,17 @@ export type TaskModels = Partial<Record<Task, string>>;
 export const DEFAULT_SPEC_OWNERS = ['wetwarehq', 'wetwareorg'] as const;
 type LegacyTaskModels = TaskModels & { research?: string };
 export type VideoModel = string | string[];
-export type ImageModel = string | string[];
 export interface VideoModels {
   producer: string;
   photoreal: VideoModel;
   pseudoreal: VideoModel;
   anime: VideoModel;
 }
-export interface ImageModels {
-  photoreal: ImageModel;
-  pseudoreal: ImageModel;
-  anime: ImageModel;
-}
 type FleetInput = Omit<Partial<FleetConfig>, 'bots' | 'defaults'> & {
   bots?: (Omit<BotConfig, 'models'> & { models?: LegacyTaskModels })[];
-  defaults?: Omit<Partial<FleetConfig['defaults']>, 'models' | 'video' | 'image'> & {
+  defaults?: Omit<Partial<FleetConfig['defaults']>, 'models' | 'video'> & {
     models?: LegacyTaskModels;
     video?: Partial<VideoModels>;
-    image?: Partial<ImageModels>;
   };
 };
 
@@ -107,7 +100,6 @@ export interface FleetConfig {
     models?: TaskModels;
     fallbacks?: TaskModels;
     video: VideoModels;
-    image: ImageModels;
     specbases: string[];
     linearTeam: string | null;
     harness?: HarnessName;
@@ -373,9 +365,6 @@ export function parseFleet(raw: unknown): FleetConfig {
   for (const [provider, model] of Object.entries(r.defaults?.video ?? {})) {
     if (provider !== 'producer') validateProviderModels(model, /^(?:openrouter|kling|openart)\//, 'video');
   }
-  for (const model of Object.values(r.defaults?.image ?? {})) {
-    validateProviderModels(model, /^(?:openart|openrouter)\//, 'image');
-  }
   const bots: BotConfig[] = inputBots.map((bot) => ({
     ...bot,
     role: bot.role ?? '',
@@ -437,12 +426,6 @@ export function parseFleet(raw: unknown): FleetConfig {
         photoreal: r.defaults?.video?.photoreal ?? ['openart/muse-video-2', 'openrouter/meta/muse-video-2'],
         pseudoreal: r.defaults?.video?.pseudoreal ?? ['openart/happywan', 'openrouter/alibaba/happywan'],
         anime: r.defaults?.video?.anime ?? ['openart/kling-4-5-preview', 'kling/kling-4.5-preview'],
-      },
-      image: {
-        photoreal: r.defaults?.image?.photoreal ?? ['openart/muse-image-2', 'openrouter/google/gemini-3-pro-image'],
-        pseudoreal:
-          r.defaults?.image?.pseudoreal ?? ['openart/wan2-7-image', 'openrouter/google/gemini-3.1-flash-image'],
-        anime: r.defaults?.image?.anime ?? ['openart/kling-image-4', 'openrouter/google/gemini-3.1-flash-image'],
       },
       specbases: r.defaults?.specbases ?? [],
       linearTeam: r.defaults?.linearTeam ?? null,

@@ -2826,6 +2826,54 @@ describe('media permissions', () => {
     expect(image).not.toHaveBeenCalled();
   });
 
+  it('posts an image prompt as text without a file', async () => {
+    const image = vi.fn(async () => ({ style: 'anime' as const, prompt: 'a blue bird --niji --ar 16:9' }));
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      vi.fn(),
+      'https://apps.example/',
+      null,
+      vi.fn(),
+      image,
+    );
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
+    const send = vi.fn().mockResolvedValue(undefined);
+    const channel = {
+      isDMBased: () => false,
+      isThread: () => false,
+      isSendable: () => true,
+      permissionsFor: vi.fn(() => ({ has: vi.fn(() => true) })),
+      send,
+    };
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const internals = client as unknown as {
+      runImageRequest: (
+        userId: string,
+        input: { text: string },
+        channelId: string,
+        acknowledge: () => Promise<unknown>,
+        reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
+      ) => Promise<void>;
+    };
+
+    await internals.runImageRequest(
+      'image-text-user',
+      { text: 'a blue bird' },
+      'channel-image-text',
+      vi.fn().mockResolvedValue(undefined),
+      vi.fn().mockResolvedValue(undefined),
+    );
+
+    expect(image).toHaveBeenCalledWith({ text: 'a blue bird' });
+    expect(send).toHaveBeenCalledWith({
+      content: 'Midjourney prompt (anime):\n```\na blue bird --niji --ar 16:9\n```',
+      allowedMentions: { parse: [] },
+    });
+    expect(send.mock.calls[0]?.[0]).not.toHaveProperty('files');
+  });
+
   it('allows media work in DMs without guild permission checks', async () => {
     client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
     const channel = { isDMBased: () => true };
