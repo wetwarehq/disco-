@@ -24,7 +24,7 @@ Usage:
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
   disco ensemble <start|status|list|pad-read|pad-append|stop> [room] [--topic T] [--text T]
-  disco memory <add|search|profile|forget|merge|root|stats> [namespace] [--text T]
+  disco memory <add|search|profile|forget|merge|root|stats> [namespace] [--text T] [--apply]
   disco [command] [arguments] [--md FILE]
   disco [command] [--channel ID] [--json]
   disco help
@@ -88,6 +88,7 @@ invest_id=
 invest_from=
 invest_to=
 topic=
+memory_apply=0
 positional_count=0
 positional_one=
 positional_two=
@@ -124,6 +125,11 @@ while [ "$#" -gt 0 ]; do
       ;;
     --json)
       json=1
+      shift
+      ;;
+    --apply)
+      [ "$command" = memory ] || { printf '%s\n' 'disco: --apply is only valid for memory' >&2; exit 2; }
+      memory_apply=1
       shift
       ;;
     --session)
@@ -369,7 +375,11 @@ case "$command" in
     [ "$positional_count" -lt 2 ] || append_arg namespace "$positional_two"
     case "$positional_one" in
       add) [ -z "$linear_text" ] || append_arg content "$linear_text" ;;
-      search|forget) [ -z "$linear_text" ] || append_arg query "$linear_text" ;;
+      search) [ -z "$linear_text" ] || append_arg query "$linear_text" ;;
+      forget)
+        [ -z "$linear_text" ] || append_arg query "$linear_text"
+        [ "$memory_apply" -eq 0 ] || append_json_arg dryRun false
+        ;;
       merge) [ -z "$linear_text" ] || append_arg source "$linear_text"; [ "$positional_count" -lt 2 ] || append_arg target "$positional_two" ;;
     esac
     ;;
