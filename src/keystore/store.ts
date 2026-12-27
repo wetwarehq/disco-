@@ -200,7 +200,12 @@ export function keystorePath(env: NodeJS.ProcessEnv): string {
 }
 
 export function privateKeyPath(env: NodeJS.ProcessEnv): string | undefined {
-  if (env.CREDENTIALS_DIRECTORY) return join(env.CREDENTIALS_DIRECTORY, 'disco.keystore.key');
+  if (env.CREDENTIALS_DIRECTORY) {
+    const credPath = join(env.CREDENTIALS_DIRECTORY, 'disco.keystore.key');
+    if (existsSync(credPath) || !existsSync(env.CREDENTIALS_DIRECTORY) || !env.KEYSTORE_KEY_FILE) {
+      return credPath;
+    }
+  }
   return env.KEYSTORE_KEY_FILE || undefined;
 }
 
