@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import json
+import math
+import sys
+
+from water.blueprint import render
+from water.flow import UNITS, _usable, rewrite, value
+from water.mechanics import simulate
+from water.read import read
+from water.tree import bodies, tree_id, validate
+
+CONTROL_ORDER = ("angle", "speed", "height", "mass", "length", "stiffness")
+ANGLE_OPTIONS = (15, 35, 55, 75)
+SCALE_OPTIONS = (0.5, 0.75, 1.5, 2)
+
+
+def _body_info(body):
+    result = {"id": body.id}
+    for key in ("name", "mass", "position", "velocity"):
+        if key in body.attrs:
+            result[key] = body.attrs[key]
+
+    shape = body.child("shape")
+    if shape is not None:
+        result["shape"] = dict(shape.attrs)
+
+    material = body.child("material")
+    if material is not None and "name" in material.attrs:
+        result["material"] = material.attrs["name"]
+
+    velocity = body.attrs.get("velocity")
+    if velocity is not None:
+        result["speed"] = math.sqrt(sum(component * component for component in velocity))
+    position = body.attrs.get("position")
+    if position is not None:
+        result["height"] = position[2]
+    return result
+
+
+def _usable_controls(tree, body_id):
+    result = []
+    for control in CONTROL_ORDER:
+        if control not in UNITS or _usable(tree, body_id, control) is not None:
+            continue
+        result.append(
+            {
+                "control": control,
+                "unit": UNITS[control],
+                "value": value(tree, body_id, control),
+            }
+        )
+    return result
+
+
+def _option_values(control, current):
+    if control == "angle":
+        return ANGLE_OPTIONS
+    return tuple(float(f"{current * factor:.3g}") for factor in SCALE_OPTIONS)
+
+
+def _validate(tree):
+    errors = validate(tree)
+    if errors:
+        raise ValueError("ill-formed tree: " + "; ".join(errors))
+
+
+def run(request):
+    scene = request.get("scene")
+    if not isinstance(scene, str) or not scene.strip():
+        raise ValueError("scene is required")
+
+    tree, unread = read(scene)
+    dynamic = [body for body in bodies(tree) if body.attrs.get("static") is not True]
+    if not dynamic:
+        return {"error": "no dynamic body"}
+
+    body_id = dynamic[0].id
+    for item in request.get("rewrites", []):
+        if not isinstance(item, dict):
+            raise ValueError("invalid rewrite")
+        if item.get("body") != body_id:
+            raise ValueError("rewrite body does not match the main dynamic body")
+        control = item.get("control")
+        if control not in CONTROL_ORDER:
+            raise ValueError("invalid rewrite control")
+        rewritten_value = item.get("value")
+        if isinstance(rewritten_value, bool) or not isinstance(rewritten_value, (int, float)):
+            raise ValueError("invalid rewrite value")
+        if not math.isfinite(rewritten_value):
+            raise ValueError("invalid rewrite value")
+        words = f"roll: {control} {rewritten_value:g} {UNITS[control]}"
+        tree = rewrite(tree, body_id, control, float(rewritten_value), words)
+        _validate(tree)
+
+    observations, _samples = simulate(tree)
+    result = {
+        "universe_id": tree_id(tree),
+        "xml": render(tree, observations, unread),
+        "body": _body_info(next(body for body in bodies(tree) if body.id == body_id)),
+        "observe": observations,
+        "unread": list(unread),
+        "controls": _usable_controls(tree, body_id),
+    }
+
+    hinge = request.get("hinge")
+    if hinge is not None:
+        if not isinstance(hinge, dict):
+            raise ValueError("invalid hinge")
+        control = hinge.get("control")
+        available = next((item for item in result["controls"] if item["control"] == control), None)
+        if available is None:
+            raise ValueError("hinge control is not usable")
+        options = []
+        for option_value in _option_values(control, available["value"]):
+            candidate = rewrite(
+                tree,
+                body_id,
+                control,
+                float(option_value),
+                f"roll: {control} {option_value:g} {UNITS[control]}",
+            )
+            _validate(candidate)
+            options.append({"value": option_value, "universe_id": tree_id(candidate)})
+        result["options"] = options
+    return result
+
+
+def main():
+    try:
+        request = json.load(sys.stdin)
+        response = run(request)
+    except Exception:
+        response = {"error": "water roll failed"}
+    sys.stdout.write(json.dumps(response, allow_nan=False, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()

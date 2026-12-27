@@ -101,6 +101,7 @@ export interface FleetConfig {
 
 export interface Runtime {
   dataDir: string;
+  waterPath: string;
   githubToken?: string;
   githubWebhookSecret?: string;
   linearApiKey?: string;
@@ -342,6 +343,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
   const dataDir = env.DATA_DIR ?? './data';
   return {
     dataDir,
+    waterPath: env.WATER_PATH ?? '/opt/disco/vendor/water',
     githubToken: env.GITHUB_TOKEN,
     githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET,
     linearApiKey: env.LINEAR_API_KEY,

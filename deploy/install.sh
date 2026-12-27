@@ -7,8 +7,29 @@ for f in /etc/disco/env /etc/disco/fleet.json; do
 done
 chmod 640 /etc/disco/env && chown root:disco /etc/disco/env
 docker build -t disco-pi -f deploy/Dockerfile.pi deploy
-rsync -a --delete --exclude node_modules --exclude .git --exclude data ./ /opt/disco/
+rsync -a --delete --exclude node_modules --exclude .git --exclude data --exclude vendor/ ./ /opt/disco/
 chown -R disco:disco /opt/disco
+WATER_SHA=f62ba697e7c4e2341e2cab87ca614f99a6f9ff2a971a68090655d5158e6bcde
+WATER_DIR=/opt/disco/vendor/water
+mkdir -p /opt/disco/vendor
+if [ -d "$WATER_DIR/.git" ]; then
+  if [ "$(git -C "$WATER_DIR" rev-parse HEAD)" != "$WATER_SHA" ]; then
+    [ -z "$(git -C "$WATER_DIR" status --porcelain --untracked-files=all)" ] || {
+      echo "water checkout has local changes: $WATER_DIR" >&2
+      exit 1
+    }
+    git -C "$WATER_DIR" fetch --depth 1 origin "$WATER_SHA"
+    git -C "$WATER_DIR" checkout --detach "$WATER_SHA"
+  fi
+elif [ -e "$WATER_DIR" ]; then
+  echo "water path exists but is not a Git checkout: $WATER_DIR" >&2
+  exit 1
+else
+  git clone --no-checkout https://github.com/wetwareorg/water.git "$WATER_DIR"
+  git -C "$WATER_DIR" checkout --detach "$WATER_SHA"
+fi
+chown -R root:root /opt/disco/vendor
+chmod -R a-w /opt/disco/vendor
 cd /opt/disco
 sudo -u disco -H env HOME=/opt/disco CI=true pnpm install --frozen-lockfile
 sudo -u disco -H env HOME=/opt/disco pnpm build

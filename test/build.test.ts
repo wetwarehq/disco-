@@ -44,6 +44,7 @@ function fleet() {
 function runtime(dataDir = tempDir(), over: Partial<Runtime> = {}): Runtime {
   return {
     dataDir,
+    waterPath: '/opt/disco/vendor/water',
     githubToken: token,
     frontendSandboxImage: 'disco-pi',
     appsUrl: 'https://apps.example',

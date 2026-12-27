@@ -9,7 +9,7 @@
     "node": ">=24.7.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && mkdir -p dist/scripts && cp scripts/water_roll.py dist/scripts/water_roll.py",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
