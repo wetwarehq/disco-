@@ -53,6 +53,8 @@ export interface ContextAtom {
   vidHex: string;
   rank: number;
   summary: string;
+  /** Nomenclature-stripped prose captured prior to summary truncation. */
+  maskedProse?: string;
   nomenclature: string[];
   createdAt: number;
   author: string;

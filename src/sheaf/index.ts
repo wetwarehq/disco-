@@ -211,19 +211,20 @@ export class ThreadSheafService {
       vidHex: Buffer.from(newVid).toString('hex'),
       rank: nextRank,
       summary,
+      maskedProse: split.maskedProse.slice(0, 520),
       nomenclature: split.symbols,
       createdAt: ts,
       author: e.userName,
     };
     const atoms = [...(existing?.atoms ?? []), newAtom].slice(-MAX_ATOMS_PER_THREAD);
 
-    // Aggregate exact nomenclature and masked prose across retained atoms
+    // Aggregate exact nomenclature and pre-masked prose across retained atoms
     const mergedSymbols = new Set<string>();
     const proseParts: string[] = [];
     for (const atom of atoms) {
       for (const s of atom.nomenclature) mergedSymbols.add(s);
-      const atomSplit = extractNomenclature(atom.summary);
-      if (atomSplit.maskedProse) proseParts.push(atomSplit.maskedProse);
+      const masked = atom.maskedProse ?? extractNomenclature(atom.summary).maskedProse;
+      if (masked) proseParts.push(masked);
     }
     const mergedMaskedProse = proseParts.join(' ').trim();
     const { embedding, proseHash } = await this.embedMaskedProse(mergedMaskedProse);
