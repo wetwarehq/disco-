@@ -1,3 +1,5 @@
+import type { ReplyChain } from './discord/reply-chain.js';
+
 export interface Attachment {
   name: string;
   url: string;
@@ -21,6 +23,8 @@ export interface Envelope {
   text: string;
   attachments: Attachment[];
   context?: { url: string; title: string; markdown: string };
+  /** Compactable Discord reply-chain ancestry (oldest -> direct replied-to message). */
+  replyChain?: ReplyChain;
   /** Spoken in a voice channel: the reply is also read aloud. */
   voice?: boolean;
   /** This turn exists only in memory and is discarded after the reply. */

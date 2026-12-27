@@ -21,8 +21,6 @@ describe('COMMANDS', () => {
       'video',
       'image',
       'issue',
-      'comment',
-      'linear',
       'research',
       'explain',
       'confirm',
@@ -33,7 +31,6 @@ describe('COMMANDS', () => {
       'explore',
       'stop',
       'wallet',
-      'ensemble',
       'emote',
     ]);
     const ask = COMMANDS[0]!;
@@ -76,19 +73,23 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    expect(COMMANDS[6]!.options).toMatchObject([
+    const issue = COMMANDS[6]!;
+    expect(issue.options?.map((option) => option.name)).toEqual([
+      'create', 'comment', 'view', 'search', 'update', 'edit-comment', 'archive', 'unarchive', 'projects', 'cycles', 'docs',
+    ]);
+    const createSub = issue.options?.find((option) => option.name === 'create');
+    if (!createSub || createSub.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing create subcommand');
+    expect(createSub.options).toMatchObject([
       { name: 'title', type: ApplicationCommandOptionType.String, required: true, max_length: 200 },
       { name: 'description', type: ApplicationCommandOptionType.String, max_length: 4000 },
     ]);
-    expect(COMMANDS[7]!.options).toMatchObject([
+    const commentSub = issue.options?.find((option) => option.name === 'comment');
+    if (!commentSub || commentSub.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing comment subcommand');
+    expect(commentSub.options).toMatchObject([
       { name: 'issue', type: ApplicationCommandOptionType.String, required: true },
       { name: 'text', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
     ]);
-    const linear = COMMANDS[8]!;
-    expect(linear.options?.map((option) => option.name)).toEqual([
-      'view', 'search', 'update', 'edit-comment', 'archive', 'unarchive', 'projects', 'cycles', 'docs',
-    ]);
-    const update = linear.options?.find((option) => option.name === 'update');
+    const update = issue.options?.find((option) => option.name === 'update');
     if (!update || update.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing update subcommand');
     const updateOptions = update.options ?? [];
     expect(updateOptions.map((option) => option.name)).toEqual([
@@ -117,12 +118,12 @@ describe('COMMANDS', () => {
     expect(updateOptions.find((option) => option.name === 'estimate')).toMatchObject({
       type: ApplicationCommandOptionType.String,
     });
-    const view = linear.options?.find((option) => option.name === 'view');
+    const view = issue.options?.find((option) => option.name === 'view');
     if (!view || view.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing view subcommand');
     expect(view.options).toMatchObject([
       { name: 'issue', type: ApplicationCommandOptionType.String, required: true },
     ]);
-    expect(COMMANDS[9]!.options).toMatchObject([
+    expect(COMMANDS[7]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 500 },
       { name: 'issue', type: ApplicationCommandOptionType.String },
       {
@@ -135,10 +136,10 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    expect(COMMANDS[10]!.options).toMatchObject([
+    expect(COMMANDS[8]!.options).toMatchObject([
       { name: 'target', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
     ]);
-    expect(COMMANDS[11]!.options).toMatchObject([
+    expect(COMMANDS[9]!.options).toMatchObject([
       { name: 'claim', type: ApplicationCommandOptionType.String, required: true, max_length: 1000 },
       {
         name: 'depth',
@@ -149,14 +150,14 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    expect(COMMANDS[12]!.options).toMatchObject([
+    expect(COMMANDS[10]!.options).toMatchObject([
       { name: 'target', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
     ]);
-    expect(COMMANDS[13]!.options).toMatchObject([
+    expect(COMMANDS[11]!.options).toMatchObject([
       { name: 'repo', type: ApplicationCommandOptionType.String, required: true },
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
     ]);
-    expect(COMMANDS[14]!.options).toMatchObject([
+    expect(COMMANDS[12]!.options).toMatchObject([
       { name: 'feature', type: ApplicationCommandOptionType.String, required: true },
       {
         name: 'source',
@@ -169,15 +170,15 @@ describe('COMMANDS', () => {
       },
       { name: 'repo', type: ApplicationCommandOptionType.String },
     ]);
-    expect(COMMANDS[15]!.options).toMatchObject([
+    expect(COMMANDS[13]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
       { name: 'target', type: ApplicationCommandOptionType.String, max_length: 1000 },
       { name: 'data', type: ApplicationCommandOptionType.Attachment },
     ]);
-    expect(COMMANDS[16]!.options).toMatchObject([
+    expect(COMMANDS[14]!.options).toMatchObject([
       { name: 'topic', type: ApplicationCommandOptionType.String, max_length: 500 },
     ]);
-    expect(COMMANDS[17]!.options).toEqual([]);
+    expect(COMMANDS[15]!.options).toEqual([]);
     expect(ISSUE_ID.test('WET-198')).toBe(true);
     expect(ISSUE_ID.test('wet198')).toBe(false);
     expect(ISSUE_ID.test('WET-')).toBe(false);
@@ -191,7 +192,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(21);
+    expect(registrar.create).toHaveBeenCalledTimes(18);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -201,7 +202,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(21);
+    expect(create).toHaveBeenCalledTimes(18);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -213,14 +214,24 @@ describe('registerCommands', () => {
       fetch: async () =>
         new Map([
           ['legacy', { id: 'legacy', name: 'roll-images' }],
+          ['ens', { id: 'ens', name: 'ensemble' }],
+          ['lin', { id: 'lin', name: 'linear' }],
+          ['com', { id: 'com', name: 'comment' }],
           ['old-invest', { id: 'old-invest', name: 'invest' }],
           ['old-flip', { id: 'old-flip', name: 'flip' }],
           ['launch', { id: 'launch', name: 'launch' }],
         ]),
       delete: remove,
     });
-    expect(remove.mock.calls).toEqual([['legacy'], ['old-invest'], ['old-flip']]);
-    expect(create).toHaveBeenCalledTimes(21);
+    expect(remove.mock.calls).toEqual([
+      ['legacy'],
+      ['ens'],
+      ['lin'],
+      ['com'],
+      ['old-invest'],
+      ['old-flip'],
+    ]);
+    expect(create).toHaveBeenCalledTimes(18);
   });
 });
 

@@ -22,6 +22,7 @@ Discord Gateway -> Envelope -> rule router -> SQLite queue -> context gate -> Pi
 
   The case-insensitive task-gate precedence is simulation, representation, planning, engineering, then conversation. Engineering filename detection includes `.html` and `.css`, but matching higher-priority terms takes precedence. Planning uses Gemini Neon first and retries with Grok on failure; this fallback is not applied when a channel or bot model is pinned. `models.research` remains accepted as a legacy key and is loaded as `models.conversation` when `conversation` is not set.
 - **Queue.** One job at a time per bot + persona + channel + thread, with a fleet-wide `concurrency` cap. A run interrupted by a restart is reported and dropped, not re-run. An interrupted reply resumes at the next chunk.
+- **Formatting.** Every outgoing message is post-processed by `src/discord/prettify.ts`: display math and unfenced DSL source (Mermaid, DOT, JSON, SQL, XML, diffs, Datalog, `VERB ( ... ){ ... }`) goes in a fenced code block. Inline math stays in inline code unless it is long or uses fractions, sums, integrals, limits, matrices or cases, in which case it gets its own `latex` block. A message whose formatting isn't stable on a second pass or would exceed Discord's length limit is sent unchanged.
 - **Context.** For each bound specbase the daemon reads `ooc/<repo>.og`, `docs/read-repository.md` (or `SPEC.md`). The router and index rows form a stable prompt prefix; only the nodes that match the message are added. Open Linear issues are added only when the message names one or shares title words. If keywords match nothing and `CLASSIFIER_MODEL` is set, that model picks the nodes.
 - **Specbase fallback and refresh.** If both `docs/read-repository.md` and `SPEC.md` are missing, `README.md` is used as the router. A read-only `GITHUB_TOKEN` for public repositories shortens the specbase refresh interval from 60 to 10 minutes.
 - **Runtime specs.** `integrations.specOwners` defaults to `["wetwarehq", "wetwareorg"]`. Owner repository lists are cached for one hour and stale lists remain available if GitHub is unavailable. When a message names a repository from those owners as a case-insensitive whole word, up to three matching specs are loaded into that turn's context only; static channel specbases are not duplicated and the system prompt remains stable.
@@ -68,8 +69,7 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `research` | `subject`, optional `depth` (`quick` or `deep`) and Linear `issue` |
 | `rubric` | rubric `name` and a text, Linear issue ID, GitHub PR, or repository URL |
 | `rubrics` | list configured rubric callsigns |
-| `issue` | `title`, optional `description` |
-| `comment` | Linear `issue` and `text` |
+| `issue` | `op` (`create`, `comment`, `view`, `search`, `update`, `edit-comment`, `archive`, `unarchive`, `projects`, `cycles`, `docs`; defaults to `create`) and operation args (`title`, `description`, `issue`, `text`, etc.) |
 | `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
 | `recurse` | `feature`, `source` (`antigravity` or `prime-intellect`), optional allowed `repo` |
 | `image` | `prompt`, optional `style` |
@@ -225,9 +225,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/roll scene? image? count?` | Read a physics scene into an interactive branching story; `count` defaults to 3 deterministic shot prompts. |
 | `/video prompt style?` | Produce a short photoreal, pseudoreal, or anime video. |
 | `/image prompt style?` | Generate a photoreal, pseudoreal, or anime image. |
-| `/issue title description?` | Create an issue in `defaults.linearTeam`. |
-| `/comment issue text` | Add a comment to a Linear issue. |
-| `/linear view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Read and update Linear issues, projects, cycles and documents. |
+| `/issue create|comment|view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Create, comment on, read, and update Linear issues, projects, cycles and documents. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/recurse feature source repo?` | Research a feature from Antigravity or Prime Intellect, publish a spec, then build it in an allowed repository. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
@@ -246,11 +244,13 @@ Research threads use three kebab-case slug words followed by one emoji, for exam
 
 You can also mention `@disco join` or `@disco leave` for voice, `@disco roll <scene>` for a screenplay-style narrative roll, `@disco roll-images <text>` to keep the image-only prompt behavior, or `@disco video <text>` / `@disco image <text>` to create media. `/roll` uses the pinned Water checkout at `/opt/disco/vendor/water` by default (`WATER_PATH` can override it); its deterministic shot prompts appear with each Fountain scene, and the closing message attaches Markdown and Fountain screenplays. If Water cannot read a moving body, the command falls back to image-only prompts. Prefix video or image text with `photoreal:`, `pseudoreal:` or `anime:` to select a style.
 
-`/issue`, `/comment`, and `/linear` require `LINEAR_API_KEY`; `/issue` also requires `defaults.linearTeam`. `/linear update` resolves status, assignee, labels, projects, cycles and parent issues by name, and `none` clears nullable fields. Archive is the strongest available action; Disco has no delete operation.
+`/issue` requires `LINEAR_API_KEY`; `/issue create` also requires `defaults.linearTeam`. `/issue update` resolves status, assignee, labels, projects, cycles and parent issues by name, and `none` clears nullable fields. Archive is the strongest available action; Disco has no delete operation.
 
 When a mentioned request clearly asks to change a named Linear issue, Disco can plan up to five update, archive, unarchive or comment operations. Questions and ambiguous requests continue through ordinary chat. Writes are attributed with `— <actor> via disco`; update/archive actions also add an audit comment, and the Linear webhook echoes its events. To map Discord accounts for the `"me"` assignee, configure `integrations.linear.users` as Discord user IDs to Linear names or email addresses. Hook actors use the Linear viewer as `"me"` when no mapping exists.
 
-The same operations are available from the authenticated hook as `{"cmd":"linear","args":{"op":"view","issue":"WET-1"}}` and from the CLI, for example `disco linear update WET-1 --status "In Review" --add-label bug`. The CLI accepts repeatable `--add-label` and `--remove-label` flags; hook label arguments accept arrays or comma-separated strings. Optional hook channel echo is available with `--channel ID`.
+The same operations are available from the authenticated hook as `{"cmd":"issue","args":{"op":"view","issue":"WET-1"}}` (with legacy `comment` and `linear` aliases retained) and from the CLI, for example `disco issue update WET-1 --status "In Review" --add-label bug`. The CLI accepts repeatable `--add-label` and `--remove-label` flags; hook label arguments accept arrays or comma-separated strings. Optional hook channel echo is available with `--channel ID`.
+
+Ensemble rooms run automatically in the background (no explicit `/ensemble` Discord slash command): when a coordinator delegates to personas in a non-ephemeral turn, Disco provisions or reuses a channel/thread room, mirrors handoffs to the shared Rustpad when `RUSTPAD_URL` is configured, injects room context into delegated turns, and periodically prunes expired rooms and resources.
 
 `/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel. `/recurse` accepts a feature, source (`antigravity` or `prime-intellect`), and optional allowed repository (default `wetwareorg/web`). It posts its research spec in a thread, asks GitHubBuilds to implement it, records a lesson and optional Git1 ledger entry, then runs `/check` on the opened PR. Both commands are unavailable in temp mode.
 

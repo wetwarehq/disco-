@@ -218,11 +218,120 @@ describe('EnsembleManager', () => {
     ).toThrow(/maxRooms/);
   });
 
-  it('registers /ensemble slash command with required subcommands', () => {
-    const cmd = COMMANDS.find((c) => c.name === 'ensemble');
-    expect(cmd).toBeDefined();
-    const subNames = (cmd?.options ?? []).map((o) => o.name);
-    expect(subNames).toEqual(['start', 'status', 'list', 'pad-read', 'pad-append', 'tunnel', 'terminal', 'surface', 'workspace', 'stop']);
+  it('folds /ensemble out of Discord slash commands (background-only)', () => {
+    expect(COMMANDS.find((c) => c.name === 'ensemble')).toBeUndefined();
+  });
+
+  it('auto-provisions, reuses, fails soft at capacity, and releases resources on expiry', async () => {
+    let now = 1_000_000;
+    const closedTunnels: string[] = [];
+    const manager = new EnsembleManager({
+      dbPath: ':memory:',
+      publicBaseUrl: 'https://apps.getwetware.xyz',
+      config: { enabled: true, maxRooms: 2, roomTtlMs: 60_000 },
+      now: () => now,
+      tunnels: {
+        open: async () => ({
+          roomId: 'r',
+          localPort: 8080,
+          publicUrl: 'https://t.trycloudflare.com',
+          provider: 'cloudflared',
+          startedAt: now,
+        }),
+        close: (roomId: string) => {
+          closedTunnels.push(roomId);
+        },
+        closeAll: () => {},
+        list: () => [],
+      } as unknown as ConstructorParameters<typeof EnsembleManager>[0]['tunnels'],
+    });
+    try {
+      const first = manager.ensureRoom({ channelId: 'c1', threadId: 't1', topic: 'First', createdBy: 'disco' });
+      expect(first).not.toBeNull();
+      now += 10_000;
+      const reused = manager.ensureRoom({ channelId: 'c1', threadId: 't1', topic: 'Ignored', createdBy: 'planner' });
+      expect(reused?.id).toBe(first?.id);
+      expect(reused?.participants).toContain('planner');
+      expect(reused?.expiresAt).toBe(now + 60_000);
+
+      now += 1_000;
+      const second = manager.ensureRoom({ channelId: 'c2', threadId: null, topic: 'Second', createdBy: 'disco' });
+      expect(second).not.toBeNull();
+
+      // Capacity is 2: ensuring a third room fails soft without evicting existing rooms
+      now += 1_000;
+      const third = manager.ensureRoom({ channelId: 'c3', threadId: null, topic: 'Third', createdBy: 'disco' });
+      expect(third).toBeNull();
+      expect(manager.list().map((r) => r.id).sort()).toEqual([first!.id, second!.id].sort());
+      expect(closedTunnels).toEqual([]);
+
+      // Advancing past TTL closes remaining rooms and releases their resources
+      now += 120_000;
+      const pruned = manager.pruneExpired();
+      expect(pruned).toBe(2);
+      expect(closedTunnels).toContain(first!.id);
+      expect(closedTunnels).toContain(second!.id);
+      expect(manager.list()).toEqual([]);
+    } finally {
+      manager.closeDb();
+    }
+  });
+
+  it('skips background room provisioning when integrations.ensemble.enabled is false', () => {
+    const manager = new EnsembleManager({
+      dbPath: ':memory:',
+      publicBaseUrl: 'https://apps.getwetware.xyz',
+      config: { enabled: false },
+    });
+    try {
+      expect(manager.isEnabled()).toBe(false);
+      expect(manager.ensureRoom({ channelId: 'c1', threadId: null, topic: 'Off', createdBy: 'disco' })).toBeNull();
+    } finally {
+      manager.closeDb();
+    }
+  });
+
+  it('destroys workspace immediately if room closes during async provisioning', async () => {
+    const destroyed: string[] = [];
+    let releaseProvision!: () => void;
+    const manager = new EnsembleManager({
+      dbPath: ':memory:',
+      publicBaseUrl: 'https://apps.getwetware.xyz',
+      workspaces: {
+        isAvailable: () => true,
+        provision: async ({ roomId }: { roomId: string }) => {
+          await new Promise<void>((resolve) => {
+            releaseProvision = resolve;
+          });
+          return { id: `ws-${roomId}`, backend: 'docker' as const, endpoint: 'local' };
+        },
+        destroy: async (handle: { id: string }) => {
+          destroyed.push(handle.id);
+        },
+      } as unknown as ConstructorParameters<typeof EnsembleManager>[0]['workspaces'],
+    });
+    try {
+      const room = manager.create({ roomId: 'ens-race', channelId: 'c1', topic: 'Race', createdBy: 'disco' });
+      const pending = manager.provisionWorkspace(room.id);
+      manager.close(room.id);
+      releaseProvision();
+      await expect(pending).rejects.toThrow(/closed during workspace provisioning/);
+      expect(destroyed).toEqual(['ws-ens-race']);
+    } finally {
+      manager.closeDb();
+    }
+  });
+
+  it('includes bounded shared pad excerpt in ensembleTurnContext', () => {
+    const manager = new EnsembleManager({ dbPath: ':memory:', publicBaseUrl: 'https://apps.getwetware.xyz' });
+    try {
+      const room = manager.create({ roomId: 'ens-ctx', channelId: 'c1', topic: 'Ctx', createdBy: 'disco' });
+      const ctx = ensembleTurnContext(room, 'hello shared pad');
+      expect(ctx).toContain('## Shared Pad Excerpt');
+      expect(ctx).toContain('hello shared pad');
+    } finally {
+      manager.closeDb();
+    }
   });
 
   it('exposes ensemble lifecycle over /hook', async () => {
