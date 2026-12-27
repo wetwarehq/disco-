@@ -68,7 +68,7 @@ export class MemoryService {
   private model?: string;
   private fetchFn?: typeof fetch;
   private digest: Digest;
-  private profileCache = new Map<string, MemoryProfile>();
+  private profileCache = new Map<string, { profile: MemoryProfile; expiresAt: number | null }>();
   private draining = false;
   private drainPending = false;
 
@@ -271,13 +271,16 @@ export class MemoryService {
     const state = this.load(list);
     const bucketKey = opts.buckets ? [...opts.buckets].sort().join(',') : '*';
     const cacheKey = `${label}:${state.root}:${bucketKey}:${opts.maxStatic ?? ''}:${opts.maxDynamic ?? ''}`;
+    const now = opts.now ?? Date.now();
     if (opts.now === undefined) {
       const cached = this.profileCache.get(cacheKey);
-      if (cached) return cached;
+      if (cached && (cached.expiresAt === null || now < cached.expiresAt)) {
+        return cached.profile;
+      }
     }
 
     const projected = projectProfile(state, label, {
-      now: opts.now,
+      now,
       maxStatic: opts.maxStatic ?? this.config.maxProfileItems ?? DEFAULT_MAX_PROFILE_ITEMS,
       maxDynamic: opts.maxDynamic ?? this.config.maxProfileItems ?? DEFAULT_MAX_PROFILE_ITEMS,
       buckets: opts.buckets,
@@ -285,8 +288,15 @@ export class MemoryService {
     });
 
     if (opts.now === undefined) {
+      let earliestExpiry: number | null = null;
+      for (const payload of state.payloads.values()) {
+        if (payload.kind !== 'memory' || !payload.forgetAfter) continue;
+        const ts = Date.parse(payload.forgetAfter);
+        if (!Number.isFinite(ts) || ts <= now) continue;
+        if (earliestExpiry === null || ts < earliestExpiry) earliestExpiry = ts;
+      }
       if (this.profileCache.size > 256) this.profileCache.clear();
-      this.profileCache.set(cacheKey, projected);
+      this.profileCache.set(cacheKey, { profile: projected, expiresAt: earliestExpiry });
     }
     return projected;
   }
