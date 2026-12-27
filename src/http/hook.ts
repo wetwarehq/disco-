@@ -24,17 +24,9 @@ import {
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
-import {
-  InvestService,
-  formatApprovalMarkdown,
-  formatBalancesMarkdown,
-  formatLimitsMarkdown,
-  formatOrdersMarkdown,
-  formatPositionsMarkdown,
-  formatWalletMarkdown,
-  toDiscordArgs,
-} from '../tools/invest/index.js';
-import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
+import { WalletError } from '../tools/wallet/policy.js';
+import { formatUsdc } from '../tools/wallet/payments.js';
+import type { PaymentRecord } from '../tools/wallet/store.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
@@ -64,7 +56,7 @@ export interface HookDeps {
   linear: HookLinear | null;
   linearOps?: LinearOps | null;
   builds: HookBuilds | null;
-  invest?: InvestService | null;
+  requestPayment?: ((channelId: string, url: string) => Promise<PaymentRecord>) | null;
   recurse: HookRecurse | null;
   openRecurseThread: HookRecurseThread | null;
   image: HookImage | null;
@@ -783,77 +775,25 @@ async function runCommand(
     };
   }
 
-  if (cmd === 'invest' || cmd === 'flip') {
-    if (!deps.invest) throw new HttpError(503, `${cmd} is not configured`);
-    const mode = cmd as InvestMode;
+  if (cmd === 'wallet') {
+    if (!deps.requestPayment) throw new HttpError(503, 'wallet is not configured');
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
-    const venue = optionalString(args, 'venue', 32)?.trim().toLowerCase() as VenueName | undefined;
-    if (op === 'wallet') {
-      const info = deps.invest.walletInfo();
-      return { status: 200, fields: { wallet: info }, primary: formatWalletMarkdown(info) };
+    if (op !== 'pay') throw new HttpError(400, `unsupported wallet op "${op}" (allowed: pay)`);
+    const url = requiredString(args, 'url', 1000).trim();
+    if (!channel) throw new HttpError(400, 'wallet pay requires a channel, where someone must approve it');
+    let payment: PaymentRecord;
+    try {
+      payment = await deps.requestPayment(channel, url);
+    } catch (error) {
+      if (error instanceof WalletError) throw new HttpError(400, error.message);
+      throw error;
     }
-    if (op === 'limits') {
-      const summary = deps.invest.limitsSummary();
-      return { status: 200, fields: { limits: summary }, primary: formatLimitsMarkdown(summary) };
-    }
-    if (op === 'balances') {
-      const res = await deps.invest.balances(mode, venue);
-      return { status: 200, fields: res, primary: formatBalancesMarkdown(mode, res.rows, res.errors) };
-    }
-    if (op === 'positions') {
-      const res = await deps.invest.positions(mode, venue);
-      return { status: 200, fields: res, primary: formatPositionsMarkdown(res.rows, res.errors) };
-    }
-    if (op === 'orders') {
-      const res = await deps.invest.orders(mode, venue);
-      return { status: 200, fields: res, primary: formatOrdersMarkdown(res.rows, res.errors) };
-    }
-    if (op === 'quote') {
-      const v = requiredString(args, 'venue', 32).trim().toLowerCase() as VenueName;
-      const fromOpt = optionalString(args, 'from', 64)?.trim();
-      const toOpt = optionalString(args, 'to', 64)?.trim();
-      const limitPrice = optionalString(args, 'limitPrice', 64)?.trim();
-      if (fromOpt || toOpt) {
-        if (!fromOpt || !toOpt) {
-          throw new HttpError(400, 'quote requires both "from" and "to"');
-        }
-        let req;
-        try {
-          req = toDiscordArgs({
-            from: fromOpt,
-            to: toOpt,
-            amount: optionalString(args, 'amount', 64)?.trim(),
-            side: optionalString(args, 'side', 16)?.trim().toLowerCase() as TradeSide | undefined,
-            mode,
-            venue: v,
-            ...(limitPrice ? { limitPrice } : {}),
-          });
-        } catch (err) {
-          throw new HttpError(400, err instanceof Error ? err.message : String(err));
-        }
-        const record = await deps.invest.prepareTrade(req, {
-          userId: 'hook',
-          channelId: channel ?? 'hook',
-          readOnlyPreview: true,
-        });
-        return { status: 200, fields: { approval: record }, primary: formatApprovalMarkdown(record) };
-      }
-      const asset = requiredString(args, 'asset', 64).trim();
-      const amount = requiredString(args, 'amount', 64).trim();
-      const side = (optionalString(args, 'side', 16)?.trim().toLowerCase() ?? (mode === 'flip' ? 'sell' : 'buy')) as TradeSide;
-      const quoteAsset = optionalString(args, 'quote', 64)?.trim() ?? 'USDC';
-      const record = await deps.invest.prepareTrade(
-        { mode, venue: v, side, asset, quoteAsset, amount, ...(limitPrice ? { limitPrice } : {}) },
-        { userId: 'hook', channelId: channel ?? 'hook', readOnlyPreview: true },
-      );
-      return { status: 200, fields: { approval: record }, primary: formatApprovalMarkdown(record) };
-    }
-    if (op === 'status') {
-      const id = requiredString(args, 'id', 64).trim();
-      const res = await deps.invest.checkStatus(id);
-      return { status: 200, fields: res, primary: formatApprovalMarkdown(res.record) };
-    }
-    throw new HttpError(400, `unsupported ${cmd} op "${op}" (allowed: wallet, limits, balances, positions, orders, quote, status)`);
+    const primary = `Waiting for approval in Discord: ${formatUsdc(payment.terms.amount)} to ${new URL(payment.terms.url).hostname}.`;
+    return {
+      status: 202,
+      fields: { payment: { id: payment.id, status: payment.status, terms: payment.terms }, output: primary },
+      primary,
+    };
   }
 
   if (cmd === 'ensemble') {
@@ -1023,10 +963,9 @@ export async function handleHookRequest(
       'comment',
       'linear',
       'build',
-      'invest',
-      'flip',
       'recurse',
       'ensemble',
+      'wallet',
       'image',
       'video',
     ].includes(cmd)

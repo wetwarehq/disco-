@@ -30,8 +30,7 @@ describe('COMMANDS', () => {
       'analyse',
       'explore',
       'stop',
-      'invest',
-      'flip',
+      'wallet',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
@@ -192,7 +191,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(18);
+    expect(registrar.create).toHaveBeenCalledTimes(17);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -202,13 +201,13 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(18);
+    expect(create).toHaveBeenCalledTimes(17);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
-  it('removes obsolete slash commands without replacing the command set', async () => {
+  it('removes retired slash commands without replacing the command set', async () => {
     const create = vi.fn(async () => {});
-    const remove = vi.fn(async () => {});
+    const remove = vi.fn(async (_id: string) => {});
     await registerCommands({
       create,
       fetch: async () =>
@@ -217,16 +216,21 @@ describe('registerCommands', () => {
           ['ens', { id: 'ens', name: 'ensemble' }],
           ['lin', { id: 'lin', name: 'linear' }],
           ['com', { id: 'com', name: 'comment' }],
+          ['old-invest', { id: 'old-invest', name: 'invest' }],
+          ['old-flip', { id: 'old-flip', name: 'flip' }],
           ['launch', { id: 'launch', name: 'launch' }],
         ]),
       delete: remove,
     });
-    expect(remove).toHaveBeenCalledTimes(4);
-    expect(remove).toHaveBeenCalledWith('legacy');
-    expect(remove).toHaveBeenCalledWith('ens');
-    expect(remove).toHaveBeenCalledWith('lin');
-    expect(remove).toHaveBeenCalledWith('com');
-    expect(create).toHaveBeenCalledTimes(18);
+    expect(remove.mock.calls).toEqual([
+      ['legacy'],
+      ['ens'],
+      ['lin'],
+      ['com'],
+      ['old-invest'],
+      ['old-flip'],
+    ]);
+    expect(create).toHaveBeenCalledTimes(17);
   });
 });
 
