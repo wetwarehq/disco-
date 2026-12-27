@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -87,6 +87,20 @@ describe('recurse artifacts', () => {
     expect(contents.split('\n').filter((line) => line.startsWith('- '))).toHaveLength(30);
     expect(contents).not.toContain('antigravity/old');
     expect(slugify('Create A! Feature')).toBe('create-a-feature');
+  });
+
+  it('does not follow a symlinked lesson file outside the checkout', async () => {
+    const tree = await scratch();
+    const outside = join(await scratch(), 'outside.md');
+    await writeFile(outside, 'outside content');
+    await mkdir(join(tree, 'skills'));
+    const history = join(tree, 'skills', 'recurse.md');
+    await symlink(outside, history);
+
+    await expect(writeLessonHistory(history, '- 2026-01-01 antigravity/skills: lesson', tree)).rejects.toThrow(
+      'symlink in skills/recurse.md',
+    );
+    expect(await readFile(outside, 'utf8')).toBe('outside content');
   });
 });
 

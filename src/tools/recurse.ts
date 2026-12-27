@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, readlink, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, open, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
 import { runAgentLoop, untrusted } from '../agent/loop.js';
 import { GitHubReader } from '../context/github.js';
@@ -111,6 +112,170 @@ function slugify(feature: string): string {
   );
 }
 
+class UnsafeTreePath extends Error {
+  constructor(
+    readonly path: string,
+    readonly reason: 'symlink' | 'unsafe',
+  ) {
+    super(reason === 'symlink' ? `symlink in ${path}` : `unsafe path ${path}`);
+  }
+}
+
+interface TreePathInfo {
+  absolute: string;
+  exists: boolean;
+  isDirectory: boolean;
+  isFile: boolean;
+}
+
+function treePathParts(path: string): string[] {
+  const parts = path.split('/');
+  if (!path || path.startsWith('/') || path.includes('\\') || parts.some((part) => !part || part === '.' || part === '..')) {
+    throw new UnsafeTreePath(path, 'unsafe');
+  }
+  return parts;
+}
+
+function isWithin(root: string, candidate: string): boolean {
+  const path = relative(root, candidate);
+  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`));
+}
+
+async function treeRoot(tree: string): Promise<{ absolute: string; real: string }> {
+  const absolute = resolve(tree);
+  const stat = await lstat(absolute);
+  if (stat.isSymbolicLink()) throw new UnsafeTreePath('.', 'symlink');
+  if (!stat.isDirectory()) throw new UnsafeTreePath('.', 'unsafe');
+  return { absolute, real: await realpath(absolute) };
+}
+
+async function inspectTreePath(tree: string, path: string): Promise<TreePathInfo> {
+  const parts = treePathParts(path);
+  const root = await treeRoot(tree);
+  let absolute = root.absolute;
+  let missing = false;
+  let targetStat;
+  for (const [index, part] of parts.entries()) {
+    absolute = resolve(absolute, part);
+    if (missing) continue;
+    try {
+      targetStat = await lstat(absolute);
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        missing = true;
+        targetStat = undefined;
+        continue;
+      }
+      throw error;
+    }
+    if (targetStat.isSymbolicLink()) {
+      throw new UnsafeTreePath(parts.slice(0, index + 1).join('/'), 'symlink');
+    }
+    if (index < parts.length - 1 && !targetStat.isDirectory()) {
+      throw new UnsafeTreePath(parts.slice(0, index + 1).join('/'), 'unsafe');
+    }
+  }
+  if (!missing && targetStat) {
+    const realParent = await realpath(resolve(absolute, '..'));
+    if (!isWithin(root.real, realParent)) throw new UnsafeTreePath(path, 'unsafe');
+  } else if (!missing) {
+    const realParent = await realpath(root.absolute);
+    if (!isWithin(root.real, realParent)) throw new UnsafeTreePath(path, 'unsafe');
+  }
+  return {
+    absolute,
+    exists: !missing && targetStat !== undefined,
+    isDirectory: !missing && targetStat?.isDirectory() === true,
+    isFile: !missing && targetStat?.isFile() === true,
+  };
+}
+
+async function ensureTreeDirectory(tree: string, path: string): Promise<string> {
+  const parts = path ? treePathParts(path) : [];
+  const root = await treeRoot(tree);
+  let current = root.absolute;
+  for (const [index, part] of parts.entries()) {
+    const next = resolve(current, part);
+    const relativePath = parts.slice(0, index + 1).join('/');
+    let info = await inspectTreePath(tree, relativePath);
+    if (!info.exists) {
+      const realParent = await realpath(current);
+      if (!isWithin(root.real, realParent)) throw new UnsafeTreePath(relativePath, 'unsafe');
+      try {
+        await mkdir(next);
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+      }
+      info = await inspectTreePath(tree, relativePath);
+    }
+    if (!info.isDirectory) throw new UnsafeTreePath(relativePath, 'unsafe');
+    const realDirectory = await realpath(next);
+    if (!isWithin(root.real, realDirectory)) throw new UnsafeTreePath(relativePath, 'unsafe');
+    current = next;
+  }
+  return current;
+}
+
+async function readTreeFile(tree: string, path: string): Promise<Buffer | null> {
+  const info = await inspectTreePath(tree, path);
+  if (!info.exists) return null;
+  if (!info.isFile) throw new UnsafeTreePath(path, 'unsafe');
+  const file = await open(info.absolute, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    return await file.readFile();
+  } finally {
+    await file.close();
+  }
+}
+
+async function writeTreeFile(tree: string, path: string, contents: string | Uint8Array, createOnly = false): Promise<void> {
+  const parts = treePathParts(path);
+  const info = await inspectTreePath(tree, path);
+  if (info.exists && !info.isFile) throw new UnsafeTreePath(path, 'unsafe');
+  await ensureTreeDirectory(tree, parts.slice(0, -1).join('/'));
+  const checked = await inspectTreePath(tree, path);
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_NOFOLLOW |
+    (createOnly || !checked.exists ? fsConstants.O_EXCL : fsConstants.O_TRUNC);
+  const file = await open(checked.absolute, flags, 0o644);
+  try {
+    await file.writeFile(contents);
+  } finally {
+    await file.close();
+  }
+}
+
+async function safeReaddir(tree: string, path: string): Promise<string[]> {
+  const info = await inspectTreePath(tree, path);
+  if (!info.exists) return [];
+  if (!info.isDirectory) throw new UnsafeTreePath(path, 'unsafe');
+  return readdir(info.absolute);
+}
+
+async function assertRecursePathsSafe(tree: string, repo: string, changedFiles: string[] = []): Promise<void> {
+  const basename = repo.slice(repo.indexOf('/') + 1);
+  await inspectTreePath(tree, 'skills/recurse.md');
+  await inspectTreePath(tree, `${basename}.json`);
+  for (const path of changedFiles) await inspectTreePath(tree, path);
+  for (const path of ['ledger', 'ledger/recurse', 'ledger/recurse/keys']) {
+    await inspectTreePath(tree, path);
+  }
+  for (const entry of await safeReaddir(tree, 'ledger/recurse')) {
+    await inspectTreePath(tree, `ledger/recurse/${entry}`);
+  }
+  for (const entry of await safeReaddir(tree, 'ledger/recurse/keys')) {
+    await inspectTreePath(tree, `ledger/recurse/keys/${entry}`);
+  }
+}
+
+function ledgerPathNote(error: UnsafeTreePath): string {
+  return error.reason === 'symlink'
+    ? `Ledger skipped: symlink in ${error.path}`
+    : `Ledger skipped: unsafe path ${error.path}`;
+}
+
 function hex(value: Uint8Array): string {
   return Buffer.from(value).toString('hex');
 }
@@ -176,33 +341,39 @@ function lessonLine(
   return `- ${date} ${source}/${slug}${sentence ? `: ${sentence}` : ''}${summary}`;
 }
 
-export async function writeLessonHistory(path: string, entry: string): Promise<void> {
+export async function writeLessonHistory(path: string, entry: string, tree?: string): Promise<void> {
   let existing = '';
-  try {
-    existing = await readFile(path, 'utf8');
-  } catch {}
+  if (tree) {
+    const relativePath = relative(tree, path).split(sep).join('/');
+    existing = (await readTreeFile(tree, relativePath))?.toString('utf8') ?? '';
+  } else {
+    try {
+      const stat = await lstat(path);
+      if (stat.isSymbolicLink()) throw new UnsafeTreePath('skills/recurse.md', 'symlink');
+      if (!stat.isFile()) throw new UnsafeTreePath('skills/recurse.md', 'unsafe');
+      existing = await readFile(path, 'utf8');
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    }
+  }
   const entries = existing.split(/\r?\n/).filter((line) => line.startsWith('- '));
   entries.push(entry);
-  await mkdir(resolve(path, '..'), { recursive: true });
-  await writeFile(path, `# /recurse lessons\n\n${entries.slice(-30).join('\n')}\n`, 'utf8');
+  const contents = `# /recurse lessons\n\n${entries.slice(-30).join('\n')}\n`;
+  if (tree) {
+    await writeTreeFile(tree, relative(tree, path).split(sep).join('/'), contents);
+  } else {
+    await mkdir(resolve(path, '..'), { recursive: true });
+    await writeFile(path, contents, 'utf8');
+  }
 }
 
 async function changedPathPayload(tree: string, changedFiles: string[]): Promise<Uint8Array> {
   const parts: string[] = [];
   for (const path of [...new Set(changedFiles)].filter((file) => !file.startsWith('ledger/') && file !== 'skills/recurse.md').sort()) {
-    const absolute = resolve(tree, path);
-    const fromTree = relative(tree, absolute);
-    if (fromTree === '..' || fromTree.startsWith(`..${sep}`)) throw new Error('changed path outside repository');
-    let contents: Uint8Array;
-    try {
-      const info = await lstat(absolute);
-      contents = info.isSymbolicLink() ? Buffer.from(await readlink(absolute), 'utf8') : await readFile(absolute);
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        parts.push(`${path}\0deleted\n`);
-        continue;
-      }
-      throw error;
+    const contents = await readTreeFile(tree, path);
+    if (contents === null) {
+      parts.push(`${path}\0deleted\n`);
+      continue;
     }
     parts.push(`${path}\0${hex(blake3(contents))}\n`);
   }
@@ -249,9 +420,17 @@ export async function writeGit1Ledger(
   changedFiles: string[],
 ): Promise<Git1LedgerResult> {
   const basename = repo.slice(repo.indexOf('/') + 1);
+  try {
+    await assertRecursePathsSafe(tree, repo, changedFiles);
+  } catch (error) {
+    if (error instanceof UnsafeTreePath) return { files: [], note: ledgerPathNote(error) };
+    throw error;
+  }
   let manifest: unknown;
   try {
-    manifest = JSON.parse(await readFile(resolve(tree, `${basename}.json`), 'utf8')) as unknown;
+    const text = await readTreeFile(tree, `${basename}.json`);
+    if (text === null) return { files: [], note: `Ledger skipped: ${basename}.json does not declare git/1.` };
+    manifest = JSON.parse(text.toString('utf8')) as unknown;
   } catch {
     return { files: [], note: `Ledger skipped: ${basename}.json does not declare git/1.` };
   }
@@ -269,22 +448,22 @@ export async function writeGit1Ledger(
   const slug = slugify(feature);
   const sourceUrls = sourcesFromSpec(spec);
   if (sourceUrls.length === 0) return { files: [], note: 'Ledger skipped: spec has no Sources URLs.' };
-  const directory = resolve(tree, 'ledger/recurse');
-  const recordFiles = (await readdir(directory).catch(() => []))
+  const recordFiles = (await safeReaddir(tree, 'ledger/recurse'))
     .filter((file) => /^\d{4}-.+\.git1\.txt$/.test(file))
     .sort();
   let base = emptyGraph();
   if (recordFiles.length > 0) {
-    const latest = resolve(directory, recordFiles.at(-1)!);
+    const latest = `ledger/recurse/${recordFiles.at(-1)!}`;
     try {
-      const text = await readFile(latest, 'utf8');
-      const parsed = parseRecord(text);
-      verifyRecord(text);
+      const text = await readTreeFile(tree, latest);
+      if (text === null) throw new Error('record disappeared');
+      const parsed = parseRecord(text.toString('utf8'));
+      verifyRecord(text.toString('utf8'));
       base = join(parsed.base, parsed.delta);
     } catch {
       return {
         files: [],
-        note: `Ledger skipped: latest record ${relative(tree, latest).split(sep).join('/')} failed validation.`,
+        note: `Ledger skipped: latest record ${latest} failed validation.`,
       };
     }
   }
@@ -301,9 +480,14 @@ export async function writeGit1Ledger(
   const record = buildRecord(base, delta, stamp);
   const nextRoot = hex(root(join(base, delta)));
 
-  await mkdir(directory, { recursive: true });
-  await writeFile(resolve(tree, specPath), specBytes);
-  await writeFile(resolve(tree, recordPath), record, 'utf8');
+  for (const path of [specPath, recordPath]) {
+    if ((await inspectTreePath(tree, path)).exists) {
+      return { files: [], note: `Ledger skipped: ${path} already exists.` };
+    }
+  }
+  await ensureTreeDirectory(tree, 'ledger/recurse');
+  await writeTreeFile(tree, specPath, specBytes, true);
+  await writeTreeFile(tree, recordPath, record, true);
   return {
     files: [specPath, recordPath],
     root: nextRoot,
@@ -470,6 +654,15 @@ export class RecurseService {
           buildSummary = summary;
         },
         beforeCommit: async (tree, changedFiles) => {
+          try {
+            await assertRecursePathsSafe(tree, repo, changedFiles);
+          } catch (error) {
+            if (error instanceof UnsafeTreePath) {
+              ledgerNote = ledgerPathNote(error);
+              return [];
+            }
+            throw error;
+          }
           let lesson = '';
           try {
             lesson = (
@@ -485,7 +678,15 @@ export class RecurseService {
           } catch {}
           const date = new Date().toISOString().slice(0, 10);
           const entry = lessonLine(date, source, slug, lesson, research);
-          await writeLessonHistory(resolve(tree, 'skills/recurse.md'), entry);
+          try {
+            await writeLessonHistory(resolve(tree, 'skills/recurse.md'), entry, tree);
+          } catch (error) {
+            if (error instanceof UnsafeTreePath) {
+              ledgerNote = ledgerPathNote(error);
+              return [];
+            }
+            throw error;
+          }
           const ledger = await writeGit1Ledger(tree, repo, feature, source, spec, changedFiles);
           ledgerNote = ledger.note;
           return ['skills/recurse.md', ...ledger.files];
