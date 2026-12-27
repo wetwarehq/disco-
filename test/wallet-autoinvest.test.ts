@@ -405,6 +405,18 @@ describe('/wallet harvest', () => {
     await expect(invest.approve(run.id, USER)).rejects.toThrow('already paid');
   });
 
+  it('shows a minimum it can keep and ignores the spend cap', async () => {
+    const odd = { quoteSell: async () => ({ expectedOut: 4_000_000n, minOut: 3_966_000n, hops: [{ from: WETH, to: USDC, via: 'a' }], impactBps: 0, raw: null }) };
+    const invest = service(seller(odd));
+    const run = await invest.requestHarvest('WETH', USER);
+    expect(invest.formatRequest(run)).toContain('at least $3.96.');
+    const store = new WalletStore(':memory:');
+    const sale = store.createInvest('sale', run.terms, USER, 60_000);
+    expect(store.claimInvest(sale.id, USER, 0)).toMatchObject({ status: 'paying' });
+    const buy = store.createInvest('buy', { ...run.terms, amount: 1, sell: undefined }, USER, 60_000);
+    expect(store.claimInvest(buy.id, USER, 0)).toContain('24-hour cap');
+  });
+
   it('fails closed without a listed payout wallet, a holding, a selling venue or authorization', async () => {
     expect((await service(seller()).requestHarvest('WETH', USER)).terms.sell?.payout).toBe(MAIN_PAYOUT);
     await expect(service(venue(), [USER], { payoutAddresses: [PAYOUT] }).requestHarvest('WETH', USER)).rejects.toThrow('not available on Base');

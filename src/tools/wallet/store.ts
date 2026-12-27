@@ -258,7 +258,8 @@ export class WalletStore {
     if (!row) return `This ${noun} request no longer exists.`;
     if (row.status !== 'pending') return `This ${noun} is already ${row.status}.`;
     if (row.expires_at <= now) return `This ${noun} request expired. Ask for a new one.`;
-    if (this.spentLastDay(now) + row.amount > maxDaily) return `This ${noun} would pass the 24-hour cap.`;
+    // A run that spends nothing (a sale) is never held back by the cap.
+    if (row.amount > 0 && this.spentLastDay(now) + row.amount > maxDaily) return `This ${noun} would pass the 24-hour cap.`;
     this.db.prepare(`UPDATE ${table} SET status = 'paying', approved_by = ?, approved_at = ? WHERE id = ?`).run(userId, now, id);
     return null;
   }
