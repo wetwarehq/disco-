@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { WalletService } from './tools/wallet/index.js';
+import { createWalletConnectClient } from './tools/wallet/walletconnect.js';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { cleanEphemeralDirs, runHarness, withFallback } from './agent/harness.js';
@@ -28,9 +30,6 @@ import {
 import { germinateNotebook, publishNotebook, type AnalyseInput, type PublishedNotebook } from './tools/analyse.js';
 import { makeImage, renderImagePrompt, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
-import { InvestService } from './tools/invest/index.js';
-import { WalletService } from './tools/wallet/index.js';
-import { createWalletConnectClient } from './tools/wallet/walletconnect.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
 import { planLinearWrites } from './tools/linear-intent.js';
@@ -50,33 +49,6 @@ const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 mkdirSync(rt.dataDir, { recursive: true });
 cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
-const investConfig = fleet.integrations?.invest;
-const investService = new InvestService({
-  dbPath: join(rt.dataDir, 'invest.db'),
-  policy: {
-    allowedUsers: investConfig?.allowedUsers ?? [],
-    ...(investConfig?.venues ? { enabledVenues: investConfig.venues } : {}),
-    ...(investConfig?.maxTradeUsd !== undefined ? { maxTradeUsd: String(investConfig.maxTradeUsd) } : {}),
-    ...(investConfig?.maxDailyUsd !== undefined ? { maxDailyUsd: String(investConfig.maxDailyUsd) } : {}),
-    ...(investConfig?.approvalTtlSec !== undefined ? { approvalTtlMs: investConfig.approvalTtlSec * 1000 } : {}),
-  },
-  credentials: {
-    coinbaseApiKeyName: rt.coinbaseApiKeyName,
-    coinbaseApiPrivateKey: rt.coinbaseApiPrivateKey,
-    coinbasePortfolioId: investConfig?.coinbasePortfolioId ?? rt.coinbasePortfolioId,
-    hyperliquidPrivateKey: rt.hyperliquidPrivateKey,
-    hyperliquidAccountAddress: rt.hyperliquidAccountAddress,
-    krakenApiKey: rt.krakenApiKey,
-    krakenApiSecret: rt.krakenApiSecret,
-    discoWalletEvmKey: rt.discoWalletEvmKey,
-    discoWalletSolanaKey: rt.discoWalletSolanaKey,
-    evmRpcUrl: investConfig?.evmRpcUrl ?? rt.evmRpcUrl,
-    solanaRpcUrl: investConfig?.solanaRpcUrl ?? rt.solanaRpcUrl,
-    rainbowSwapApiUrl: rt.rainbowSwapApiUrl,
-    rainbowSwapApiKey: rt.rainbowSwapApiKey,
-    connectOrigin: rt.walletConnectOrigin,
-  },
-});
 const walletService = new WalletService({
   dbPath: join(rt.dataDir, 'wallet.db'),
   allowedUsers: fleet.integrations?.wallet?.allowedUsers,
@@ -247,11 +219,6 @@ const githubBuilds = new GitHubBuilds({
             githubToken: undefined,
             githubWebhookSecret: undefined,
             ledgerSigningKey: undefined,
-            coinbaseApiKeyName: undefined,
-            coinbaseApiPrivateKey: undefined,
-            hyperliquidPrivateKey: undefined,
-            krakenApiKey: undefined,
-            krakenApiSecret: undefined,
             discoWalletEvmKey: undefined,
             discoWalletSolanaKey: undefined,
             sandboxImage: rt.frontendSandboxImage!,
@@ -456,11 +423,9 @@ const bots = new Map(
       queue,
       (e) => route(e, fleet, false) !== null,
       createPromptBook,
-      investService,
       analyseRunner,
       ensemble,
       publishEnsembleSurface,
-      walletService,
     );
     return [b.name, bot] as const;
   }),
@@ -794,7 +759,6 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       linear: linearClient,
       linearOps,
       builds: githubBuilds,
-      invest: investService,
       recurse: recurseRunner,
       openRecurseThread: (channelId, name, header, spec) =>
         bots.get(firstBotName)!.startRecurseThread(channelId, name, header, spec),
@@ -835,9 +799,8 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       httpServer.close(() => resolve());
     });
     void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
-      investService.close();
-      walletService.close();
       queue.close();
+      walletService.close();
       process.exit(0);
     });
   });

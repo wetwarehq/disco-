@@ -32,8 +32,6 @@ describe('COMMANDS', () => {
       'analyse',
       'explore',
       'stop',
-      'invest',
-      'flip',
       'wallet',
       'ensemble',
     ]);
@@ -192,7 +190,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(22);
+    expect(registrar.create).toHaveBeenCalledTimes(20);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -202,25 +200,26 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(22);
+    expect(create).toHaveBeenCalledTimes(20);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
-  it('removes the obsolete image-only slash command without replacing the command set', async () => {
+  it('removes retired slash commands without replacing the command set', async () => {
     const create = vi.fn(async () => {});
-    const remove = vi.fn(async () => {});
+    const remove = vi.fn(async (_id: string) => {});
     await registerCommands({
       create,
       fetch: async () =>
         new Map([
           ['legacy', { id: 'legacy', name: 'roll-images' }],
+          ['old-invest', { id: 'old-invest', name: 'invest' }],
+          ['old-flip', { id: 'old-flip', name: 'flip' }],
           ['launch', { id: 'launch', name: 'launch' }],
         ]),
       delete: remove,
     });
-    expect(remove).toHaveBeenCalledOnce();
-    expect(remove).toHaveBeenCalledWith('legacy');
-    expect(create).toHaveBeenCalledTimes(22);
+    expect(remove.mock.calls).toEqual([['legacy'], ['old-invest'], ['old-flip']]);
+    expect(create).toHaveBeenCalledTimes(20);
   });
 });
 
