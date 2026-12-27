@@ -437,8 +437,6 @@ const bots = new Map(
       (e) => route(e, fleet, false) !== null,
       createPromptBook,
       analyseRunner,
-      ensemble,
-      publishEnsembleSurface,
       walletService,
       replySummarizer,
     );
@@ -493,6 +491,24 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
     );
     return { text };
   }
+  const activeRoom = e.ensembleRoomId
+    ? ensemble.get(e.ensembleRoomId)
+    : ensemble.findByChannel(e.parentChannelId, e.threadId);
+  let padText: string | undefined;
+  if (activeRoom && activeRoom.status === 'active') {
+    if (e.persona) ensemble.attach(activeRoom.id, e.persona);
+    if (ensemble.hasRustpad()) {
+      try {
+        padText = (await ensemble.readPad(activeRoom.id)).text;
+      } catch (error) {
+        log('ensemble pad read failed', {
+          room: activeRoom.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+  const roomContext = activeRoom && activeRoom.status === 'active' ? [ensembleTurnContext(activeRoom, padText)] : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -503,7 +519,10 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       }
       const prompt = await gate.prompt(e, r, {
         delegate: opts.delegate,
-        turnContext: ['This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.'],
+        turnContext: [
+          'This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.',
+          ...roomContext,
+        ],
       });
       const text = await withFallback(
         (model) =>
@@ -574,13 +593,6 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const activeRoom = e.ensembleRoomId
-    ? ensemble.get(e.ensembleRoomId)
-    : ensemble.findByChannel(e.parentChannelId, e.threadId);
-  const roomContext = activeRoom && activeRoom.status === 'active' ? [ensembleTurnContext(activeRoom)] : [];
-  if (activeRoom && activeRoom.status === 'active' && e.persona) {
-    ensemble.attach(activeRoom.id, e.persona);
-  }
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
     ...(roomContext.length ? { turnContext: roomContext } : {}),
@@ -640,14 +652,51 @@ async function run(job: Job): Promise<void> {
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
     await deliver(job, text, 0);
-    const activeRoom = e.ephemeral
+    let activeRoom = e.ephemeral
       ? null
       : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
+    const hadActiveRoom = Boolean(activeRoom && activeRoom.status === 'active');
+    if (!e.ephemeral && parsed.delegations.length > 0 && ensemble.isEnabled()) {
+      try {
+        activeRoom = ensemble.ensureRoom({
+          channelId: e.parentChannelId,
+          threadId: e.threadId,
+          topic: e.text.slice(0, 300),
+          createdBy: e.bot,
+        });
+        if (activeRoom && !hadActiveRoom) {
+          log('ensemble room auto-started', { room: activeRoom.id, bot: e.bot, channel: e.parentChannelId });
+        }
+      } catch (error) {
+        log('ensemble background room failed', { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (activeRoom && activeRoom.status === 'active' && ensemble.hasRustpad()) {
+      if (parsed.delegations.length > 0) {
+        const handoff = parsed.delegations.map((d) => `- ${d.persona}: ${d.text.slice(0, 300)}`).join('\n');
+        await ensemble.appendPad(activeRoom.id, `Delegations:\n${handoff}`, e.bot).catch((error) => {
+          log('ensemble pad append failed', {
+            room: activeRoom!.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      } else if (e.persona && visible.trim()) {
+        await ensemble.appendPad(activeRoom.id, visible.slice(0, 1500), e.persona).catch((error) => {
+          log('ensemble pad append failed', {
+            room: activeRoom!.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+    }
     const delegatedSource =
       activeRoom && activeRoom.status === 'active' && !e.ensembleRoomId
         ? { ...e, ensembleRoomId: activeRoom.id }
         : e;
     for (const [index, delegation] of parsed.delegations.entries()) {
+      if (activeRoom && activeRoom.status === 'active') {
+        ensemble.attach(activeRoom.id, delegation.persona);
+      }
       const pe = delegate(delegatedSource, delegation.persona, delegation.text, index);
       if (pe && queue.enqueue(pe)) {
         log('persona delegated', { bot: e.bot, persona: delegation.persona, id: pe.id });
@@ -806,15 +855,27 @@ for (const j of interrupted) {
 for (const j of resume) void deliver(j, j.response ?? '', j.sent).catch((err) => queue.fail(j.rowid, String(err)));
 pump();
 
+const ensembleSweep = setInterval(() => {
+  try {
+    const pruned = ensemble.pruneExpired();
+    if (pruned > 0) log('ensemble rooms pruned', { count: pruned });
+  } catch (error) {
+    log('ensemble prune failed', { error: error instanceof Error ? error.message : String(error) });
+  }
+}, 60_000);
+ensembleSweep.unref();
+
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
     log('shutting down');
+    clearInterval(ensembleSweep);
     stop.abort();
     const closeHttp = new Promise<void>((resolve) => {
       if (!httpServer) return resolve();
       httpServer.close(() => resolve());
     });
     void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
+      ensemble.closeDb();
       queue.close();
       walletService.close();
       process.exit(0);
