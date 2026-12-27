@@ -5,6 +5,7 @@ import { relative, resolve, sep } from 'node:path';
 import { runAgentLoop, untrusted } from '../agent/loop.js';
 import { GitHubReader } from '../context/github.js';
 import { loadSpecbase, routeIndex, selectNodes } from '../context/specbase.js';
+import { chunk } from '../discord/chunk.js';
 import type { Envelope } from '../envelope.js';
 import type { BuildReservation, BuildStartResult, GitHubBuilds } from './build.js';
 import { blake3 } from '../ledger/blake3.js';
@@ -707,9 +708,11 @@ export class RecurseService {
             result = 'Check failed.';
           }
           const comment = `${RECURSE_CHECK_HEADER}\n\n${result}`;
-          try {
-            await thread.send(comment);
-          } catch {}
+          for (const part of chunk(comment)) {
+            try {
+              await thread.send(part);
+            } catch {}
+          }
           const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)(?:\/|$)/.exec(prUrl);
           if (!match) return;
           try {

@@ -6,6 +6,7 @@ import type { Envelope } from '../src/envelope.js';
 import { blake3 } from '../src/ledger/blake3.js';
 import { join as joinGraph, parseRecord } from '../src/ledger/git1.js';
 import type { BuildReservation, BuildRequest } from '../src/tools/build.js';
+import { RECURSE_CHECK_HEADER } from '../src/tools/recurse-prompts.js';
 import { RecurseService, slugify, writeGit1Ledger, writeLessonHistory } from '../src/tools/recurse.js';
 
 const directories: string[] = [];
@@ -346,6 +347,57 @@ describe('RecurseService', () => {
       spec,
       { costUsd: 0.08, steps: 1, fellBack: true },
     );
+  });
+
+  it('chunks automated check output sent to the recurse thread', async () => {
+    const spec = '# Skills\n\n## Sources\nhttps://antigravity.google/docs\n';
+    const checkText = 'check output '.repeat(600);
+    const threadMessages: string[] = [];
+    const buildStart = vi.fn(async (_request: BuildRequest) => ({ status: 'started' as const }));
+    const reservation = Symbol('recurse-build');
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://openrouter.ai/api/v1/chat/completions') {
+        return Response.json({ choices: [{ message: { content: spec } }], usage: { cost: 0.02 } });
+      }
+      if (String(input).endsWith('/issues/1/comments')) return Response.json({});
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const service = new RecurseService({
+      apiKey: 'test',
+      githubToken: 'github-token',
+      researchModel: 'test/model',
+      conversationModel: 'test/model',
+      builds: {
+        preflight: () => null,
+        reserve: () => ({ status: 'reserved', reservation }),
+        releaseReservation: vi.fn(),
+        start: buildStart,
+      },
+      check: vi.fn(async () => ({ text: checkText })),
+      fetchFn,
+    });
+    const send = vi.fn(async (content: string) => {
+      threadMessages.push(content);
+    });
+    const openThread = vi.fn(async () => ({ channelId: 'thread', send }));
+
+    await expect(
+      service.start(
+        {
+          feature: 'skills',
+          source: 'antigravity',
+          username: 'tester',
+          channelId: 'channel',
+          envelope: { ephemeral: false, voice: false, parentChannelId: 'channel' } as unknown as Envelope,
+        },
+        openThread,
+      ),
+    ).resolves.toEqual({ status: 'started' });
+    await buildStart.mock.calls[0]![0].onOpened?.('https://github.com/org/web/pull/1');
+
+    expect(threadMessages.length).toBeGreaterThan(1);
+    expect(threadMessages.every((message) => message.length <= 2_000)).toBe(true);
+    expect(threadMessages.join('')).toBe(`${RECURSE_CHECK_HEADER}\n\n${checkText}`);
   });
 
   it('reports the exact 24,000-character spec limit', async () => {
