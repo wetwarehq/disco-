@@ -270,6 +270,7 @@ const bots = new Map(
       nameThreadRunner,
       b.name === firstBotName,
       parseUrl,
+      queue,
     );
     return [b.name, bot] as const;
   }),

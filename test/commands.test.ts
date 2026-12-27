@@ -27,6 +27,8 @@ describe('COMMANDS', () => {
       'confirm',
       'check',
       'build',
+      'explore',
+      'stop',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
@@ -145,6 +147,10 @@ describe('COMMANDS', () => {
       { name: 'repo', type: ApplicationCommandOptionType.String, required: true },
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
     ]);
+    expect(COMMANDS[14]!.options).toMatchObject([
+      { name: 'topic', type: ApplicationCommandOptionType.String, max_length: 500 },
+    ]);
+    expect(COMMANDS[15]!.options).toEqual([]);
     expect(ISSUE_ID.test('WET-198')).toBe(true);
     expect(ISSUE_ID.test('wet198')).toBe(false);
     expect(ISSUE_ID.test('WET-')).toBe(false);
@@ -158,7 +164,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(14);
+    expect(registrar.create).toHaveBeenCalledTimes(16);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -168,7 +174,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(14);
+    expect(create).toHaveBeenCalledTimes(16);
     expect(log).toHaveBeenCalledTimes(1);
   });
 });

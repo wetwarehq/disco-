@@ -180,6 +180,11 @@ export const COMMANDS = [
     .setDescription('Build a repository change and open a pull request')
     .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo').setRequired(true))
     .addStringOption((option) => option.setName('task').setDescription('Change to make').setRequired(true).setMaxLength(4000)),
+  new SlashCommandBuilder()
+    .setName('explore')
+    .setDescription('Start an automatic conversation in a new thread')
+    .addStringOption((option) => option.setName('topic').setDescription('Optional conversation topic').setMaxLength(500)),
+  new SlashCommandBuilder().setName('stop').setDescription('Stop automatic replies in this explore thread'),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
