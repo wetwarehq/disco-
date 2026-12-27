@@ -473,6 +473,15 @@ async function deliverText(job: Job, text: string, from: number, onSent: (n: num
 async function deliver(job: Job, text: string, from: number): Promise<void> {
   await deliverText(job, text, from, (n) => queue.markSent(job.rowid, n));
   queue.done(job.rowid);
+  const e = job.envelope;
+  if (!e.ephemeral && !e.privateThread && !e.voice && e.guildId) {
+    void sheafService.updateThread(e, text).catch((err) => {
+      log('sheaf update failed', {
+        thread: e.threadId ?? e.channelId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
 }
 
 async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
@@ -653,14 +662,6 @@ async function run(job: Job): Promise<void> {
     clearInterval(typing);
     if (e.voice) void bot.say(e.channelId, visible, e.ephemeral);
     await deliver(job, text, 0);
-    if (!e.ephemeral && !e.voice && e.guildId) {
-      void sheafService.updateThread(e, visible).catch((err) => {
-        log('sheaf update failed', {
-          thread: e.threadId ?? e.channelId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
-    }
     const activeRoom = e.ephemeral
       ? null
       : (e.ensembleRoomId ? ensemble.get(e.ensembleRoomId) : ensemble.findByChannel(e.parentChannelId, e.threadId));
@@ -836,7 +837,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       if (!httpServer) return resolve();
       httpServer.close(() => resolve());
     });
-    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp)).finally(() => {
+    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp, sheafService.flush())).finally(() => {
       investService.close();
       sheafService.close();
       queue.close();

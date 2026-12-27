@@ -491,6 +491,10 @@ export class ThreadSheafService {
     return this.store.pruneOlderThan(cutoff);
   }
 
+  async flush(): Promise<void> {
+    await this.writeChain;
+  }
+
   close(): void {
     this.store.close();
   }
