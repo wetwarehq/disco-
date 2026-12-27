@@ -217,24 +217,33 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
   </main>
   <script id="ensemble-notebook-data" type="application/json">${safeJsonScript({ roomId: room.id, cells })}</script>
   <script>
-    (function () {
+    (async function () {
       const data = JSON.parse(document.getElementById('ensemble-notebook-data').textContent || '{}');
       const cells = Array.isArray(data.cells) ? data.cells : [];
       const backendEl = document.getElementById('jax-backend');
-      const backend = navigator.gpu ? 'webgpu' : (typeof WebAssembly !== 'undefined' ? 'wasm' : 'cpu');
+      const hwBackend = navigator.gpu ? 'webgpu' : (typeof WebAssembly !== 'undefined' ? 'wasm' : 'cpu');
+      let jaxMod = null;
+      try {
+        jaxMod = await import('./vendor/jax.js');
+      } catch (_) {
+        jaxMod = null;
+      }
+      const backend = jaxMod ? ('jax-js (' + hwBackend + ')') : 'cpu (js fallback)';
       backendEl.textContent = backend;
 
       const root = document.getElementById('tab-notebook');
       const worker = typeof Worker !== 'undefined' ? new Worker('./worker.js') : null;
       const outputs = {};
 
-      function renderPlot(svg, points) {
+      function renderPlot(svg, points, opts) {
         while (svg.firstChild) svg.removeChild(svg.firstChild);
         if (!Array.isArray(points) || points.length === 0) return;
+        const xKey = (opts && opts.x) || 'x';
+        const yKey = (opts && opts.y) || 'y';
         const w = 600, h = 220, pad = 28;
         svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
-        const xs = points.map((p) => Number(p.x) || 0);
-        const ys = points.map((p) => Number(p.y) || 0);
+        const xs = points.map((p) => Number(p && p[xKey]) || 0);
+        const ys = points.map((p) => Number(p && p[yKey]) || 0);
         const minX = Math.min(...xs), maxX = Math.max(...xs) || 1;
         const minY = Math.min(...ys), maxY = Math.max(...ys) || 1;
         const sx = (x) => pad + ((x - minX) / (maxX - minX || 1)) * (w - pad * 2);
@@ -243,7 +252,7 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
         poly.setAttribute('fill', 'none');
         poly.setAttribute('stroke', '#7cc4ff');
         poly.setAttribute('stroke-width', '2.5');
-        poly.setAttribute('points', points.map((p) => sx(p.x) + ',' + sy(p.y)).join(' '));
+        poly.setAttribute('points', points.map((p) => sx(Number(p && p[xKey]) || 0) + ',' + sy(Number(p && p[yKey]) || 0)).join(' '));
         svg.appendChild(poly);
       }
 
@@ -271,6 +280,7 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
       }
 
       function runAll() {
+        for (const key of Object.keys(outputs)) delete outputs[key];
         for (const [id, entry] of nodes.entries()) {
           const src = entry.ta.value;
           if (entry.cell.kind === 'markdown') {
@@ -279,19 +289,33 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
             worker.postMessage({ id, source: src });
           } else if (entry.cell.kind === 'jax') {
             try {
-              const fn = new Function(src);
-              const res = fn();
+              const fn = new Function('jax', src);
+              const res = fn(jaxMod);
               outputs[id] = res;
               entry.out.textContent = JSON.stringify({ backend, result: res }, null, 2);
             } catch (err) {
+              delete outputs[id];
               entry.out.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
             }
           }
         }
         for (const [, entry] of nodes.entries()) {
           if (entry.cell.kind === 'plot') {
-            const firstWithPoints = Object.values(outputs).find((v) => v && Array.isArray(v.points));
-            renderPlot(entry.out, firstWithPoints ? firstWithPoints.points : []);
+            const src = entry.ta.value.trim();
+            if (!src) {
+              renderPlot(entry.out, []);
+              continue;
+            }
+            try {
+              const keys = Object.keys(outputs).filter((k) => /^[a-z_$][a-z0-9_$]*$/i.test(k));
+              const vals = keys.map((k) => outputs[k]);
+              const plotFn = (points, opts) => ({ points: Array.isArray(points) ? points : [], opts: opts || {} });
+              const res = new Function('plot', 'outputs', ...keys, 'return (' + src + ')')(plotFn, outputs, ...vals);
+              const pts = res && Array.isArray(res.points) ? res.points : (Array.isArray(res) ? res : []);
+              renderPlot(entry.out, pts, res && res.opts);
+            } catch (_) {
+              renderPlot(entry.out, []);
+            }
           }
         }
       }
