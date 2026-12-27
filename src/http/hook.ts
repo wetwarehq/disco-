@@ -766,6 +766,7 @@ async function runCommand(
             amount: optionalString(args, 'amount', 64)?.trim(),
             side: optionalString(args, 'side', 16)?.trim().toLowerCase() as TradeSide | undefined,
             mode,
+            venue: v,
           });
         } catch (err) {
           throw new HttpError(400, err instanceof Error ? err.message : String(err));

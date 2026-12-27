@@ -1,5 +1,5 @@
 import { parseAmountSpec } from './decimal.js';
-import type { AmountSpec, InvestMode, TradeSide } from './types.js';
+import type { AmountSpec, InvestMode, TradeSide, VenueName } from './types.js';
 
 const USD_PEGGED = new Set(['USD', 'USDC', 'USDT']);
 const ASSET_TOKEN = /^[A-Za-z][A-Za-z0-9._-]{0,15}$/;
@@ -89,7 +89,11 @@ export function parseFromTo(params: {
   amount?: string;
   side?: TradeSide;
   mode?: InvestMode;
+  venue?: VenueName;
 }): ParsedFromTo {
+  if (params.venue === 'hyperliquid' && params.side === 'swap') {
+    throw new Error('Hyperliquid supports perpetual orders (buy, sell, long, short, close), not spot swaps.');
+  }
   const { amount, asset: fromAsset } = parseFromSide(params.from, params.amount);
   const toAsset = cleanAssetSymbol(params.to, 'TO$');
   if (fromAsset === toAsset) {

@@ -2817,6 +2817,7 @@ export class BotClient {
             ...(amountOpt ? { amount: amountOpt } : {}),
             ...(sideOpt ? { side: sideOpt } : {}),
             mode,
+            venue,
           });
           asset = parsed.asset;
           amount = parsed.amount;
