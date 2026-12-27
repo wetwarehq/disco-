@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { laneOf, type Envelope } from '../envelope.js';
 
@@ -17,7 +18,30 @@ export interface ExploreThread {
   lastActivity: number;
 }
 
+export type PromptBookStyle = 'photoreal' | 'pseudoreal' | 'anime';
+
+export interface PromptBook {
+  id: string;
+  bot: string;
+  channelId: string;
+  style: PromptBookStyle;
+  prompts: string[];
+  renders: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export type PromptBookAccess =
+  | { status: 'ok'; book: PromptBook }
+  | { status: 'not-found' | 'forbidden' | 'expired' };
+
+export type PromptBookRenderClaim =
+  | { status: 'ok'; book: PromptBook; prompt: string; remaining: number }
+  | { status: 'not-found' | 'forbidden' | 'expired' | 'bad-index' | 'cap' | 'busy' };
+
 const EXPLORE_TTL_MS = 24 * 60 * 60 * 1000;
+const PROMPT_BOOK_TTL_MS = 24 * 60 * 60 * 1000;
+export const MAX_PROMPT_BOOK_RENDERS = 8;
 
 interface EphemeralJob {
   job: Job;
@@ -36,6 +60,7 @@ export class Queue {
   private ephemeral = new Map<number, EphemeralJob>();
   private ephemeralIds = new Set<string>();
   private dbSequence = new Map<number, number>();
+  private promptBooksInFlight = new Set<string>();
   private nextSequence = 0;
   private nextEphemeralRowid = -Date.now();
 
@@ -59,6 +84,17 @@ export class Queue {
       guild_id TEXT,
       started_by TEXT,
       last_activity INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS prompt_books(
+      id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL,
+      bot TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      style TEXT NOT NULL,
+      prompts TEXT NOT NULL,
+      renders INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
     );`);
     this.expireExploreThreads();
     const queued = this.db
@@ -257,6 +293,128 @@ export class Queue {
       .prepare('DELETE FROM explore_threads WHERE last_activity <= ?')
       .run(now - EXPLORE_TTL_MS);
     return Number(result.changes);
+  }
+
+  createPromptBook(
+    input: { bot: string; channelId: string; style: PromptBookStyle; prompts: string[] },
+    now = Date.now(),
+  ): { book: PromptBook; token: string } {
+    if (input.prompts.length === 0) throw new Error('prompt book needs at least one prompt');
+    const id = randomBytes(10).toString('hex');
+    const token = randomBytes(32).toString('base64url');
+    const book: PromptBook = {
+      id,
+      bot: input.bot,
+      channelId: input.channelId,
+      style: input.style,
+      prompts: [...input.prompts],
+      renders: 0,
+      createdAt: now,
+      expiresAt: now + PROMPT_BOOK_TTL_MS,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO prompt_books
+          (id, token_hash, bot, channel_id, style, prompts, renders, created_at, expires_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        createHash('sha256').update(token).digest('hex'),
+        input.bot,
+        input.channelId,
+        input.style,
+        JSON.stringify(input.prompts),
+        0,
+        now,
+        book.expiresAt,
+      );
+    return { book, token };
+  }
+
+  getPromptBook(id: string, token: string, now = Date.now()): PromptBookAccess {
+    const row = this.db
+      .prepare(
+        `SELECT id, token_hash, bot, channel_id, style, prompts, renders, created_at, expires_at
+         FROM prompt_books WHERE id = ?`,
+      )
+      .get(id) as
+      | {
+          id: string;
+          token_hash: string;
+          bot: string;
+          channel_id: string;
+          style: PromptBookStyle;
+          prompts: string;
+          renders: number;
+          created_at: number;
+          expires_at: number;
+        }
+      | undefined;
+    if (!row) return { status: 'not-found' };
+    const expected = Buffer.from(row.token_hash, 'hex');
+    const provided = createHash('sha256').update(token).digest();
+    if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) {
+      return { status: 'forbidden' };
+    }
+    const book: PromptBook = {
+      id: row.id,
+      bot: row.bot,
+      channelId: row.channel_id,
+      style: row.style,
+      prompts: JSON.parse(row.prompts) as string[],
+      renders: row.renders,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+    };
+    if (book.expiresAt <= now) return { status: 'expired' };
+    return { status: 'ok', book };
+  }
+
+  claimPromptBookRender(id: string, token: string, index: number, now = Date.now()): PromptBookRenderClaim {
+    const access = this.getPromptBook(id, token, now);
+    if (access.status !== 'ok') return access;
+    if (!Number.isInteger(index) || index < 0 || index >= access.book.prompts.length) {
+      return { status: 'bad-index' };
+    }
+    if (this.promptBooksInFlight.has(id)) return { status: 'busy' };
+    if (access.book.renders >= MAX_PROMPT_BOOK_RENDERS) return { status: 'cap' };
+
+    this.promptBooksInFlight.add(id);
+    try {
+      const updated = this.db
+        .prepare('UPDATE prompt_books SET renders = renders + 1 WHERE id = ? AND renders < ? AND expires_at > ?')
+        .run(id, MAX_PROMPT_BOOK_RENDERS, now);
+      if (Number(updated.changes) !== 1) {
+        this.promptBooksInFlight.delete(id);
+        const refreshed = this.getPromptBook(id, token, now);
+        return refreshed.status === 'ok' && refreshed.book.renders >= MAX_PROMPT_BOOK_RENDERS
+          ? { status: 'cap' }
+          : refreshed.status === 'ok'
+            ? { status: 'busy' }
+            : refreshed;
+      }
+      const book = { ...access.book, renders: access.book.renders + 1 };
+      return {
+        status: 'ok',
+        book,
+        prompt: book.prompts[index]!,
+        remaining: MAX_PROMPT_BOOK_RENDERS - book.renders,
+      };
+    } catch (error) {
+      this.promptBooksInFlight.delete(id);
+      throw error;
+    }
+  }
+
+  finishPromptBookRender(id: string, succeeded: boolean): void {
+    if (!this.promptBooksInFlight.has(id)) return;
+    if (!succeeded) {
+      this.db
+        .prepare('UPDATE prompt_books SET renders = MAX(0, renders - 1) WHERE id = ?')
+        .run(id);
+    }
+    this.promptBooksInFlight.delete(id);
   }
 
   /** Call once at startup. Returns interrupted runs (now failed) and deliveries to resume. */

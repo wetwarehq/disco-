@@ -4,7 +4,19 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { sealInto } from '../keystore/store.js';
 
-export const SETUP_KEYS = ['VERCEL_TOKEN', 'DISCORD_CLIENT_SECRET_DISCO', 'GITHUB_TOKEN'] as const;
+export const SETUP_KEYS = [
+  'VERCEL_TOKEN',
+  'DISCORD_CLIENT_SECRET_DISCO',
+  'GITHUB_TOKEN',
+  'COINBASE_API_KEY_NAME',
+  'COINBASE_API_PRIVATE_KEY',
+  'HYPERLIQUID_API_WALLET_PRIVATE_KEY',
+  'HYPERLIQUID_ACCOUNT_ADDRESS',
+  'KRAKEN_API_KEY',
+  'KRAKEN_API_SECRET',
+  'DISCO_WALLET_EVM_KEY',
+  'DISCO_WALLET_SOLANA_KEY',
+] as const;
 
 type SetupKey = (typeof SETUP_KEYS)[number];
 

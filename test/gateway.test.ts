@@ -2734,6 +2734,164 @@ describe('media permissions', () => {
   });
 });
 
+describe('prompt book Activities', () => {
+  let client: BotClient | undefined;
+  const app = { id: 'prompt-app', url: 'https://apps.example/a/prompt-app/' };
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  function enablePublishing() {
+    const events: unknown[] = [];
+    const send = vi.fn(async (payload: unknown) => {
+      events.push(payload);
+    });
+    const channel = { isSendable: () => true, send };
+    Object.defineProperty(client!.client, 'application', {
+      configurable: true,
+      value: { fetch: vi.fn(async () => ({ flags: { has: () => true } })) },
+    });
+    vi.spyOn(client!.client.channels, 'fetch').mockResolvedValue(channel as never);
+    const internals = client as unknown as {
+      createPromptBook: ((input: unknown) => Promise<typeof app>) | null;
+      setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null;
+    };
+    internals.createPromptBook = vi.fn(async (input: unknown) => {
+      events.push({ publish: input });
+      return app;
+    });
+    internals.setChannelApp = vi.fn(async (channelId: string, appId: string) => {
+      events.push({ set: [channelId, appId] });
+    });
+    return { events, send, internals };
+  }
+
+  it('publishes anime prompt cards and posts an Open prompts launch row for roll-images', async () => {
+    const roll = vi.fn(async () => ['A fox running through snow.', 'A fox jumping over a log.']);
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      'https://apps.example/',
+      roll,
+    );
+    const { events, send, internals } = enablePublishing();
+    const say = vi.fn(async () => {});
+    const rollMessage = (client as unknown as {
+      rollMessage: (
+        say: (content: string) => Promise<unknown>,
+        text: string,
+        imageUrl: undefined,
+        count: number,
+        channelId: string,
+      ) => Promise<void>;
+    }).rollMessage.bind(client);
+
+    await rollMessage(say, 'a fox in snow', undefined, 8, 'channel-1');
+
+    expect(internals.createPromptBook).toHaveBeenCalledWith({
+      bot: 'disco',
+      channelId: 'channel-1',
+      prompts: ['A fox running through snow.', 'A fox jumping over a log.'],
+      style: 'anime',
+    });
+    expect(internals.setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
+    expect(events.map((event) => Object.keys(event as object)[0])).toEqual(['publish', 'set', 'content']);
+    const launch = send.mock.calls[0]?.[0] as {
+      content: string;
+      components: ActionRowBuilder<ButtonBuilder>[];
+    };
+    expect(launch.content).toBe('Open prompts');
+    expect(launch.components[0]!.toJSON().components).toHaveLength(2);
+    expect(launch.components[0]!.toJSON().components[0]).toMatchObject({ custom_id: `launch:${app.id}` });
+    expect(launch.components[0]!.toJSON().components[1]).toMatchObject({ style: ButtonStyle.Link, url: app.url });
+  });
+
+  it('publishes deduplicated photoreal prompts when a roll story closes', async () => {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    const { internals } = enablePublishing();
+    const beat = {
+      index: 1,
+      chapter: 'The marble moves.',
+      incipit: 'The marble begins at rest.',
+      prompts: ['A marble rolling.'],
+      universe_id: 'sha256:1234',
+      sceneSlug: 'marble-roll',
+      bits: 0,
+      totalBits: 0,
+      control: null,
+      unit: null,
+      options: [],
+    };
+    (client as unknown as { rollStory: unknown }).rollStory = {
+      start: vi.fn(async () => ({
+        status: 'started',
+        sessionId: 'session-1',
+        beat,
+        closing: {
+          content: 'Path: complete',
+          fileName: 'roll.md',
+          markdown: '# Roll',
+          fountainFileName: 'roll.fountain',
+          fountain: 'Title: Roll',
+          prompts: ['A marble rolling.', 'A marble lands.', 'A marble rolling.'],
+        },
+      })),
+    };
+    const startRollStory = (client as unknown as {
+      startRollStory: (
+        send: (payload: unknown) => Promise<unknown>,
+        readerId: string,
+        scene: string,
+        count: number,
+        imageUrl: undefined,
+        channelId: string,
+      ) => Promise<void>;
+    }).startRollStory.bind(client);
+
+    await startRollStory(async () => {}, 'reader-1', 'a marble rolls', 3, undefined, 'channel-1');
+
+    expect(internals.createPromptBook).toHaveBeenCalledWith({
+      bot: 'disco',
+      channelId: 'channel-1',
+      prompts: ['A marble rolling.', 'A marble lands.'],
+      style: 'photoreal',
+    });
+    expect(internals.setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
+  });
+
+  it('does not publish or launch prompt books when app publishing is disabled', async () => {
+    client = new BotClient(
+      { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
+      () => {},
+      null,
+      undefined,
+      undefined,
+      vi.fn(async () => ['A fox.']),
+    );
+    const fetchChannels = vi.spyOn(client.client.channels, 'fetch');
+    const rollMessage = (client as unknown as {
+      rollMessage: (
+        say: (content: string) => Promise<unknown>,
+        text: string,
+        imageUrl: undefined,
+        count: number,
+        channelId: string,
+      ) => Promise<void>;
+    }).rollMessage.bind(client);
+    const say = vi.fn(async () => {});
+
+    await rollMessage(say, 'a fox', undefined, 8, 'channel-1');
+
+    expect(say).toHaveBeenCalled();
+    expect(fetchChannels).not.toHaveBeenCalled();
+  });
+});
+
 describe('canNotify', () => {
   let client: BotClient | undefined;
 

@@ -73,7 +73,22 @@ function safeJsonScript(value: unknown): string {
  * Local Web Worker script that evaluates Percival-style Datalog facts/rules
  * without any external CDN dependencies (Discord Activity CSP-safe).
  */
-export const PERCIVAL_WORKER_JS = `self.onmessage = (event) => {
+export const PERCIVAL_WORKER_JS = `function parseAtom(text) {
+  const m = /^([a-z_][a-z0-9_]*)\\((.*)\\)\\.?$/i.exec(text.trim());
+  if (!m) return null;
+  const args = m[2].trim() ? m[2].split(',').map((s) => s.trim()) : [];
+  return { predicate: m[1], args };
+}
+function isVar(term) {
+  return /^[A-Z_][A-Za-z0-9_]*$/.test(term);
+}
+function unquote(term) {
+  return term.replace(/^"|"$/g, '');
+}
+function factKey(f) {
+  return f.predicate + '(' + f.args.join('\\u0000') + ')';
+}
+self.onmessage = (event) => {
   const { id, source } = event.data || {};
   try {
     const facts = [];
@@ -82,24 +97,53 @@ export const PERCIVAL_WORKER_JS = `self.onmessage = (event) => {
       const line = raw.trim();
       if (!line || line.startsWith('%')) continue;
       if (line.includes(':-')) {
-        const [head, body] = line.split(':-').map((s) => s.trim());
-        rules.push({ head, body: body.replace(/\\.$/, '') });
+        const [headRaw, bodyRaw] = line.split(':-').map((s) => s.trim());
+        const head = parseAtom(headRaw);
+        const body = parseAtom(bodyRaw.replace(/\\.$/, ''));
+        if (head && body) rules.push({ head, body });
       } else {
-        const m = /^([a-z_][a-z0-9_]*)\\((.*)\\)\\.?$/i.exec(line);
-        if (m) {
-          const args = m[2].split(',').map((s) => s.trim().replace(/^"|"$/g, ''));
-          facts.push({ predicate: m[1], args });
-        }
+        const atom = parseAtom(line);
+        if (atom) facts.push({ predicate: atom.predicate, args: atom.args.map(unquote) });
       }
     }
+    const all = facts.slice();
+    const seen = new Set(all.map(factKey));
     const derived = [];
-    for (const rule of rules) {
-      const bm = /^([a-z_][a-z0-9_]*)\\(/i.exec(rule.body);
-      const hm = /^([a-z_][a-z0-9_]*)\\(/i.exec(rule.head);
-      if (!bm || !hm) continue;
-      for (const f of facts) {
-        if (f.predicate === bm[1]) derived.push({ predicate: hm[1], args: f.args });
+    for (let iter = 0; iter < 32; iter++) {
+      let added = false;
+      for (const rule of rules) {
+        for (const f of all.slice()) {
+          if (f.predicate !== rule.body.predicate || f.args.length !== rule.body.args.length) continue;
+          const env = {};
+          let ok = true;
+          for (let i = 0; i < rule.body.args.length; i++) {
+            const term = rule.body.args[i];
+            if (term === '_') continue;
+            if (isVar(term)) {
+              if (term in env && env[term] !== f.args[i]) { ok = false; break; }
+              env[term] = f.args[i];
+            } else if (unquote(term) !== f.args[i]) {
+              ok = false; break;
+            }
+          }
+          if (!ok) continue;
+          const projected = rule.head.args.map((t) => {
+            if (t === '_' || (isVar(t) && !(t in env))) {
+              throw new Error('Unbound variable in rule head: ' + t);
+            }
+            return isVar(t) ? env[t] : unquote(t);
+          });
+          const next = { predicate: rule.head.predicate, args: projected };
+          const key = factKey(next);
+          if (!seen.has(key)) {
+            seen.add(key);
+            all.push(next);
+            derived.push(next);
+            added = true;
+          }
+        }
       }
+      if (!added) break;
     }
     self.postMessage({ id, ok: true, facts, derived });
   } catch (err) {
@@ -118,7 +162,9 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
   const title = spec.title ?? room.topic ?? `Ensemble ${room.id}`;
   const cells = spec.cells ?? defaultEnsembleCells(room);
   const padPath = `/ensemble/pad/${encodeURIComponent(room.rustpadDocId)}`;
-  const sshxHref = room.sshxUrl ?? '';
+  // Never embed room.sshxUrl in published static HTML: sshx URLs carry the
+  // writable session credential in their path/fragment. Authorized users paste
+  // the ephemeral /ensemble terminal link locally at runtime.
 
   return `<!doctype html>
 <html lang="en">
@@ -159,39 +205,51 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
   <nav role="tablist">
     <button role="tab" data-tab="notebook" aria-selected="true" type="button">Percival + JAX.js</button>
     <button role="tab" data-tab="pad" aria-selected="false" type="button">Pad [A2A:nl]</button>
-    ${sshxHref ? `<button role="tab" data-tab="terminal" aria-selected="false" type="button">Terminal [A2A:code]</button>` : ''}
+    <button role="tab" data-tab="terminal" aria-selected="false" type="button">Terminal [A2A:code]</button>
   </nav>
   <main id="tab-notebook"></main>
   <main id="tab-pad" class="hidden">
     <iframe class="surface-frame" src="${escapeHtml(padPath)}" title="Collaborative rustpad"></iframe>
   </main>
-  ${
-    sshxHref
-      ? `<main id="tab-terminal" class="hidden">
-    <iframe class="surface-frame" src="${escapeHtml(sshxHref)}" title="Collaborative sshx terminal"></iframe>
-  </main>`
-      : ''
-  }
+  <main id="tab-terminal" class="hidden">
+    <section class="cell">
+      <div class="cell-head">Shared sshx terminal [A2A:code]</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <input id="sshx-url-input" type="url" placeholder="Paste ephemeral /ensemble terminal URL" style="flex:1;min-width:220px;min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:#0a0e16;color:var(--fg);font:inherit;" />
+        <button class="btn" id="sshx-connect" type="button">Connect</button>
+      </div>
+      <iframe id="sshx-frame" class="surface-frame hidden" title="Collaborative sshx terminal"></iframe>
+    </section>
+  </main>
   <script id="ensemble-notebook-data" type="application/json">${safeJsonScript({ roomId: room.id, cells })}</script>
   <script>
-    (function () {
+    (async function () {
       const data = JSON.parse(document.getElementById('ensemble-notebook-data').textContent || '{}');
       const cells = Array.isArray(data.cells) ? data.cells : [];
       const backendEl = document.getElementById('jax-backend');
-      const backend = navigator.gpu ? 'webgpu' : (typeof WebAssembly !== 'undefined' ? 'wasm' : 'cpu');
+      const hwBackend = navigator.gpu ? 'webgpu' : (typeof WebAssembly !== 'undefined' ? 'wasm' : 'cpu');
+      let jaxMod = null;
+      try {
+        jaxMod = await import('./vendor/jax.js');
+      } catch (_) {
+        jaxMod = null;
+      }
+      const backend = jaxMod ? ('jax-js (' + hwBackend + ')') : 'cpu (js fallback)';
       backendEl.textContent = backend;
 
       const root = document.getElementById('tab-notebook');
       const worker = typeof Worker !== 'undefined' ? new Worker('./worker.js') : null;
       const outputs = {};
 
-      function renderPlot(svg, points) {
+      function renderPlot(svg, points, opts) {
         while (svg.firstChild) svg.removeChild(svg.firstChild);
         if (!Array.isArray(points) || points.length === 0) return;
+        const xKey = (opts && opts.x) || 'x';
+        const yKey = (opts && opts.y) || 'y';
         const w = 600, h = 220, pad = 28;
         svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
-        const xs = points.map((p) => Number(p.x) || 0);
-        const ys = points.map((p) => Number(p.y) || 0);
+        const xs = points.map((p) => Number(p && p[xKey]) || 0);
+        const ys = points.map((p) => Number(p && p[yKey]) || 0);
         const minX = Math.min(...xs), maxX = Math.max(...xs) || 1;
         const minY = Math.min(...ys), maxY = Math.max(...ys) || 1;
         const sx = (x) => pad + ((x - minX) / (maxX - minX || 1)) * (w - pad * 2);
@@ -200,7 +258,7 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
         poly.setAttribute('fill', 'none');
         poly.setAttribute('stroke', '#7cc4ff');
         poly.setAttribute('stroke-width', '2.5');
-        poly.setAttribute('points', points.map((p) => sx(p.x) + ',' + sy(p.y)).join(' '));
+        poly.setAttribute('points', points.map((p) => sx(Number(p && p[xKey]) || 0) + ',' + sy(Number(p && p[yKey]) || 0)).join(' '));
         svg.appendChild(poly);
       }
 
@@ -228,6 +286,7 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
       }
 
       function runAll() {
+        for (const key of Object.keys(outputs)) delete outputs[key];
         for (const [id, entry] of nodes.entries()) {
           const src = entry.ta.value;
           if (entry.cell.kind === 'markdown') {
@@ -236,19 +295,33 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
             worker.postMessage({ id, source: src });
           } else if (entry.cell.kind === 'jax') {
             try {
-              const fn = new Function(src);
-              const res = fn();
+              const fn = new Function('jax', src);
+              const res = fn(jaxMod);
               outputs[id] = res;
               entry.out.textContent = JSON.stringify({ backend, result: res }, null, 2);
             } catch (err) {
+              delete outputs[id];
               entry.out.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
             }
           }
         }
         for (const [, entry] of nodes.entries()) {
           if (entry.cell.kind === 'plot') {
-            const firstWithPoints = Object.values(outputs).find((v) => v && Array.isArray(v.points));
-            renderPlot(entry.out, firstWithPoints ? firstWithPoints.points : []);
+            const src = entry.ta.value.trim();
+            if (!src) {
+              renderPlot(entry.out, []);
+              continue;
+            }
+            try {
+              const keys = Object.keys(outputs).filter((k) => /^[a-z_$][a-z0-9_$]*$/i.test(k));
+              const vals = keys.map((k) => outputs[k]);
+              const plotFn = (points, opts) => ({ points: Array.isArray(points) ? points : [], opts: opts || {} });
+              const res = new Function('plot', 'outputs', ...keys, 'return (' + src + ')')(plotFn, outputs, ...vals);
+              const pts = res && Array.isArray(res.points) ? res.points : (Array.isArray(res) ? res : []);
+              renderPlot(entry.out, pts, res && res.opts);
+            } catch (_) {
+              renderPlot(entry.out, []);
+            }
           }
         }
       }
@@ -263,6 +336,19 @@ export function renderEnsembleSurfaceHtml(spec: EnsembleSurfaceSpec): string {
       }
 
       document.getElementById('run-all').addEventListener('click', runAll);
+      const sshxBtn = document.getElementById('sshx-connect');
+      if (sshxBtn) {
+        sshxBtn.addEventListener('click', () => {
+          const input = document.getElementById('sshx-url-input');
+          const frame = document.getElementById('sshx-frame');
+          const raw = (input && input.value || '').trim();
+          if (!raw) return;
+          if (raw.startsWith('https://') || raw.startsWith('/ensemble/sshx/')) {
+            frame.src = raw;
+            frame.classList.remove('hidden');
+          }
+        });
+      }
       for (const btn of document.querySelectorAll('nav button[data-tab]')) {
         btn.addEventListener('click', () => {
           const tab = btn.getAttribute('data-tab');

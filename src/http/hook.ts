@@ -23,6 +23,16 @@ import {
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
+import {
+  InvestService,
+  formatApprovalMarkdown,
+  formatBalancesMarkdown,
+  formatLimitsMarkdown,
+  formatOrdersMarkdown,
+  formatPositionsMarkdown,
+  formatWalletMarkdown,
+} from '../tools/invest/index.js';
+import type { InvestMode, TradeSide, VenueName } from '../tools/invest/types.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
@@ -51,6 +61,7 @@ export interface HookDeps {
   linear: HookLinear | null;
   linearOps?: LinearOps | null;
   builds: HookBuilds | null;
+  invest?: InvestService | null;
   recurse: HookRecurse | null;
   openRecurseThread: HookRecurseThread | null;
   image: HookImage | null;
@@ -715,6 +726,52 @@ async function runCommand(
     };
   }
 
+  if (cmd === 'invest' || cmd === 'flip') {
+    if (!deps.invest) throw new HttpError(503, `${cmd} is not configured`);
+    const mode = cmd as InvestMode;
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    const venue = optionalString(args, 'venue', 32)?.trim().toLowerCase() as VenueName | undefined;
+    if (op === 'wallet') {
+      const info = deps.invest.walletInfo();
+      return { status: 200, fields: { wallet: info }, primary: formatWalletMarkdown(info) };
+    }
+    if (op === 'limits') {
+      const summary = deps.invest.limitsSummary();
+      return { status: 200, fields: { limits: summary }, primary: formatLimitsMarkdown(summary) };
+    }
+    if (op === 'balances') {
+      const res = await deps.invest.balances(mode, venue);
+      return { status: 200, fields: res, primary: formatBalancesMarkdown(mode, res.rows, res.errors) };
+    }
+    if (op === 'positions') {
+      const res = await deps.invest.positions(mode, venue);
+      return { status: 200, fields: res, primary: formatPositionsMarkdown(res.rows, res.errors) };
+    }
+    if (op === 'orders') {
+      const res = await deps.invest.orders(mode, venue);
+      return { status: 200, fields: res, primary: formatOrdersMarkdown(res.rows, res.errors) };
+    }
+    if (op === 'quote') {
+      const v = requiredString(args, 'venue', 32).trim().toLowerCase() as VenueName;
+      const asset = requiredString(args, 'asset', 64).trim();
+      const amount = requiredString(args, 'amount', 64).trim();
+      const side = (optionalString(args, 'side', 16)?.trim().toLowerCase() ?? (mode === 'flip' ? 'sell' : 'buy')) as TradeSide;
+      const quoteAsset = optionalString(args, 'quote', 64)?.trim() ?? 'USDC';
+      const limitPrice = optionalString(args, 'limitPrice', 64)?.trim();
+      const record = await deps.invest.prepareTrade(
+        { mode, venue: v, side, asset, quoteAsset, amount, ...(limitPrice ? { limitPrice } : {}) },
+        { userId: 'hook', channelId: channel ?? 'hook', readOnlyPreview: true },
+      );
+      return { status: 200, fields: { approval: record }, primary: formatApprovalMarkdown(record) };
+    }
+    if (op === 'status') {
+      const id = requiredString(args, 'id', 64).trim();
+      const res = await deps.invest.checkStatus(id);
+      return { status: 200, fields: res, primary: formatApprovalMarkdown(res.record) };
+    }
+    throw new HttpError(400, `unsupported ${cmd} op "${op}" (allowed: wallet, limits, balances, positions, orders, quote, status)`);
+  }
+
   if (cmd === 'ensemble') {
     if (!deps.ensemble) throw new HttpError(503, 'ensemble is not configured');
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
@@ -881,6 +938,8 @@ export async function handleHookRequest(
       'comment',
       'linear',
       'build',
+      'invest',
+      'flip',
       'recurse',
       'ensemble',
       'image',

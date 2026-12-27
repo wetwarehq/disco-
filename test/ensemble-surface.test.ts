@@ -56,12 +56,57 @@ describe('percival [A2H] + jax-js [Aa] Activity surface', () => {
     expect(html).toContain('safe-area-inset-top');
     expect(html).toContain('prefers-reduced-motion');
     expect(html).toContain('/ensemble/pad/');
-    expect(html).toContain('/ensemble/sshx/s/abc#k');
+    // Never leak writable sshx credentials in published static HTML
+    expect(html).not.toContain('/ensemble/sshx/s/abc#k');
+    expect(html).toContain('sshx-url-input');
     expect(html).toContain("new Worker('./worker.js')");
     // Zero external CDN script/link tags
     expect(html).not.toMatch(/<script[^>]+src="https?:\/\//i);
     expect(html).not.toMatch(/<link[^>]+href="https?:\/\//i);
+    // Inline notebook script must parse cleanly in JS
+    const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeTruthy();
+    expect(() => new Function(scriptMatch?.[1] ?? '')).not.toThrow();
     expect(PERCIVAL_WORKER_JS).toContain('self.onmessage');
+    // Verify Datalog worker projects head arguments and evaluates multi-hop derived rules
+    let workerResult: { ok: boolean; derived: Array<{ predicate: string; args: string[] }> } | undefined;
+    const mockSelf: { onmessage?: (e: { data: unknown }) => void; postMessage: (m: unknown) => void } = {
+      postMessage: (m) => {
+        workerResult = m as typeof workerResult;
+      },
+    };
+    new Function('self', PERCIVAL_WORKER_JS)(mockSelf);
+    mockSelf.onmessage?.({
+      data: {
+        id: 'facts',
+        source: [
+          'participant("alice", 1).',
+          'edge("a", "b", "c").',
+          'member_name(Name) :- participant(Name, _).',
+          'highlighted(Name) :- member_name(Name).',
+          'has_edge(X) :- edge(X, _, _).',
+        ].join('\n'),
+      },
+    });
+    expect(workerResult?.ok).toBe(true);
+    expect(workerResult?.derived).toEqual([
+      { predicate: 'member_name', args: ['alice'] },
+      { predicate: 'highlighted', args: ['alice'] },
+      { predicate: 'has_edge', args: ['a'] },
+    ]);
+    // Unbound head variable must error instead of emitting empty facts
+    let errResult: { ok: boolean; error?: string } | undefined;
+    mockSelf.postMessage = (m) => {
+      errResult = m as typeof errResult;
+    };
+    mockSelf.onmessage?.({
+      data: {
+        id: 'bad',
+        source: 'participant("alice", 1).\nbad(Missing) :- participant(Name, _).',
+      },
+    });
+    expect(errResult?.ok).toBe(false);
+    expect(errResult?.error).toContain('Unbound variable');
     manager.closeDb();
   });
 

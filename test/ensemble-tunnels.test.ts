@@ -126,6 +126,7 @@ describe('Activity Worker ensemble WebSocket & HTTP proxy', () => {
       BUCKET: emptyBucket,
       PUBLISH_TOKEN: 'tok',
       DISCORD_CLIENT_ID: '123',
+      DISCO_URL: 'https://disco.getwetware.xyz',
       ENSEMBLE_UPSTREAM_URL: 'https://disco.getwetware.xyz',
       UPSTREAM_FETCH: upstreamFetch as unknown as typeof fetch,
     };
@@ -153,6 +154,7 @@ describe('Activity Worker ensemble WebSocket & HTTP proxy', () => {
       BUCKET: emptyBucket,
       PUBLISH_TOKEN: 'tok',
       DISCORD_CLIENT_ID: '123',
+      DISCO_URL: 'https://disco.getwetware.xyz',
     };
     const res = await handle(new Request('https://apps.getwetware.xyz/ensemble/sshx/s/abc'), env);
     expect(res.status).toBe(503);
