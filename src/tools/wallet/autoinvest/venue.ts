@@ -68,11 +68,36 @@ export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
 const API_TIMEOUT_MS = 15_000;
 
-export async function fetchJson(fetchFn: FetchFn, url: string, body?: unknown, headers: Record<string, string> = {}): Promise<any> {
+/** `patienceMs` is how long, in total, to wait out HTTP 429 (rate limited: the request was not served) before giving up. */
+export async function fetchJson(
+  fetchFn: FetchFn,
+  url: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+  patienceMs = 0,
+): Promise<any> {
   const host = new URL(url).hostname;
   let response: Response;
+  for (let waited = 0; ; ) {
+    response = await attempt(fetchFn, url, host, body, headers);
+    if (response.status !== 429) break;
+    const seconds = Number(response.headers.get('retry-after') ?? response.headers.get('x-ratelimit-reset-after'));
+    const pause = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 5_000;
+    if (waited + pause > patienceMs) throw new WalletError(`${host} is rate limiting Disco. Try again in a minute.`);
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    waited += pause;
+  }
+  if (!response.ok) throw new WalletError(`${host} answered HTTP ${response.status}.`);
   try {
-    response = await fetchFn(url, {
+    return await response.json();
+  } catch {
+    throw new WalletError(`${host} sent an unreadable answer.`);
+  }
+}
+
+async function attempt(fetchFn: FetchFn, url: string, host: string, body: unknown, headers: Record<string, string>): Promise<Response> {
+  try {
+    return await fetchFn(url, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -80,12 +105,6 @@ export async function fetchJson(fetchFn: FetchFn, url: string, body?: unknown, h
     });
   } catch {
     throw new WalletError(`${host} did not answer.`);
-  }
-  if (!response.ok) throw new WalletError(`${host} answered HTTP ${response.status}.`);
-  try {
-    return await response.json();
-  } catch {
-    throw new WalletError(`${host} sent an unreadable answer.`);
   }
 }
 

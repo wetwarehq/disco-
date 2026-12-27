@@ -12,7 +12,7 @@ import {
   checkSimulation,
   parseSwapTransaction,
 } from '../src/tools/wallet/autoinvest/solana.js';
-import { SwapReverted, type Quote, type Venue } from '../src/tools/wallet/autoinvest/venue.js';
+import { SwapReverted, fetchJson, type FetchFn, type Quote, type Venue } from '../src/tools/wallet/autoinvest/venue.js';
 import { base58Encode } from '../src/tools/wallet/keys.js';
 import { WalletError } from '../src/tools/wallet/policy.js';
 import { WalletStore } from '../src/tools/wallet/store.js';
@@ -632,5 +632,30 @@ describe('integrations.wallet.autoinvest', () => {
     expect(() => parse({ maxHops: 9 })).toThrow('maxHops');
     expect(() => parse({ rpcUrls: { base: 'http://plain.example' } })).toThrow('rpcUrls');
     expect(() => parse([])).toThrow('must be an object');
+  });
+});
+
+describe('fetchJson rate limits', () => {
+  const limited = (after: string) => new Response('', { status: 429, headers: { 'x-ratelimit-reset-after': after } });
+
+  it('waits out HTTP 429 for as long as the server asks, then answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi.fn<FetchFn>().mockResolvedValueOnce(limited('60')).mockResolvedValueOnce(new Response('{"ok":1}'));
+      const answer = fetchJson(fetchFn, 'https://api.example/x', undefined, {}, 65_000);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(answer).resolves.toEqual({ ok: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up without waiting when the wait is longer than its patience', async () => {
+    const fetchFn = vi.fn<FetchFn>().mockResolvedValue(limited('60'));
+    await expect(fetchJson(fetchFn, 'https://api.example/x', undefined, {}, 30_000)).rejects.toThrow(/rate limiting Disco/);
+    await expect(fetchJson(fetchFn, 'https://api.example/x')).rejects.toThrow(/rate limiting Disco/);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 });
