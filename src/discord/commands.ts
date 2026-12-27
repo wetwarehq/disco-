@@ -180,7 +180,7 @@ export const COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName('wallet')
-    .setDescription('Pay x402 links, buy tickers and link your own wallet')
+    .setDescription('Pay x402 links, buy tickers, check balances and link your own wallet')
     .addSubcommand((sub) =>
       sub
         .setName('pay')
@@ -198,6 +198,22 @@ export const COMMANDS = [
         )
         .addNumberOption((option) =>
           option.setName('usd').setDescription('USDC to spend').setMinValue(0.01).setMaxValue(100000),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('balance')
+        .setDescription("Show what Disco's wallet holds on each chain")
+        .addStringOption((option) =>
+          option.setName('chain').setDescription('Chain name, e.g. base; leave empty for all').setMaxLength(20),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('receive')
+        .setDescription("Show Disco's address to fund on each chain")
+        .addStringOption((option) =>
+          option.setName('chain').setDescription('Chain name, e.g. base; leave empty for all').setMaxLength(20),
         ),
     )
     .addSubcommand((sub) => sub.setName('connect').setDescription('Link a wallet with a private WalletConnect QR code'))
