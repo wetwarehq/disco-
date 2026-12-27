@@ -37,6 +37,53 @@ interface PaymentRow {
   expires_at: number;
 }
 
+export type InvestChain = 'base' | 'polygon' | 'solana';
+
+export interface InvestTerms {
+  ticker: string;
+  chain: InvestChain;
+  token: string;
+  decimals: number;
+  /** USDC in millionths. */
+  amount: number;
+  /** Target token base units, as decimal strings. */
+  expectedOut: string;
+  minOut: string;
+  maxHops: number;
+  /** One line per market hop, e.g. `USDC → WETH (uniswapv3)`. */
+  hops: string[];
+}
+
+export interface InvestRecord {
+  id: string;
+  terms: InvestTerms;
+  requestedBy: string;
+  status: PaymentStatus;
+  transaction: string | null;
+  /** Target token base units that arrived, once confirmed. */
+  received: string | null;
+  expiresAt: number;
+}
+
+interface InvestRow extends Omit<PaymentRow, 'terms'> {
+  terms: string;
+  received: string | null;
+}
+
+function toInvest(row: InvestRow): InvestRecord {
+  return {
+    id: row.id,
+    terms: JSON.parse(row.terms) as InvestTerms,
+    requestedBy: row.requested_by,
+    status: row.status,
+    transaction: row.tx,
+    received: row.received,
+    expiresAt: row.expires_at,
+  };
+}
+
+type SpendTable = 'wallet_payments' | 'autoinvest_runs';
+
 function toPayment(row: PaymentRow): PaymentRecord {
   return {
     id: row.id,
@@ -95,6 +142,24 @@ export class WalletStore {
         expires_at INTEGER NOT NULL,
         approved_at INTEGER
       );
+      CREATE TABLE IF NOT EXISTS autoinvest_runs (
+        id TEXT PRIMARY KEY,
+        terms TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        requested_by TEXT NOT NULL,
+        approved_by TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        tx TEXT,
+        received TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        approved_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS autoinvest_auto (
+        ticker TEXT PRIMARY KEY,
+        last_run INTEGER NOT NULL DEFAULT 0,
+        paused INTEGER NOT NULL DEFAULT 0
+      );
     `);
   }
 
@@ -135,12 +200,15 @@ export class WalletStore {
     return row ? toPayment(row) : null;
   }
 
-  /** Money that left, or may have left, Disco's wallet in the last 24 hours. */
+  /** Money that left, or may have left, Disco's wallet in the last 24 hours, across payments and autoinvest. */
   spentLastDay(now = Date.now()): number {
     const row = this.db
       .prepare(
-        `SELECT COALESCE(SUM(amount), 0) AS total FROM wallet_payments
-         WHERE status IN ('paying', 'paid', 'uncertain') AND approved_at >= ?`,
+        `SELECT COALESCE(SUM(amount), 0) AS total FROM (
+           SELECT amount, status, approved_at FROM wallet_payments
+           UNION ALL
+           SELECT amount, status, approved_at FROM autoinvest_runs
+         ) WHERE status IN ('paying', 'paid', 'uncertain') AND approved_at >= ?`,
       )
       .get(now - SPEND_WINDOW_MS) as { total: number };
     return row.total;
@@ -148,27 +216,134 @@ export class WalletStore {
 
   /** Moves a pending payment to `paying` once, and only if it fits under the daily cap. */
   claimPayment(id: string, userId: string, maxDaily: number, now = Date.now()): PaymentRecord | string {
+    const error = this.claim('wallet_payments', 'payment', id, userId, maxDaily, now);
+    return error ?? this.payment(id)!;
+  }
+
+  private claim(
+    table: SpendTable,
+    noun: string,
+    id: string,
+    userId: string,
+    maxDaily: number,
+    now: number,
+  ): string | null {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const result = this.claim(id, userId, maxDaily, now);
+      const error = this.claimInside(table, noun, id, userId, maxDaily, now);
       this.db.exec('COMMIT');
-      return result;
+      return error;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
   }
 
-  private claim(id: string, userId: string, maxDaily: number, now: number): PaymentRecord | string {
-    const payment = this.payment(id);
-    if (!payment) return 'This payment request no longer exists.';
-    if (payment.status !== 'pending') return `This payment is already ${payment.status}.`;
-    if (payment.expiresAt <= now) return 'This payment request expired. Ask for a new one.';
-    if (this.spentLastDay(now) + payment.terms.amount > maxDaily) return 'This payment would pass the 24-hour cap.';
+  private claimInside(
+    table: SpendTable,
+    noun: string,
+    id: string,
+    userId: string,
+    maxDaily: number,
+    now: number,
+  ): string | null {
+    const row = this.db.prepare(`SELECT status, expires_at, amount FROM ${table} WHERE id = ?`).get(id) as
+      | { status: PaymentStatus; expires_at: number; amount: number }
+      | undefined;
+    if (!row) return `This ${noun} request no longer exists.`;
+    if (row.status !== 'pending') return `This ${noun} is already ${row.status}.`;
+    if (row.expires_at <= now) return `This ${noun} request expired. Ask for a new one.`;
+    if (this.spentLastDay(now) + row.amount > maxDaily) return `This ${noun} would pass the 24-hour cap.`;
+    this.db.prepare(`UPDATE ${table} SET status = 'paying', approved_by = ?, approved_at = ? WHERE id = ?`).run(userId, now, id);
+    return null;
+  }
+
+  createInvest(id: string, terms: InvestTerms, requestedBy: string, ttlMs: number, now = Date.now()): InvestRecord {
     this.db
-      .prepare("UPDATE wallet_payments SET status = 'paying', approved_by = ?, approved_at = ? WHERE id = ?")
-      .run(userId, now, id);
-    return this.payment(id)!;
+      .prepare(
+        `INSERT INTO autoinvest_runs (id, terms, amount, requested_by, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, JSON.stringify(terms), terms.amount, requestedBy, now, now + ttlMs);
+    return this.invest(id)!;
+  }
+
+  invest(id: string): InvestRecord | null {
+    const row = this.db.prepare('SELECT * FROM autoinvest_runs WHERE id = ?').get(id) as InvestRow | undefined;
+    return row ? toInvest(row) : null;
+  }
+
+  recentInvests(limit = 5): InvestRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM autoinvest_runs WHERE status != 'pending' ORDER BY created_at DESC LIMIT ?")
+      .all(limit) as unknown as InvestRow[];
+    return rows.map(toInvest);
+  }
+
+  /** Moves a pending autoinvest run to `paying` once, under the same daily cap as payments. */
+  claimInvest(id: string, userId: string, maxDaily: number, now = Date.now()): InvestRecord | string {
+    const error = this.claim('autoinvest_runs', 'autoinvest', id, userId, maxDaily, now);
+    return error ?? this.invest(id)!;
+  }
+
+  /** Scheduled buying state for one ticker; `*` holds the pause for all of them. */
+  autoState(ticker: string): { lastRun: number; paused: boolean } {
+    const row = this.db.prepare('SELECT last_run, paused FROM autoinvest_auto WHERE ticker = ?').get(ticker) as
+      | { last_run: number; paused: number }
+      | undefined;
+    return { lastRun: row?.last_run ?? 0, paused: row?.paused === 1 };
+  }
+
+  setAutoRun(ticker: string, now: number): void {
+    this.db
+      .prepare('INSERT INTO autoinvest_auto (ticker, last_run) VALUES (?, ?) ON CONFLICT(ticker) DO UPDATE SET last_run = excluded.last_run')
+      .run(ticker, now);
+  }
+
+  setAutoPaused(ticker: string, paused: boolean): void {
+    this.db
+      .prepare('INSERT INTO autoinvest_auto (ticker, paused) VALUES (?, ?) ON CONFLICT(ticker) DO UPDATE SET paused = excluded.paused')
+      .run(ticker, paused ? 1 : 0);
+  }
+
+  /** Keeps the swap's transaction ID as soon as it is known, so a restart cannot lose it. */
+  noteInvestTransaction(id: string, transaction: string): void {
+    this.db.prepare('UPDATE autoinvest_runs SET tx = ? WHERE id = ?').run(transaction, id);
+  }
+
+  /** Records that a run is about to sign; an empty transaction ID stands for "signing, not sent yet". */
+  noteInvestSigning(id: string): void {
+    this.db.prepare("UPDATE autoinvest_runs SET tx = '' WHERE id = ?").run(id);
+  }
+
+  /**
+   * Settles runs cut off by a restart. One that had not reached signing moved no money and fails;
+   * one that had is `uncertain`, and is returned.
+   */
+  interruptInvests(): InvestRecord[] {
+    this.db.exec("UPDATE autoinvest_runs SET status = 'failed' WHERE status = 'paying' AND tx IS NULL");
+    const rows = this.db.prepare("SELECT * FROM autoinvest_runs WHERE status = 'paying'").all() as unknown as InvestRow[];
+    this.db.exec("UPDATE autoinvest_runs SET status = 'uncertain', tx = NULLIF(tx, '') WHERE status = 'paying'");
+    return rows.map(toInvest);
+  }
+
+  cancelInvest(id: string): boolean {
+    return (
+      this.db.prepare("UPDATE autoinvest_runs SET status = 'cancelled' WHERE id = ? AND status = 'pending'").run(id)
+        .changes === 1
+    );
+  }
+
+  finishInvest(
+    id: string,
+    status: 'paid' | 'uncertain' | 'failed',
+    transaction: string | null,
+    received: string | null = null,
+  ): InvestRecord {
+    this.db
+      .prepare('UPDATE autoinvest_runs SET status = ?, tx = ?, received = ? WHERE id = ?')
+      .run(status, transaction, received, id);
+    return this.invest(id)!;
   }
 
   cancelPayment(id: string): boolean {

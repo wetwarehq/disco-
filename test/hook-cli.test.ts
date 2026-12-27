@@ -97,6 +97,22 @@ afterEach(async () => {
 });
 
 describe.skipIf(!available)('bin/disco', () => {
+  it('sends wallet autoinvest with its budget and hop limit, and requires a budget and channel', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-autoinvest-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const result = await runCli(url, tempDir, ['wallet', 'autoinvest', 'WETH', '--budget', '5', '--max-hops', '2', '--channel', '123']);
+    expect(result.code).toBe(0);
+    expect(requests[0]!.body).toMatchObject({
+      cmd: 'wallet',
+      channel: '123',
+      args: { op: 'autoinvest', ticker: 'WETH', budget_usd: '5', max_hops: '2' },
+    });
+    expect((await runCli(url, tempDir, ['wallet', 'autoinvest', 'WETH', '--channel', '123'])).code).toBe(2);
+    expect((await runCli(url, tempDir, ['wallet', 'autoinvest', 'WETH', '--budget', '5'])).code).toBe(2);
+    expect(requests).toHaveLength(1);
+  });
+
   it('parses recurse feature, source, and optional repository arguments', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-recurse-'));
     tempDirs.push(tempDir);

@@ -177,6 +177,24 @@ This prints only the public EVM (`0x...`) and Solana (base58) addresses and seal
 "integrations": { "wallet": { "allowedUsers": ["<disco bot ID>", "<your ID>"], "maxPaymentUsd": 50, "maxDailyUsd": 50 } }
 ```
 
+`/wallet autoinvest ticker: budget_usd:` buys a ticker with USDC from Disco's wallet. It finds a route of market hops (USDC → … → ticker) that runs as one transaction: KyberSwap on Base and Polygon, Jupiter on Solana. It shows the route, the expected amount and the minimum, and buys only after an allowed person presses **Approve and buy**. Only tickers listed in `integrations.wallet.autoinvest.targets` can be bought; with no targets, nothing can. Each run counts towards the same `maxPaymentUsd` and `maxDailyUsd` caps as payments. Nothing is signed if the price moved past the shown minimum, if the route has more than `maxHops` swaps, or if it would lose more than `maxPriceImpactBps`. A swap that was signed but not confirmed is reported as unconfirmed, counts towards the cap, and is never retried.
+
+```json
+"integrations": { "wallet": { "allowedUsers": ["<your ID>"], "autoinvest": {
+  "targets": {
+    "WETH": { "chain": "base", "address": "0x4200000000000000000000000000000000000006", "decimals": 18 },
+    "LINK": { "chain": "polygon", "address": "0x53E0bca35eC356BD5ddDFebbD1Fc0fD03FaBad39", "decimals": 18 },
+    "JUP": { "chain": "solana", "address": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", "decimals": 6,
+             "auto": { "budgetUsd": 5, "everyHours": 24 } }
+  },
+  "channel": "<channel ID for scheduled runs>",
+  "maxHops": 3, "maxSlippageBps": 100, "maxPriceImpactBps": 200,
+  "rpcUrls": { "base": "https://…", "polygon": "https://…", "solana": "https://…" }
+} } }
+```
+
+A target with `auto` is bought on that schedule without asking, within the same caps, and each run is reported in `channel`. `/wallet autoinvest action:pause` stops all scheduled buying and `action:resume` restarts it; an unconfirmed swap pauses its ticker until someone resumes. `/wallet autoinvest` with no ticker shows the targets, the schedule and recent runs. `disco wallet autoinvest TICKER --budget USD [--max-hops N] --channel ID` lets Disco itself propose a purchase with the same buttons. Fund Disco's wallet with USDC and a little of the chain's own coin (ETH, POL or SOL) for network fees on each chain it buys on. `rpcUrls` is optional; set it if the public endpoints rate-limit.
+
 `/wallet connect`, `/wallet status` and `/wallet disconnect` link your own wallet over WalletConnect v2. List the Discord user IDs that may use it in `integrations.wallet.allowedUsers`; nobody can link a wallet while it is empty. Replies are visible only to the person who ran the command. Session keys stay on the host in `${DATA_DIR}/wallet.db` (mode `0600`). Disco asks for one account on Base and message signing only, not permission to send transactions. Portions © 2025 Reown, Inc. All Rights Reserved.
 
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.

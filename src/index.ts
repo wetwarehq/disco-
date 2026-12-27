@@ -64,6 +64,8 @@ const walletService = new WalletService({
     maxDailyUsd: fleet.integrations?.wallet?.maxDailyUsd,
     downloadDir: join(rt.dataDir, 'wallet-downloads'),
   },
+  autoinvest: fleet.integrations?.wallet?.autoinvest,
+  solanaKey: rt.discoWalletSolanaKey,
   createClient: createWalletConnectClient({
     projectId: rt.walletConnectProjectId,
     origin: rt.walletConnectOrigin ?? 'https://getwetware.xyz',
@@ -923,6 +925,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       image: imageRunner,
       video: videoRunner,
       requestPayment: (channelId, url) => bots.get(firstBotName)!.requestPayment(channelId, url),
+      requestInvest: (channelId, request) => bots.get(firstBotName)!.requestInvest(channelId, request),
       canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),
       notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
       notifyFile: (channelId, content, file) => bots.get(firstBotName)!.notifyFile(channelId, content, file),
@@ -954,6 +957,21 @@ for (const j of interrupted) {
 for (const j of resume) void deliver(j, j.response ?? '', j.sent).catch((err) => queue.fail(j.rowid, String(err)));
 pump();
 
+const autoinvestSweep = setInterval(() => {
+  const channel = fleet.integrations?.wallet?.autoinvest?.channel;
+  void walletService.autoinvest
+    .tick()
+    .then(async (results) => {
+      for (const result of results) {
+        const text = walletService.autoinvest.formatResult(result);
+        log('autoinvest run', { ticker: result.record.terms.ticker, status: result.record.status, detail: result.detail });
+        if (channel) await bots.get(firstBotName)!.notify(channel, text);
+      }
+    })
+    .catch((error) => log('autoinvest sweep failed', { error: error instanceof Error ? error.message : String(error) }));
+}, 5 * 60 * 1000);
+autoinvestSweep.unref();
+
 const ensembleSweep = setInterval(() => {
   try {
     const pruned = ensemble.pruneExpired();
@@ -968,6 +986,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
     log('shutting down');
     clearInterval(ensembleSweep);
+    clearInterval(autoinvestSweep);
     stop.abort();
     const closeHttp = new Promise<void>((resolve) => {
       if (!httpServer) return resolve();

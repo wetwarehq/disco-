@@ -180,13 +180,38 @@ export const COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName('wallet')
-    .setDescription('Pay x402 links and link your own wallet')
+    .setDescription('Pay x402 links, buy tickers and link your own wallet')
     .addSubcommand((sub) =>
       sub
         .setName('pay')
         .setDescription("Show an x402 link's price, then pay from Disco's wallet once you approve")
         .addStringOption((option) =>
           option.setName('url').setDescription('https link to pay for').setRequired(true).setMaxLength(1000),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('autoinvest')
+        .setDescription("Buy an allowlisted ticker with USDC from Disco's wallet, by market hops, once you approve")
+        .addStringOption((option) =>
+          option.setName('ticker').setDescription('Ticker to buy, e.g. WETH; leave empty for status').setMaxLength(12),
+        )
+        .addNumberOption((option) =>
+          option.setName('budget_usd').setDescription('USDC to spend').setMinValue(0.01).setMaxValue(100000),
+        )
+        .addIntegerOption((option) =>
+          option.setName('max_hops').setDescription('Most swaps the route may chain').setMinValue(1).setMaxValue(5),
+        )
+        .addStringOption((option) =>
+          option
+            .setName('action')
+            .setDescription('What to do (default: run with a ticker, status without)')
+            .addChoices(
+              { name: 'run', value: 'run' },
+              { name: 'status', value: 'status' },
+              { name: 'pause scheduled buying', value: 'pause' },
+              { name: 'resume scheduled buying', value: 'resume' },
+            ),
         ),
     )
     .addSubcommand((sub) => sub.setName('connect').setDescription('Link a wallet with a private WalletConnect QR code'))

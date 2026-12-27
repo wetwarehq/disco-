@@ -42,7 +42,8 @@ import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import { WalletError } from '../tools/wallet/policy.js';
 import { formatUsdc } from '../tools/wallet/payments.js';
-import type { PaymentRecord } from '../tools/wallet/store.js';
+import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
+import type { InvestRequest } from '../tools/wallet/autoinvest/index.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
@@ -89,6 +90,7 @@ export interface HookDeps {
   linearOps?: LinearOps | null;
   builds: HookBuilds | null;
   requestPayment?: ((channelId: string, url: string) => Promise<PaymentRecord>) | null;
+  requestInvest?: ((channelId: string, request: InvestRequest) => Promise<InvestRecord>) | null;
   recurse: HookRecurse | null;
   openRecurseThread: HookRecurseThread | null;
   image: HookImage | null;
@@ -789,9 +791,27 @@ async function runCommand(
   }
 
   if (cmd === 'wallet') {
-    if (!deps.requestPayment) throw new HttpError(503, 'wallet is not configured');
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
-    if (op !== 'pay') throw new HttpError(400, `unsupported wallet op "${op}" (allowed: pay)`);
+    if (op === 'autoinvest') {
+      if (!deps.requestInvest) throw new HttpError(503, 'wallet is not configured');
+      const ticker = requiredString(args, 'ticker', 12).trim();
+      const budgetUsd = Number(args.budget_usd);
+      const maxHops = args.max_hops === undefined ? undefined : Number(args.max_hops);
+      if (!(budgetUsd > 0)) throw new HttpError(400, 'wallet autoinvest requires budget_usd above zero');
+      if (maxHops !== undefined && !Number.isInteger(maxHops)) throw new HttpError(400, 'max_hops must be an integer');
+      if (!channel) throw new HttpError(400, 'wallet autoinvest requires a channel, where someone must approve it');
+      let run: InvestRecord;
+      try {
+        run = await deps.requestInvest(channel, { ticker, budgetUsd, maxHops });
+      } catch (error) {
+        if (error instanceof WalletError) throw new HttpError(400, error.message);
+        throw error;
+      }
+      const primary = `Waiting for approval in Discord: ${formatUsdc(run.terms.amount)} into ${run.terms.ticker}.`;
+      return { status: 202, fields: { run: { id: run.id, status: run.status, terms: run.terms }, output: primary }, primary };
+    }
+    if (op !== 'pay') throw new HttpError(400, `unsupported wallet op "${op}" (allowed: pay, autoinvest)`);
+    if (!deps.requestPayment) throw new HttpError(503, 'wallet is not configured');
     const url = requiredString(args, 'url', 1000).trim();
     if (!channel) throw new HttpError(400, 'wallet pay requires a channel, where someone must approve it');
     let payment: PaymentRecord;
