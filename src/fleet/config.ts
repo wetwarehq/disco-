@@ -7,8 +7,12 @@ import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 
 export interface WalletIntegrationConfig {
-  /** Discord user IDs that may link a wallet; nobody when empty. */
+  /** Discord user IDs that may use /wallet; nobody when empty. Add a bot's ID to let it request payments. */
   allowedUsers?: string[];
+  /** Cap per x402 payment, in USD (default 50). */
+  maxPaymentUsd?: number;
+  /** Cap per rolling 24 hours, in USD (default 50). */
+  maxDailyUsd?: number;
 }
 
 export type TaskModels = Partial<Record<Task, string>>;
@@ -253,6 +257,12 @@ export function parseFleet(raw: unknown): FleetConfig {
       walletIntegration.allowedUsers.some((id) => typeof id !== 'string' || !/^\d+$/.test(id)))
   ) {
     throw new Error('fleet: "integrations.wallet.allowedUsers" must contain Discord user IDs (digits)');
+  }
+  for (const key of ['maxPaymentUsd', 'maxDailyUsd'] as const) {
+    const value = walletIntegration?.[key];
+    if (value !== undefined && !(typeof value === 'number' && Number.isFinite(value) && value > 0)) {
+      throw new Error(`fleet: "integrations.wallet.${key}" must be a positive number`);
+    }
   }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],

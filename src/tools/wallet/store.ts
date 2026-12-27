@@ -7,6 +7,49 @@ export interface WalletLink {
   createdAt: number;
 }
 
+export type PaymentStatus = 'pending' | 'cancelled' | 'paying' | 'paid' | 'uncertain' | 'failed';
+
+export interface PaymentTerms {
+  url: string;
+  network: string;
+  asset: string;
+  payTo: string;
+  /** USDC in millionths. */
+  amount: number;
+  maxTimeoutSeconds: number;
+}
+
+export interface PaymentRecord {
+  id: string;
+  terms: PaymentTerms;
+  requestedBy: string;
+  status: PaymentStatus;
+  transaction: string | null;
+  expiresAt: number;
+}
+
+interface PaymentRow {
+  id: string;
+  terms: string;
+  requested_by: string;
+  status: PaymentStatus;
+  tx: string | null;
+  expires_at: number;
+}
+
+function toPayment(row: PaymentRow): PaymentRecord {
+  return {
+    id: row.id,
+    terms: JSON.parse(row.terms) as PaymentTerms,
+    requestedBy: row.requested_by,
+    status: row.status,
+    transaction: row.tx,
+    expiresAt: row.expires_at,
+  };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 interface LinkRow {
   user_id: string;
   topic: string;
@@ -39,6 +82,18 @@ export class WalletStore {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS wallet_payments (
+        id TEXT PRIMARY KEY,
+        terms TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        requested_by TEXT NOT NULL,
+        approved_by TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        tx TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        approved_at INTEGER
+      );
     `);
   }
 
@@ -62,6 +117,69 @@ export class WalletStore {
 
   removeLink(topic: string): void {
     this.db.prepare('DELETE FROM wallet_links WHERE topic = ?').run(topic);
+  }
+
+  createPayment(id: string, terms: PaymentTerms, requestedBy: string, ttlMs: number, now = Date.now()): PaymentRecord {
+    this.db
+      .prepare(
+        `INSERT INTO wallet_payments (id, terms, amount, requested_by, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, JSON.stringify(terms), terms.amount, requestedBy, now, now + ttlMs);
+    return this.payment(id)!;
+  }
+
+  payment(id: string): PaymentRecord | null {
+    const row = this.db.prepare('SELECT * FROM wallet_payments WHERE id = ?').get(id) as PaymentRow | undefined;
+    return row ? toPayment(row) : null;
+  }
+
+  /** Money that left, or may have left, Disco's wallet in the last 24 hours. */
+  spentLastDay(now = Date.now()): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total FROM wallet_payments
+         WHERE status IN ('paying', 'paid', 'uncertain') AND approved_at >= ?`,
+      )
+      .get(now - DAY_MS) as { total: number };
+    return row.total;
+  }
+
+  /** Moves a pending payment to `paying` once, and only if it fits under the daily cap. */
+  claimPayment(id: string, userId: string, maxDaily: number, now = Date.now()): PaymentRecord | string {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.claim(id, userId, maxDaily, now);
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private claim(id: string, userId: string, maxDaily: number, now: number): PaymentRecord | string {
+    const payment = this.payment(id);
+    if (!payment) return 'This payment request no longer exists.';
+    if (payment.status !== 'pending') return `This payment is already ${payment.status}.`;
+    if (payment.expiresAt <= now) return 'This payment request expired. Ask for a new one.';
+    if (this.spentLastDay(now) + payment.terms.amount > maxDaily) return 'This payment would pass the 24-hour cap.';
+    this.db
+      .prepare("UPDATE wallet_payments SET status = 'paying', approved_by = ?, approved_at = ? WHERE id = ?")
+      .run(userId, now, id);
+    return this.payment(id)!;
+  }
+
+  cancelPayment(id: string): boolean {
+    return (
+      this.db.prepare("UPDATE wallet_payments SET status = 'cancelled' WHERE id = ? AND status = 'pending'").run(id)
+        .changes === 1
+    );
+  }
+
+  finishPayment(id: string, status: 'paid' | 'uncertain' | 'failed', transaction: string | null): PaymentRecord {
+    this.db.prepare('UPDATE wallet_payments SET status = ?, tx = ? WHERE id = ?').run(status, transaction, id);
+    return this.payment(id)!;
   }
 
   async getKeys(): Promise<string[]> {

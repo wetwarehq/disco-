@@ -21,6 +21,7 @@ Usage:
   disco image "prompt" [--style S] [--out FILE]
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
+  disco wallet pay URL --channel ID
   disco ensemble <start|status|list|pad-read|pad-append|stop> [room] [--topic T] [--text T]
   disco [command] [arguments] [--md FILE]
   disco [command] [--channel ID] [--json]
@@ -242,6 +243,10 @@ case "$command" in
     esac
     expected_count=$positional_count
     ;;
+  wallet)
+    [ "$positional_one" = pay ] && [ -n "$channel" ] || { usage >&2; exit 2; }
+    expected_count=2
+    ;;
   ensemble)
     [ "$positional_count" -ge 1 ] && [ "$positional_count" -le 2 ] || { usage >&2; exit 2; }
     case "$positional_one" in
@@ -313,6 +318,10 @@ case "$command" in
     append_arg feature "$positional_one"
     append_arg source "$source"
     [ -z "$repo" ] || append_arg repo "$repo"
+    ;;
+  wallet)
+    append_arg op "$positional_one"
+    append_arg url "$positional_two"
     ;;
   ensemble)
     append_arg op "$positional_one"

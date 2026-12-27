@@ -24,6 +24,9 @@ import {
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
+import { WalletError } from '../tools/wallet/policy.js';
+import { formatUsdc } from '../tools/wallet/payments.js';
+import type { PaymentRecord } from '../tools/wallet/store.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
@@ -53,6 +56,7 @@ export interface HookDeps {
   linear: HookLinear | null;
   linearOps?: LinearOps | null;
   builds: HookBuilds | null;
+  requestPayment?: ((channelId: string, url: string) => Promise<PaymentRecord>) | null;
   recurse: HookRecurse | null;
   openRecurseThread: HookRecurseThread | null;
   image: HookImage | null;
@@ -749,6 +753,27 @@ async function runCommand(
     };
   }
 
+  if (cmd === 'wallet') {
+    if (!deps.requestPayment) throw new HttpError(503, 'wallet is not configured');
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    if (op !== 'pay') throw new HttpError(400, `unsupported wallet op "${op}" (allowed: pay)`);
+    const url = requiredString(args, 'url', 1000).trim();
+    if (!channel) throw new HttpError(400, 'wallet pay requires a channel, where someone must approve it');
+    let payment: PaymentRecord;
+    try {
+      payment = await deps.requestPayment(channel, url);
+    } catch (error) {
+      if (error instanceof WalletError) throw new HttpError(400, error.message);
+      throw error;
+    }
+    const primary = `Waiting for approval in Discord: ${formatUsdc(payment.terms.amount)} to ${new URL(payment.terms.url).hostname}.`;
+    return {
+      status: 202,
+      fields: { payment: { id: payment.id, status: payment.status, terms: payment.terms }, output: primary },
+      primary,
+    };
+  }
+
   if (cmd === 'ensemble') {
     if (!deps.ensemble) throw new HttpError(503, 'ensemble is not configured');
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
@@ -918,6 +943,7 @@ export async function handleHookRequest(
       'build',
       'recurse',
       'ensemble',
+      'wallet',
       'image',
       'video',
     ].includes(cmd)

@@ -52,6 +52,12 @@ const queue = new Queue(join(rt.dataDir, 'disco.db'));
 const walletService = new WalletService({
   dbPath: join(rt.dataDir, 'wallet.db'),
   allowedUsers: fleet.integrations?.wallet?.allowedUsers,
+  payments: {
+    evmKey: rt.discoWalletEvmKey,
+    maxPaymentUsd: fleet.integrations?.wallet?.maxPaymentUsd,
+    maxDailyUsd: fleet.integrations?.wallet?.maxDailyUsd,
+    downloadDir: join(rt.dataDir, 'wallet-downloads'),
+  },
   createClient: createWalletConnectClient({
     projectId: rt.walletConnectProjectId,
     origin: rt.walletConnectOrigin ?? 'https://getwetware.xyz',
@@ -765,6 +771,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
         bots.get(firstBotName)!.startRecurseThread(channelId, name, header, spec),
       image: imageRunner,
       video: videoRunner,
+      requestPayment: (channelId, url) => bots.get(firstBotName)!.requestPayment(channelId, url),
       canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),
       notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
       notifyFile: (channelId, content, file) => bots.get(firstBotName)!.notifyFile(channelId, content, file),

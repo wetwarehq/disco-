@@ -45,6 +45,8 @@ import {
 import type { LinearIntentOp } from '../tools/linear-intent.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/wallet/index.js';
+import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
+import type { PaymentRecord } from '../tools/wallet/store.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -78,6 +80,8 @@ import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
+/** Discord's upload limit for bots without a boosted server. */
+const MAX_PAID_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEO_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEOS_IN_FLIGHT = 2;
 const linearWriteUsers = new Set<string>();
@@ -107,6 +111,15 @@ type RollMessagePayload = {
 };
 
 const ROLL_IMAGE_FALLBACK = 'water could not read a moving body; rolled images only.';
+
+function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`pay:approve:${id}`).setLabel('Approve and pay').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`pay:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+}
 
 function rollButtons(sessionId: string, beat: RollBeat): ActionRowBuilder<ButtonBuilder>[] {
   if (!beat.control || !beat.options.length) return [];
@@ -720,6 +733,10 @@ export class BotClient {
       if (interaction.isButton()) {
         if (interaction.customId.startsWith('roll:')) {
           void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
+          return;
+        }
+        if (interaction.customId.startsWith('pay:')) {
+          void this.handlePaymentButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
         if (!interaction.customId.startsWith('launch:')) return;
@@ -1451,8 +1468,11 @@ export class BotClient {
   private async handleWalletCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const sub = interaction.options.getSubcommand(true);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const show = (content: string, files: { attachment: Buffer; name: string }[] = []) =>
-      interaction.editReply({ content, files, attachments: [], allowedMentions: { parse: [] } });
+    const show = (
+      content: string,
+      files: { attachment: Buffer; name: string }[] = [],
+      components: ActionRowBuilder<ButtonBuilder>[] = [],
+    ) => interaction.editReply({ content, files, components, attachments: [], allowedMentions: { parse: [] } });
     if (!this.wallet) {
       await show('/wallet is not enabled on this daemon.');
       return;
@@ -1468,6 +1488,12 @@ export class BotClient {
       this.wallet.assertAllowed(interaction.user.id);
       if (interaction.guildId === null) {
         await show(`Run /wallet ${sub} in a server channel, not a DM. Only you will see the reply.`);
+        return;
+      }
+      if (sub === 'pay') {
+        const url = interaction.options.getString('url', true);
+        const payment = await this.wallet.payments.request(url, interaction.user.id);
+        await show(formatPaymentRequest(payment), [], paymentButtons(payment.id));
         return;
       }
       if (sub === 'status') {
@@ -1497,6 +1523,76 @@ export class BotClient {
     } catch (error) {
       await show(`/wallet ${sub} failed: ${errorMessage(error)}`);
     }
+  }
+
+  /** Posts an x402 payment this bot wants to make; an allowed person must approve it. */
+  async requestPayment(channelId: string, url: string): Promise<PaymentRecord> {
+    if (!this.wallet || !this.client.user) throw new Error('/wallet is not enabled on this daemon.');
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable() || channel.isDMBased()) throw new Error('Payments can only be requested in a server channel.');
+    const payment = await this.wallet.payments.request(url, this.client.user.id);
+    await channel.send({
+      content: formatPaymentRequest(payment),
+      components: paymentButtons(payment.id),
+      allowedMentions: { parse: [] },
+    });
+    return payment;
+  }
+
+  private async handlePaymentButton(interaction: ButtonInteraction): Promise<void> {
+    const match = /^pay:(approve|cancel):([0-9a-f-]{36})$/.exec(interaction.customId);
+    if (!this.wallet || !match) return;
+    const [, action, id] = match as unknown as [string, 'approve' | 'cancel', string];
+    const refuse = (content: string) =>
+      interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    try {
+      this.wallet.assertAllowed(interaction.user.id);
+    } catch (error) {
+      await refuse(errorMessage(error));
+      return;
+    }
+    if (interaction.guildId === null) {
+      await refuse('Payments can only be approved in a server channel.');
+      return;
+    }
+    if (action === 'cancel') {
+      if (this.wallet.payments.cancel(id, interaction.user.id)) {
+        await interaction.update({ content: 'Payment cancelled.', components: [], allowedMentions: { parse: [] } });
+      } else {
+        await refuse('This payment can no longer be cancelled.');
+      }
+      return;
+    }
+    await interaction.update({ content: 'Paying…', components: [], allowedMentions: { parse: [] } });
+    let result: PaymentResult;
+    try {
+      result = await this.wallet.payments.approve(id, interaction.user.id);
+    } catch (error) {
+      await interaction.editReply({ content: errorMessage(error), allowedMentions: { parse: [] } });
+      return;
+    }
+    const content = formatPaymentResult(result);
+    const { file } = result;
+    if (!file || file.bytes.length === 0) {
+      await interaction.editReply({ content, allowedMentions: { parse: [] } });
+      return;
+    }
+    if (file.bytes.length <= MAX_PAID_FILE_BYTES) {
+      try {
+        await interaction.editReply({
+          content,
+          files: [{ attachment: file.bytes, name: file.name }],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      } catch (error) {
+        log('paid file upload failed', { bot: this.bot.name, error: errorMessage(error) });
+      }
+    }
+    await interaction.editReply({
+      content: `${content}\nThe file could not be attached here.`,
+      allowedMentions: { parse: [] },
+    });
   }
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
