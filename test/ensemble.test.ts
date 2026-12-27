@@ -156,7 +156,7 @@ describe('EnsembleManager', () => {
     const cmd = COMMANDS.find((c) => c.name === 'ensemble');
     expect(cmd).toBeDefined();
     const subNames = (cmd?.options ?? []).map((o) => o.name);
-    expect(subNames).toEqual(['start', 'status', 'list', 'pad-read', 'pad-append', 'stop']);
+    expect(subNames).toEqual(['start', 'status', 'list', 'pad-read', 'pad-append', 'tunnel', 'terminal', 'stop']);
   });
 
   it('exposes ensemble lifecycle over /hook', async () => {

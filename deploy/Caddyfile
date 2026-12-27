@@ -1,3 +1,11 @@
 disco.getwetware.xyz {
-  reverse_proxy 127.0.0.1:8787
+  handle_path /ensemble/pad/* {
+    reverse_proxy 127.0.0.1:3030
+  }
+  handle_path /ensemble/sshx/* {
+    reverse_proxy 127.0.0.1:8051
+  }
+  handle {
+    reverse_proxy 127.0.0.1:8787
+  }
 }

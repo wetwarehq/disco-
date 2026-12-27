@@ -777,6 +777,29 @@ async function runCommand(
         return toolFailed(cmd, error);
       }
     }
+    if (op === 'tunnel') {
+      const rawPort = args.port;
+      const port = typeof rawPort === 'number' ? rawPort : Number(rawPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new HttpError(400, 'port must be an integer between 1 and 65535');
+      }
+      try {
+        const { room, tunnel } = await deps.ensemble.openTunnel(roomId, port);
+        const primary = `Opened bore tunnel for \`${room.id}\`: ${tunnel.url}`;
+        return { status: 200, fields: { room, tunnel, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
+    if (op === 'terminal') {
+      try {
+        const { room, session } = await deps.ensemble.openTerminal(roomId);
+        const primary = `Started sshx terminal for \`${room.id}\`: ${session.url}`;
+        return { status: 200, fields: { room, session, output: primary }, primary };
+      } catch (error) {
+        return toolFailed(cmd, error);
+      }
+    }
     throw new HttpError(400, `unknown ensemble op "${op}"`);
   }
 

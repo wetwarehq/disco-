@@ -49,6 +49,9 @@ const ensemble = new EnsembleManager({
   config: fleet.integrations?.ensemble,
   publicBaseUrl: rt.appsUrl,
   rustpadUrl: rt.rustpadUrl,
+  boreServer: rt.boreServer,
+  boreSecret: rt.boreSecret,
+  sshxServer: rt.sshxServer,
 });
 const gate = new ContextGate(rt, fleet);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;

@@ -1,0 +1,20 @@
+[Unit]
+Description=disco bore TCP tunnel relay sidecar ([A2A])
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=disco
+Group=disco
+EnvironmentFile=-/etc/disco/bore.env
+ExecStart=/usr/local/bin/bore server --min-port 20000 --max-port 20255
+Restart=on-failure
+RestartSec=3
+MemoryMax=128M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

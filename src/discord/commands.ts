@@ -234,6 +234,26 @@ export const COMMANDS = [
     )
     .addSubcommand((subcommand) =>
       subcommand
+        .setName('tunnel')
+        .setDescription('Expose a local port via bore [A2A] for this room')
+        .addIntegerOption((option) =>
+          option
+            .setName('port')
+            .setDescription('Local TCP port to tunnel (1-65535)')
+            .setRequired(true)
+            .setMinValue(1)
+            .setMaxValue(65535),
+        )
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('terminal')
+        .setDescription('Start a shared sshx [A2A:code] terminal for this room')
+        .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
         .setName('stop')
         .setDescription('Close an active ensemble room')
         .addStringOption((option) => option.setName('room').setDescription('Room ID (defaults to current channel)')),

@@ -1,0 +1,21 @@
+[Unit]
+Description=disco rustpad collaborative editor sidecar ([A2A:nl])
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=disco
+Group=disco
+Environment=PORT=3030
+Environment=EXPIRY_DAYS=1
+ExecStart=/usr/local/bin/rustpad
+Restart=on-failure
+RestartSec=3
+MemoryMax=256M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

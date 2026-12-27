@@ -28,7 +28,9 @@ export interface Env {
   BUCKET: R2Like;
   PUBLISH_TOKEN: string;
   DISCORD_CLIENT_ID: string;
+  ENSEMBLE_UPSTREAM_URL?: string;
   ASSETS?: Fetcher;
+  UPSTREAM_FETCH?: typeof fetch;
 }
 
 const MAX_APP_BYTES = 25 * 1024 * 1024;
@@ -315,11 +317,42 @@ async function serveApp(request: Request, env: Env, pathname: string): Promise<R
   return new Response(object.body, { headers });
 }
 
+const ENSEMBLE_PROXY_PREFIXES = ['/ensemble/pad/', '/ensemble/sshx/'] as const;
+
+async function proxyEnsemble(request: Request, env: Env, url: URL): Promise<Response> {
+  const upstreamBase = env.ENSEMBLE_UPSTREAM_URL?.trim();
+  if (!upstreamBase) return json({ error: 'ensemble proxy not configured' }, 503);
+  let target: URL;
+  try {
+    target = new URL(`${url.pathname}${url.search}`, upstreamBase.endsWith('/') ? upstreamBase : `${upstreamBase}/`);
+  } catch {
+    return json({ error: 'invalid ensemble upstream' }, 502);
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    return json({ error: 'invalid ensemble upstream' }, 502);
+  }
+  const headers = new Headers(request.headers);
+  headers.delete('host');
+  headers.set('x-forwarded-host', url.host);
+  headers.set('x-forwarded-proto', url.protocol.replace(/:$/, ''));
+  const fetchImpl = env.UPSTREAM_FETCH ?? fetch;
+  const init: RequestInit = {
+    method: request.method,
+    headers,
+    redirect: 'manual',
+    ...(request.method !== 'GET' && request.method !== 'HEAD' ? { body: request.body } : {}),
+  };
+  return await fetchImpl(target.toString(), init);
+}
+
 export async function handle(request: Request, env: Env): Promise<Response> {
-  const { pathname } = new URL(request.url);
+  const url = new URL(request.url);
+  const { pathname } = url;
   try {
     let response: Response;
-    if (pathname === '/') {
+    if (ENSEMBLE_PROXY_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+      response = await proxyEnsemble(request, env, url);
+    } else if (pathname === '/') {
       response =
         request.method === 'GET' || request.method === 'HEAD'
           ? await serveShell(request, env)

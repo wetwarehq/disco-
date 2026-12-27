@@ -1301,6 +1301,25 @@ export class BotClient {
         });
         return;
       }
+      if (sub === 'tunnel') {
+        await interaction.deferReply();
+        const port = interaction.options.getInteger('port', true);
+        const { tunnel } = await this.ensemble.openTunnel(roomId, port);
+        await interaction.editReply({
+          content: `Opened bore tunnel for \`${roomId}\`: local \`${tunnel.localPort}\` -> ${tunnel.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (sub === 'terminal') {
+        await interaction.deferReply();
+        const { session } = await this.ensemble.openTerminal(roomId);
+        await interaction.editReply({
+          content: `Started shared sshx terminal for \`${roomId}\`: ${session.url}`,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (interaction.deferred || interaction.replied) {
