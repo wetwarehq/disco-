@@ -370,8 +370,10 @@ export class GitHubBuilds {
           if (staged.deleted.has(path)) return null;
           return this.repoGitBuffer(gitDir, tree, ['show', `:${path}`], env);
         };
-        await job.beforeCommit(tree, staged.paths, readStaged);
-        await this.repoGit(gitDir, tree, ['add', '-A'], env);
+        if (staged.paths.length > 0) {
+          await job.beforeCommit(tree, staged.paths, readStaged);
+          await this.repoGit(gitDir, tree, ['add', '-A'], env);
+        }
       }
       const staged = await this.repoGit(gitDir, tree, ['diff', '--cached', '--name-only'], env);
       const changedFiles = staged.split(/\r?\n/).filter((path) => path.length > 0);

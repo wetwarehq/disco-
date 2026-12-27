@@ -172,7 +172,7 @@ describe('GitHubBuilds', () => {
     expect(d.git).not.toHaveBeenCalled();
   });
 
-  it('does not push or open a PR when the agent has no changes', async () => {
+  it('skips pre-commit hooks and does not open a PR when the agent has no changes', async () => {
     const git = vi.fn(async (_args: string[], _opts: GitOptions) => '');
     const fetchCalls: { url: string; init?: RequestInit }[] = [];
     const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -181,9 +181,13 @@ describe('GitHubBuilds', () => {
     }) as typeof fetch;
     const d = deps({ git, fetchFn });
     const runner = new GitHubBuilds(d);
+    const beforeCommit = vi.fn(async () => ['skills/recurse.md']);
 
-    await expect(runner.start(request(), vi.fn(async () => {}))).resolves.toEqual({ status: 'started' });
+    await expect(
+      runner.start(request({ beforeCommit }), vi.fn(async () => {})),
+    ).resolves.toEqual({ status: 'started' });
     await vi.waitFor(() => expect(d.notify).toHaveBeenCalledWith('channel-1', 'No changes for Add health endpoint.'));
+    expect(beforeCommit).not.toHaveBeenCalled();
     expect(git.mock.calls.some(([args]) => args.includes('push'))).toBe(false);
     expect(fetchCalls).toHaveLength(0);
   });
