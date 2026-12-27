@@ -9,6 +9,7 @@ Usage:
   disco explain "question, URL or ID"
   disco check "target"
   disco confirm "claim" [--depth quick|deep]
+  disco analyse "subject" [--target REF]
   disco rubric NAME "target"
   disco rubrics
   disco issue "title" [--description D]
@@ -73,6 +74,7 @@ linear_text=
 md=
 source=
 repo=
+target=
 positional_count=0
 positional_one=
 positional_two=
@@ -193,6 +195,11 @@ while [ "$#" -gt 0 ]; do
       repo=$2
       shift 2
       ;;
+    --target)
+      [ "$command" = analyse ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --target requires a value for analyse' >&2; exit 2; }
+      target=$2
+      shift 2
+      ;;
     *)
       positional_count=$((positional_count + 1))
       if [ "$positional_count" -eq 1 ]; then
@@ -210,7 +217,7 @@ done
 
 expected_count=1
 case "$command" in
-  ask|research|explain|check|confirm|issue|image|video|recurse) expected_count=1 ;;
+  ask|research|explain|check|confirm|analyse|issue|image|video|recurse) expected_count=1 ;;
   rubric|comment|build) expected_count=2 ;;
   rubrics) expected_count=0 ;;
   linear)
@@ -259,6 +266,10 @@ case "$command" in
   confirm)
     append_arg claim "$positional_one"
     [ -z "$depth" ] || append_arg depth "$depth"
+    ;;
+  analyse)
+    append_arg subject "$positional_one"
+    [ -z "$target" ] || append_arg target "$target"
     ;;
   rubric)
     append_arg name "$positional_one"

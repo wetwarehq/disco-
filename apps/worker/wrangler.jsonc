@@ -16,6 +16,20 @@
       "bucket_name": "disco-apps"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "NOTEBOOK_ROOMS",
+        "class_name": "NotebookRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["NotebookRoom"]
+    }
+  ],
   "vars": {
     "DISCORD_CLIENT_ID": "1585972355900121212"
   },
