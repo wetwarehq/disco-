@@ -294,4 +294,32 @@ describe('BotClient read-write emojis & /emote command', () => {
       allowedMentions: { parse: [] },
     });
   });
+
+  it('rejects /emote reactions when member lacks ReadMessageHistory permission', async () => {
+    const bot = makeBot();
+    const reply = vi.fn(async () => {});
+    const interaction = {
+      isModalSubmit: () => false,
+      isButton: () => false,
+      isChatInputCommand: () => true,
+      commandName: 'emote',
+      guildId: '222222222222222222',
+      channelId: '444444444444444444',
+      user: { id: '999', username: 'mc' },
+      memberPermissions: { has: () => false },
+      appPermissions: { has: () => true },
+      options: {
+        getSubcommand: () => 'reactions',
+      },
+      reply,
+    } as unknown as ChatInputCommandInteraction;
+
+    bot.client.emit(Events.InteractionCreate, interaction);
+    await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(1));
+    expect(reply).toHaveBeenCalledWith({
+      content: 'You need the **Read Message History** permission to access message reactions here.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
 });

@@ -1639,6 +1639,17 @@ export class BotClient {
   private async handleEmoteCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     const sub = interaction.options.getSubcommand(true);
     const guildWrite = sub === 'create' || sub === 'rename' || sub === 'delete';
+    const messageOp = sub === 'react' || sub === 'unreact' || sub === 'reactions';
+    if (messageOp && interaction.guildId) {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.ReadMessageHistory)) {
+        await interaction.reply({
+          content: 'You need the **Read Message History** permission to access message reactions here.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    }
     if (sub === 'list' || guildWrite) {
       if (!interaction.guildId) {
         await interaction.reply({
