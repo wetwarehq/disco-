@@ -9,9 +9,9 @@ import {
 
 describe('Firecracker (ssh-hypervisor) & Docker workspace providers [/A]', () => {
   it('provisions, executes with scoped env, and destroys Firecracker microVMs via SSH', async () => {
-    const calls: Array<{ file: string; args: readonly string[] }> = [];
-    const execFile: ExecFileFn = vi.fn(async (file, args) => {
-      calls.push({ file, args });
+    const calls: Array<{ file: string; args: readonly string[]; input?: string }> = [];
+    const execFile: ExecFileFn = vi.fn(async (file, args, options) => {
+      calls.push({ file, args, input: options.input });
       return { stdout: 'ok\n', stderr: '', exitCode: 0 };
     });
     const provider = new FirecrackerWorkspaceProvider({
@@ -27,14 +27,17 @@ describe('Firecracker (ssh-hypervisor) & Docker workspace providers [/A]', () =>
     expect(handle.backend).toBe('firecracker');
     expect(handle.endpoint).toBe('ssh://fc-ens-fc1@kvm.getwetware.xyz:2222');
     expect(calls[0]?.file).toBe('ssh');
+    expect(calls[0]?.args).toContain('-T');
     expect(calls[0]?.args).toContain('StrictHostKeyChecking=yes');
+    expect(calls[0]?.input).toContain('true');
 
     const res = await provider.exec(handle, 'echo hi', { OPENROUTER_API_KEY: 'sk-test' });
     expect(res.exitCode).toBe(0);
-    expect(calls[1]?.args.at(-1)).toContain("OPENROUTER_API_KEY='sk-test'");
+    expect(calls[1]?.input).toContain("OPENROUTER_API_KEY='sk-test'");
+    expect(calls[1]?.input).toContain('exit $?');
 
     await provider.destroy(handle);
-    expect(calls[2]?.args.at(-1)).toBe('poweroff || true');
+    expect(calls[2]?.input).toContain('poweroff || true');
   });
 
   it('requires /dev/kvm for localhost Firecracker and falls back to Docker', () => {

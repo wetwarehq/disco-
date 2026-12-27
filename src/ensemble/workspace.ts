@@ -32,12 +32,12 @@ export interface WorkspaceProvider {
 export type ExecFileFn = (
   file: string,
   args: readonly string[],
-  options: { timeout?: number; maxBuffer?: number },
+  options: { timeout?: number; maxBuffer?: number; input?: string },
 ) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
 
 const defaultExecFile: ExecFileFn = (file, args, options) =>
   new Promise((resolve) => {
-    nodeExecFile(
+    const child = nodeExecFile(
       file,
       [...args],
       { timeout: options.timeout ?? 60_000, maxBuffer: options.maxBuffer ?? 4 * 1024 * 1024 },
@@ -50,6 +50,9 @@ const defaultExecFile: ExecFileFn = (file, args, options) =>
         resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? err.message), exitCode: code });
       },
     );
+    if (options.input !== undefined && child.stdin) {
+      child.stdin.end(options.input);
+    }
   });
 
 const SAFE_ID = /^[a-z0-9][a-z0-9-]{2,48}$/;
@@ -104,8 +107,11 @@ export class FirecrackerWorkspaceProvider implements WorkspaceProvider {
     return isLocal ? this.kvmAvailable() : true;
   }
 
-  private sshArgs(vmId: string, remoteCmd: string): string[] {
+  private sshArgs(vmId: string): string[] {
+    // Upstream ssh-hypervisor always opens a guest shell rather than handling SSH exec
+    // requests, so we connect with `-T` and feed commands via stdin.
     const args = [
+      '-T',
       '-p',
       String(this.port),
       '-o',
@@ -121,7 +127,7 @@ export class FirecrackerWorkspaceProvider implements WorkspaceProvider {
     if (this.options.keyPath) {
       args.push('-i', this.options.keyPath);
     }
-    args.push(`${vmId}@${this.options.host}`, remoteCmd);
+    args.push(`${vmId}@${this.options.host}`);
     return args;
   }
 
@@ -130,7 +136,10 @@ export class FirecrackerWorkspaceProvider implements WorkspaceProvider {
       throw new Error('firecracker: ssh-hypervisor host is unavailable (check SSH_HYPERVISOR_HOST and /dev/kvm)');
     }
     const id = sanitizeId(spec.name ?? `fc-${spec.roomId}-${randomBytes(3).toString('hex')}`);
-    const probe = await this.execFile(this.sshBin, this.sshArgs(id, 'true'), { timeout: this.timeoutMs });
+    const probe = await this.execFile(this.sshBin, this.sshArgs(id), {
+      timeout: this.timeoutMs,
+      input: 'true\nexit $?\n',
+    });
     if (probe.exitCode !== 0) {
       throw new Error(`firecracker: failed to boot microVM ${id}: ${probe.stderr.trim() || `exit ${probe.exitCode}`}`);
     }
@@ -149,11 +158,17 @@ export class FirecrackerWorkspaceProvider implements WorkspaceProvider {
       .map(([k, v]) => `${k}=${shellQuote(v)}`)
       .join(' ');
     const remote = exports ? `env ${exports} sh -lc ${shellQuote(command)}` : `sh -lc ${shellQuote(command)}`;
-    return await this.execFile(this.sshBin, this.sshArgs(handle.id, remote), { timeout: this.timeoutMs });
+    return await this.execFile(this.sshBin, this.sshArgs(handle.id), {
+      timeout: this.timeoutMs,
+      input: `${remote}\nexit $?\n`,
+    });
   }
 
   async destroy(handle: WorkspaceHandle): Promise<void> {
-    await this.execFile(this.sshBin, this.sshArgs(handle.id, 'poweroff || true'), { timeout: 10_000 });
+    await this.execFile(this.sshBin, this.sshArgs(handle.id), {
+      timeout: 10_000,
+      input: 'poweroff || true\nexit 0\n',
+    });
   }
 }
 
