@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +6,7 @@ import type { Fetch } from '../src/context/github.js';
 import type { VideoModels } from '../src/fleet/config.js';
 import type { OpenArtRun, OpenArtRunResult } from '../src/tools/openart.js';
 import { generateOpenArt, hasOpenArtCredentials } from '../src/tools/openart.js';
-import { makeVideo, resetVideoModelCatalog, type VideoOpts } from '../src/tools/video.js';
+import { makeVideo, type VideoOpts } from '../src/tools/video.js';
 
 const models: VideoModels = {
   producer: 'openrouter/~anthropic/claude-opus-latest',
@@ -55,8 +55,6 @@ function stubRun(results: OpenArtRunResult[]) {
   return { calls, run };
 }
 
-afterEach(() => resetVideoModelCatalog());
-
 describe('makeVideo producer', () => {
   it('parses fenced JSON, honors the requested style, clamps duration, and defaults invalid aspect ratio', async () => {
     const { calls, fetchFn } = stubFetch([
@@ -75,8 +73,10 @@ describe('makeVideo producer', () => {
     const videoBody = JSON.parse(String(calls[1]!.init?.body));
 
     expect(producerBody.model).toBe('~anthropic/claude-opus-latest');
+    expect(producerBody.temperature).toBe(0.2);
+    expect(producerBody.messages[1].content).toBe('a cyclist in the rain\n\nStyle: photoreal.');
     expect(producerBody.messages[0].content).toBe(
-      'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (looks like real camera footage, but one impossible event happens in it and the shot treats it as ordinary: real lenses, light, physics and textures; never CGI, 3D render, painterly or game-like), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}. When reference images or anchors are given, keep those characters, objects and environments recognisably the same, describe them concretely, and never mention references or images.',
+      'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (looks like real camera footage, but one impossible event happens in it and the shot treats it as ordinary: real lenses, light, physics and textures; never CGI, 3D render, painterly or game-like), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}',
     );
     expect(videoBody).toEqual({
       model: 'meta/muse-video-2',
@@ -94,100 +94,6 @@ describe('makeVideo producer', () => {
     });
   });
 
-  it('sends multimodal producer context and a first-frame image when the model supports it', async () => {
-    const { calls, fetchFn } = stubFetch([
-      producerResponse('{"style":"photoreal","prompt":"Animate the same character walking.","duration":5,"aspect_ratio":"16:9"}'),
-      jsonResponse({
-        data: [{
-          id: 'meta/muse-video-2',
-          supported_frame_images: ['first_frame'],
-          input_modalities: [{ type: 'image' }],
-        }],
-      }),
-      jsonResponse({ status: 'completed', unsigned_urls: ['https://openrouter.ai/api/v1/videos/ref/content'] }),
-      new Response(Buffer.from('video')),
-    ]);
-    const result = await makeVideo(
-      { text: 'Animate this person.', references: [{ dataUrl: 'data:image/png;base64,aW1n', name: 'character.png' }] },
-      opts(fetchFn, { models: { ...models, photoreal: 'openrouter/meta/muse-video-2' } }),
-    );
-
-    const producerBody = JSON.parse(String(calls[0]!.init?.body));
-    const producerContent = producerBody.messages[1].content;
-    expect(producerContent[0].text).toContain('Reference anchors: keep the same character: character');
-    expect(producerContent[0].text).not.toContain('Style:');
-    expect(producerContent[1]).toMatchObject({ type: 'image_url', image_url: { url: 'data:image/png;base64,aW1n' } });
-    const videoBody = JSON.parse(String(calls[2]!.init?.body));
-    expect(videoBody.frame_images).toEqual([{
-      type: 'image_url',
-      image_url: { url: 'data:image/png;base64,aW1n' },
-      frame_type: 'first_frame',
-    }]);
-    expect(videoBody).not.toHaveProperty('input_references');
-    expect(result.references).toMatchObject({ count: 1, mode: 'first_frame' });
-    expect(result.references?.root).toMatch(/^[0-9a-f]{64}$/);
-  });
-
-  it('uses reference cues when the prompt is empty and references are text-only', async () => {
-    const { calls, fetchFn } = stubFetch([
-      producerResponse('{"style":"photoreal","prompt":"A red bridge stretches across a quiet river.","duration":5,"aspect_ratio":"16:9"}'),
-      jsonResponse({ status: 'completed', unsigned_urls: ['https://openrouter.ai/api/v1/videos/text-reference/content'] }),
-      new Response(Buffer.from('video')),
-    ]);
-    const result = await makeVideo(
-      { text: '', references: [{ text: 'A quiet red bridge over a river.', role: 'environment' }] },
-      opts(fetchFn),
-    );
-
-    const producerBody = JSON.parse(String(calls[0]!.init?.body));
-    expect(producerBody.messages[1].content[0].text).toBe(
-      'Bring the referenced scene to life.\n\nReference anchors: same setting: A quiet red bridge over a river',
-    );
-    expect(producerBody.messages[1].content[0].text).not.toContain('Style:');
-    expect(result.references).toMatchObject({ count: 1, mode: 'text' });
-  });
-
-  it('uses input_references for image-capable models without first-frame support', async () => {
-    const { calls, fetchFn } = stubFetch([
-      producerResponse('{"style":"photoreal","prompt":"A character looks toward the camera.","duration":5,"aspect_ratio":"16:9"}'),
-      jsonResponse({
-        data: [{
-          id: 'meta/muse-video-2',
-          supported_frame_images: [],
-          input_modalities: [{ type: 'image' }],
-        }],
-      }),
-      jsonResponse({ status: 'completed', unsigned_urls: ['https://openrouter.ai/api/v1/videos/ref2/content'] }),
-      new Response(Buffer.from('video')),
-    ]);
-    await makeVideo(
-      { text: 'Keep this character.', references: [{ dataUrl: 'data:image/jpeg;base64,aW1n', name: 'face.jpg' }] },
-      opts(fetchFn, { models: { ...models, photoreal: 'openrouter/meta/muse-video-2' } }),
-    );
-    const videoBody = JSON.parse(String(calls[2]!.init?.body));
-    expect(videoBody.input_references).toEqual([{
-      type: 'image_url',
-      image_url: { url: 'data:image/jpeg;base64,aW1n' },
-    }]);
-    expect(videoBody).not.toHaveProperty('frame_images');
-  });
-
-  it('uses input_references when the model catalog lookup fails', async () => {
-    const { calls, fetchFn } = stubFetch([
-      producerResponse('{"style":"photoreal","prompt":"A figure moves across a room.","duration":5,"aspect_ratio":"16:9"}'),
-      new Error('catalog unavailable'),
-      jsonResponse({ status: 'completed', unsigned_urls: ['https://openrouter.ai/api/v1/videos/ref3/content'] }),
-      new Response(Buffer.from('video')),
-    ]);
-    const result = await makeVideo(
-      { text: 'Animate this.', references: [{ dataUrl: 'data:image/png;base64,aW1n', name: 'room.png' }] },
-      opts(fetchFn, { models: { ...models, photoreal: 'openrouter/meta/muse-video-2' } }),
-    );
-    const videoBody = JSON.parse(String(calls[2]!.init?.body));
-    expect(videoBody.input_references).toHaveLength(1);
-    expect(result.references?.mode).toBe('input_references');
-  });
-
   it('falls back to photoreal and clamps low producer durations', async () => {
     const { calls, fetchFn } = stubFetch([
       producerResponse('{"style":"cinematic","prompt":"A quiet mountain sunrise.","duration":1,"aspect_ratio":"wide"}'),
@@ -198,7 +104,10 @@ describe('makeVideo producer', () => {
       new Response(Buffer.from('video')),
     ]);
     const result = await makeVideo({ text: 'mountain sunrise' }, opts(fetchFn));
+    const producerBody = JSON.parse(String(calls[0]!.init?.body));
     const body = JSON.parse(String(calls[1]!.init?.body));
+    expect(producerBody).not.toHaveProperty('temperature');
+    expect(producerBody.messages[1].content).toBe('mountain sunrise');
     expect(result.style).toBe('photoreal');
     expect(body.duration).toBe(4);
     expect(body.aspect_ratio).toBe('16:9');
@@ -222,7 +131,7 @@ describe('makeVideo producer', () => {
 
   it('accepts a duration override for provider-specific smoke checks', async () => {
     const { calls, fetchFn } = stubFetch([
-      producerResponse('{"style":"pseudoreal","prompt":"A child runs through a garden as the rain falls upward, filmed as ordinary footage.","duration":6,"aspect_ratio":"1:1"}'),
+      producerResponse('{"style":"pseudoreal","prompt":"A child runs through a garden.","duration":6,"aspect_ratio":"1:1"}'),
       jsonResponse({
         status: 'completed',
         unsigned_urls: ['https://openrouter.ai/api/v1/videos/v3/content'],
@@ -230,10 +139,13 @@ describe('makeVideo producer', () => {
       new Response(Buffer.from('video')),
     ]);
     const result = await makeVideo(
-      { text: 'a child in a garden' },
+      { text: 'a child in a garden', style: 'pseudoreal' },
       opts(fetchFn, { resolution: '480p', duration: 2 }),
     );
+    const producerBody = JSON.parse(String(calls[0]!.init?.body));
     const body = JSON.parse(String(calls[1]!.init?.body));
+    expect(producerBody.temperature).toBe(1);
+    expect(producerBody.messages[1].content).toBe('a child in a garden\n\nStyle: pseudoreal.');
     expect(body).toMatchObject({ model: 'alibaba/happywan', duration: 2, resolution: '480p', aspect_ratio: '1:1' });
     expect(result.model).toBe('openrouter/alibaba/happywan');
   });
@@ -242,9 +154,7 @@ describe('makeVideo producer', () => {
 describe('makeVideo OpenRouter provider', () => {
   it('submits, polls, and downloads only from an OpenRouter video URL', async () => {
     const { calls, fetchFn } = stubFetch([
-      producerResponse(
-        '{"style":"pseudoreal","prompt":"A fox leaps over a stream while its reflection walks the opposite direction, filmed as ordinary wildlife footage.","duration":5,"aspect_ratio":"9:16"}',
-      ),
+      producerResponse('{"style":"pseudoreal","prompt":"A painted fox leaps over a stream.","duration":5,"aspect_ratio":"9:16"}'),
       jsonResponse({
         id: 'video-1',
         polling_url: 'https://openrouter.ai/api/v1/videos/video-1',
@@ -257,19 +167,15 @@ describe('makeVideo OpenRouter provider', () => {
       new Response(Buffer.from('openrouter-mp4')),
     ]);
     const result = await makeVideo(
-      { text: 'a fox with an impossible reflection', style: 'pseudoreal' },
+      { text: 'a painted fox' },
       opts(fetchFn, { resolution: '720p', pollIntervalMs: 0 }),
     );
-    const producerBody = JSON.parse(String(calls[0]!.init?.body));
     const submitBody = JSON.parse(String(calls[1]!.init?.body));
 
-    expect(producerBody.messages[1].content).toBe(
-      'a fox with an impossible reflection\n\nStyle: pseudoreal.',
-    );
     expect(calls[1]!.url).toBe('https://openrouter.ai/api/v1/videos');
     expect(submitBody).toMatchObject({
       model: 'alibaba/happywan',
-      prompt: 'A fox leaps over a stream while its reflection walks the opposite direction, filmed as ordinary wildlife footage.',
+      prompt: 'A painted fox leaps over a stream.',
       duration: 5,
       resolution: '720p',
       aspect_ratio: '9:16',
@@ -417,120 +323,6 @@ describe('OpenArt CLI provider', () => {
     expect((fetchCalls[1]!.init?.headers as Record<string, string> | undefined)?.authorization).toBeUndefined();
     expect(result.model).toBe('openart/muse-video-2');
     expect(result.bytes).toEqual(Buffer.from('openart-video'));
-  });
-
-  it('downloads Discord CDN references for OpenArt image2video and deletes the staged image', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'disco-openart-reference-'));
-    let stagedImage = '';
-    const run: OpenArtRun = async (_bin, args) => {
-      if (args[0] === 'generate') {
-        const imageIndex = args.indexOf('--image');
-        expect(imageIndex).toBeGreaterThanOrEqual(0);
-        stagedImage = args[imageIndex + 1]!;
-        expect(existsSync(stagedImage)).toBe(true);
-        expect(args.indexOf('--image')).toBeLessThan(args.indexOf('--async'));
-        return { code: 0, stdout: '{"id":"image-video-1"}', stderr: '' };
-      }
-      return { code: 0, stdout: '{"url":"https://cdn.openart.ai/result.mp4"}', stderr: '' };
-    };
-    const { calls: fetchCalls, fetchFn } = stubFetch([
-      producerResponse('{"style":"photoreal","prompt":"Animate the same blue fox.","duration":5,"aspect_ratio":"16:9"}'),
-      new Response(Buffer.from('png-data'), {
-        headers: { 'content-type': 'image/png', 'content-length': '8' },
-      }),
-      new Response(Buffer.from('openart-video')),
-    ]);
-    try {
-      const result = await makeVideo({
-        text: 'Animate the fox.',
-        references: [{
-          url: 'https://cdn.discordapp.com/attachments/channel/message/fox.png',
-          name: 'character.png',
-          contentType: 'image/png',
-        }],
-      }, opts(fetchFn, {
-        models: { ...models, photoreal: 'openart/muse-video-2' },
-        openartToken: 'openart-test-token',
-        openartHome: home,
-        run,
-        lookupFn: async () => [{ address: '203.0.113.10', family: 4 }],
-      }));
-      expect(fetchCalls[1]!.url).toBe('https://cdn.discordapp.com/attachments/channel/message/fox.png');
-      expect(fetchCalls[1]!.init?.redirect).toBe('error');
-      expect(result.references).toMatchObject({ count: 1, mode: 'image2video' });
-      expect(existsSync(stagedImage)).toBe(false);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects private OpenArt reference resolutions and falls back to text-only', async () => {
-    const lookupFn = vi.fn(async () => [{ address: '10.0.0.5', family: 4 }]);
-    const { calls: fetchCalls, fetchFn } = stubFetch([
-      producerResponse('{"style":"photoreal","prompt":"Animate a red fox.","duration":5,"aspect_ratio":"16:9"}'),
-      new Response(Buffer.from('openart-video')),
-    ]);
-    const { calls: openArtCalls, run } = stubRun([
-      { code: 0, stdout: '{"id":"text-video-1"}', stderr: '' },
-      { code: 0, stdout: '{"url":"https://cdn.openart.ai/result.mp4"}', stderr: '' },
-    ]);
-    const result = await makeVideo({
-      text: 'Animate this fox.',
-      references: [{
-        url: 'https://cdn.discordapp.com/attachments/channel/message/fox.png',
-        name: 'character.png',
-        contentType: 'image/png',
-      }],
-    }, opts(fetchFn, {
-      models: { ...models, photoreal: 'openart/muse-video-2' },
-      openartToken: 'openart-test-token',
-      lookupFn,
-      run,
-    }));
-
-    expect(lookupFn).toHaveBeenCalledWith('cdn.discordapp.com', { all: true });
-    expect(fetchCalls.map((call) => call.url)).not.toContain(
-      'https://cdn.discordapp.com/attachments/channel/message/fox.png',
-    );
-    expect(openArtCalls[0]!.args).not.toContain('--image');
-    expect(result.references?.mode).toBe('text');
-  });
-
-  it('cancels an oversized streamed reference without a content length and falls back to text-only', async () => {
-    const canceled = vi.fn();
-    const oversizedBody = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new Uint8Array(10 * 1024 * 1024));
-        controller.enqueue(new Uint8Array(1));
-      },
-      cancel: canceled,
-    });
-    const { fetchFn } = stubFetch([
-      producerResponse('{"style":"photoreal","prompt":"Animate a red fox.","duration":5,"aspect_ratio":"16:9"}'),
-      new Response(oversizedBody, { headers: { 'content-type': 'image/png' } }),
-      new Response(Buffer.from('openart-video')),
-    ]);
-    const { calls: openArtCalls, run } = stubRun([
-      { code: 0, stdout: '{"id":"text-video-1"}', stderr: '' },
-      { code: 0, stdout: '{"url":"https://cdn.openart.ai/result.mp4"}', stderr: '' },
-    ]);
-    const result = await makeVideo({
-      text: 'Animate this fox.',
-      references: [{
-        url: 'https://cdn.discordapp.com/attachments/channel/message/fox.png',
-        name: 'character.png',
-        contentType: 'image/png',
-      }],
-    }, opts(fetchFn, {
-      models: { ...models, photoreal: 'openart/muse-video-2' },
-      openartToken: 'openart-test-token',
-      lookupFn: async () => [{ address: '203.0.113.10', family: 4 }],
-      run,
-    }));
-
-    expect(canceled).toHaveBeenCalledOnce();
-    expect(openArtCalls[0]!.args).not.toContain('--image');
-    expect(result.references?.mode).toBe('text');
   });
 
   it('adds 1080p only for OpenArt Kling models', async () => {
@@ -701,12 +493,15 @@ describe('makeVideo Kling provider', () => {
   });
 
   it('throws on a nonzero Kling response code', async () => {
-    const { fetchFn } = stubFetch([
+    const { calls, fetchFn } = stubFetch([
       producerResponse('{"style":"anime","prompt":"A paper crane flies.","duration":5,"aspect_ratio":"16:9"}'),
       jsonResponse({ code: 1001, message: 'invalid request' }),
     ]);
     await expect(makeVideo({ text: 'paper crane', style: 'anime' }, opts(fetchFn))).rejects.toThrow(
       'Kling: invalid request',
     );
+    const producerBody = JSON.parse(String(calls[0]!.init?.body));
+    expect(producerBody).not.toHaveProperty('temperature');
+    expect(producerBody.messages[1].content).toBe('paper crane\n\nStyle: anime.');
   });
 });

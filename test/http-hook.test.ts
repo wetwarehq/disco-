@@ -793,50 +793,6 @@ describe('POST /hook', () => {
     expect(Buffer.from(await binary.arrayBuffer())).toEqual(bytes);
   });
 
-  it('accepts and forwards validated video references', async () => {
-    const video = vi.fn(async (_input: VideoInput): Promise<VideoResult> => ({
-      style: 'photoreal',
-      prompt: 'A portrait walks through a garden.',
-      model: 'openrouter/model',
-      duration: 5,
-      bytes: Buffer.from('video'),
-      references: { count: 1, root: 'a'.repeat(64), mode: 'input_references', retention: 0.9 },
-    }));
-    const { url } = await listen({ hook: { video } });
-    const references = [{ url: 'https://cdn.example.test/portrait.png', name: 'character.png', role: 'character', weight: 0.8 }];
-    const response = await postHook(url, {
-      cmd: 'video',
-      args: { prompt: 'Animate this portrait.', references },
-    });
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      cmd: 'video',
-      references: { count: 1, root: 'a'.repeat(64), mode: 'input_references', retention: 0.9 },
-    });
-    expect(video).toHaveBeenCalledWith({ text: 'Animate this portrait.', references });
-  });
-
-  it.each([
-    [{ path: '/tmp/reference.png' }],
-    [{ url: 'http://cdn.example.test/reference.png' }],
-  ])('rejects unsafe video references with HTTP 400', async (reference) => {
-    const video = vi.fn(async (): Promise<VideoResult> => ({
-      style: 'photoreal',
-      prompt: 'unused',
-      model: 'unused',
-      duration: 5,
-      bytes: Buffer.from('video'),
-    }));
-    const { url } = await listen({ hook: { video } });
-    const response = await postHook(url, {
-      cmd: 'video',
-      args: { prompt: 'Animate this.', references: [reference] },
-    });
-    expect(response.status).toBe(400);
-    expect(video).not.toHaveBeenCalled();
-  });
-
   it('returns 409 for concurrent research requests', async () => {
     let release!: () => void;
     let markStarted!: () => void;

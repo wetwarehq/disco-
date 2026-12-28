@@ -19,7 +19,7 @@ Usage:
     [--team K] [--label L] [--comment REF] [--text T]
   disco build owner/repo "task"
   disco image "prompt" [--style S]
-  disco video ["prompt"] [--style S] [--out FILE] [--ref URL_OR_FILE]... [--ref-dir DIR --allow-directory-inputs]
+  disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect|agora [--repo owner/repo]
   disco improve ["goal"] [--repo owner/repo] [--mode introspect|apply] [--path PREFIX] [--dialect D]
   disco wallet pay URL --channel ID
@@ -60,10 +60,6 @@ issue=
 description=
 style=
 out=
-ref_dir=
-allow_directory_inputs=0
-references_json=
-reference_count=0
 linear_status=
 linear_assignee=
 linear_priority=
@@ -145,49 +141,6 @@ json_str() {
       }
       END { printf "\"" }
     '
-}
-
-append_reference() {
-  [ "$reference_count" -lt 8 ] || { printf '%s\n' 'disco: video accepts at most 8 references' >&2; exit 2; }
-  if [ "$reference_count" -eq 0 ]; then
-    references_json="[$1]"
-  else
-    references_json="${references_json%]},$1]"
-  fi
-  reference_count=$((reference_count + 1))
-}
-
-add_video_reference() {
-  reference=$1
-  if [ "${reference#https://}" != "$reference" ]; then
-    encoded_url=$(json_str "$reference")
-    reference_name=$(basename "$reference")
-    encoded_name=$(json_str "$reference_name")
-    append_reference "{\"url\":${encoded_url},\"name\":${encoded_name}}"
-    return
-  fi
-  [ -f "$reference" ] || { printf 'disco: reference file not found: %s\n' "$reference" >&2; exit 2; }
-  reference_name=$(basename "$reference")
-  encoded_name=$(json_str "$reference_name")
-  reference_lower=$(printf '%s' "$reference_name" | tr '[:upper:]' '[:lower:]')
-  case "$reference_lower" in
-    *.md|*.txt)
-      reference_text=$(cat "$reference")
-      encoded_text=$(json_str "$reference_text")
-      append_reference "{\"text\":${encoded_text},\"name\":${encoded_name}}"
-      ;;
-    *.png) reference_type=image/png ;;
-    *.jpg|*.jpeg) reference_type=image/jpeg ;;
-    *.webp) reference_type=image/webp ;;
-    *.gif) reference_type=image/gif ;;
-    *) printf 'disco: reference file must be an image, .md, or .txt: %s\n' "$reference" >&2; exit 2 ;;
-  esac
-  case "$reference_lower" in
-    *.md|*.txt) return ;;
-  esac
-  reference_base64=$(base64 < "$reference" | tr -d '\r\n')
-  encoded_data_url=$(json_str "data:${reference_type};base64,${reference_base64}")
-  append_reference "{\"dataUrl\":${encoded_data_url},\"name\":${encoded_name}}"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -291,21 +244,6 @@ while [ "$#" -gt 0 ]; do
       [ "$command" = video ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --out requires a file for video' >&2; exit 2; }
       out=$2
       shift 2
-      ;;
-    --ref)
-      [ "$command" = video ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --ref requires a URL or file for video' >&2; exit 2; }
-      add_video_reference "$2"
-      shift 2
-      ;;
-    --ref-dir)
-      [ "$command" = video ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --ref-dir requires a directory for video' >&2; exit 2; }
-      ref_dir=$2
-      shift 2
-      ;;
-    --allow-directory-inputs)
-      [ "$command" = video ] || { printf '%s\n' 'disco: --allow-directory-inputs is only valid for video' >&2; exit 2; }
-      allow_directory_inputs=1
-      shift
       ;;
     --md)
       [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --md requires a file' >&2; exit 2; }
@@ -436,32 +374,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ -n "$ref_dir" ]; then
-  [ "$allow_directory_inputs" -eq 1 ] || { printf '%s\n' 'disco: --ref-dir requires --allow-directory-inputs' >&2; exit 2; }
-  [ -d "$ref_dir" ] || { printf 'disco: reference directory not found: %s\n' "$ref_dir" >&2; exit 2; }
-  for reference_file in "$ref_dir"/*; do
-    [ -f "$reference_file" ] || continue
-    reference_name=$(basename "$reference_file")
-    case "$reference_name" in .*) continue ;; esac
-    reference_lower=$(printf '%s' "$reference_name" | tr '[:upper:]' '[:lower:]')
-    case "$reference_lower" in
-      *.png|*.jpg|*.jpeg|*.webp|*.gif|*.md|*.txt) ;;
-      *) continue ;;
-    esac
-    [ "$reference_count" -lt 8 ] || break
-    add_video_reference "$reference_file"
-  done
-fi
-
 expected_count=1
 issue_folded_op=0
 case "$command" in
-  ask|research|investigate|explain|check|confirm|analyse|image|recurse) expected_count=1 ;;
-  video)
-    [ "$positional_count" -le 1 ] || { usage >&2; exit 2; }
-    if [ "$positional_count" -eq 0 ] && [ "$reference_count" -eq 0 ]; then usage >&2; exit 2; fi
-    expected_count=$positional_count
-    ;;
+  ask|research|investigate|explain|check|confirm|analyse|image|video|recurse) expected_count=1 ;;
   improve)
     [ "$positional_count" -le 1 ] || { usage >&2; exit 2; }
     expected_count=$positional_count
@@ -741,14 +657,9 @@ case "$command" in
     [ -z "$emote_url" ] || append_arg url "$emote_url"
     [ -z "$emote_message" ] || append_arg message "$emote_message"
     ;;
-  image)
+  image|video)
     append_arg prompt "$positional_one"
     [ -z "$style" ] || append_arg style "$style"
-    ;;
-  video)
-    [ "$positional_count" -eq 0 ] || append_arg prompt "$positional_one"
-    [ -z "$style" ] || append_arg style "$style"
-    [ "$reference_count" -eq 0 ] || append_json_arg references "$references_json"
     ;;
   linear)
     append_arg op "$positional_one"
@@ -790,21 +701,16 @@ accept=text/plain
 if [ "$json" -eq 1 ] || [ -n "$md" ]; then accept=application/json; fi
 if [ "$command" = video ]; then accept=application/octet-stream; fi
 
-request_file=$(mktemp "${TMPDIR:-/tmp}/disco-request.XXXXXX")
-response_file=
-headers_file=
-trap 'rm -f "$request_file" "$response_file" "$headers_file"' EXIT HUP INT TERM
-chmod 600 "$request_file"
-printf '%s' "$request_body" > "$request_file"
 response_file=$(mktemp "${TMPDIR:-/tmp}/disco-response.XXXXXX")
 headers_file=$(mktemp "${TMPDIR:-/tmp}/disco-headers.XXXXXX")
+trap 'rm -f "$response_file" "$headers_file"' EXIT HUP INT TERM
 
 if request_status=$(
   printf 'Authorization: Bearer %s\n' "$DISCO_HOOK_TOKEN" |
     curl --silent --show-error --request POST --header @- \
       --header 'content-type: application/json' \
       --header "Accept: $accept" \
-      --data-binary "@$request_file" \
+      --data-binary "$request_body" \
       --dump-header "$headers_file" \
       --output "$response_file" \
       --write-out '%{http_code}' \
