@@ -96,6 +96,12 @@ export interface LumaIntegrationConfig {
   defaultTimezone?: string;
 }
 
+export interface ImproveIntegrationConfig {
+  defaultRepo?: string;
+  maxFiles?: number;
+  maxFileBytes?: number;
+}
+
 export interface FleetConfig {
   bots: BotConfig[];
   integrations?: {
@@ -108,6 +114,7 @@ export interface FleetConfig {
     sheaf?: Partial<SheafConfig>;
     updates?: UpdatesConfig;
     wallet?: WalletIntegrationConfig;
+    improve?: ImproveIntegrationConfig;
   };
   defaults: {
     model: string;
@@ -428,6 +435,25 @@ export function parseFleet(raw: unknown): FleetConfig {
   }
   validateAutoInvest(walletIntegration?.autoinvest, walletIntegration?.maxPaymentUsd ?? 50);
   validateChains(walletIntegration?.chains);
+  const improveIntegration = r.integrations?.improve;
+  if (
+    improveIntegration !== undefined &&
+    (!improveIntegration || typeof improveIntegration !== 'object' || Array.isArray(improveIntegration))
+  ) {
+    throw new Error('fleet: "integrations.improve" must be an object');
+  }
+  if (
+    improveIntegration?.defaultRepo !== undefined &&
+    (typeof improveIntegration.defaultRepo !== 'string' || !isGitHubRepo(improveIntegration.defaultRepo))
+  ) {
+    throw new Error('fleet: "integrations.improve.defaultRepo" must be a GitHub owner/repo');
+  }
+  for (const key of ['maxFiles', 'maxFileBytes'] as const) {
+    const value = improveIntegration?.[key];
+    if (value !== undefined && !(typeof value === 'number' && Number.isInteger(value) && value > 0)) {
+      throw new Error(`fleet: "integrations.improve.${key}" must be a positive integer`);
+    }
+  }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
     ...(eventsChannelId !== undefined || linearUsers !== undefined
@@ -452,6 +478,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
     ...(updatesIntegration !== undefined ? { updates: updatesIntegration } : {}),
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
+    ...(improveIntegration !== undefined ? { improve: improveIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {

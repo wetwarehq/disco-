@@ -59,6 +59,7 @@ import { RollStoryService, narrateRollFrame } from './tools/roll-story.js';
 import { requestRollStagings, repairRollStagingPhysics } from './tools/roll-staging.js';
 import { runWaterRoll, runWaterVocabulary, type WaterRollInput } from './tools/water-roll.js';
 import { RecurseService } from './tools/recurse.js';
+import { ImproveService } from './tools/improve.js';
 
 await applyKeystore(process.env);
 const rt = loadRuntime();
@@ -342,6 +343,19 @@ const recurseRunner =
         ...(nameThreadRunner ? { nameThread: nameThreadRunner } : {}),
       })
     : null;
+const improveRunner = new ImproveService({
+  githubToken: rt.githubToken,
+  apiKey: rt.openrouterApiKey,
+  researchModel,
+  conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
+  ...(fleet.integrations?.improve?.defaultRepo ? { defaultRepo: fleet.integrations.improve.defaultRepo } : {}),
+  ...(fleet.integrations?.improve?.maxFiles ? { maxFiles: fleet.integrations.improve.maxFiles } : {}),
+  ...(fleet.integrations?.improve?.maxFileBytes ? { maxFileBytes: fleet.integrations.improve.maxFileBytes } : {}),
+  fetchFn: fetch,
+  builds: githubBuilds,
+  ...(analyzeRunners ? { check: analyzeRunners.check } : {}),
+  log: (msg, extra) => log(msg, extra),
+});
 
 const speech = rt.openrouterApiKey
   ? {
@@ -516,6 +530,7 @@ const bots = new Map(
       generateEmoteRunner,
       updatesService,
       investigateRunner,
+      improveRunner,
     );
     return [b.name, bot] as const;
   }),
@@ -1020,6 +1035,9 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       recurse: recurseRunner,
       openRecurseThread: (channelId, name, header, spec) =>
         bots.get(firstBotName)!.startRecurseThread(channelId, name, header, spec),
+      improve: improveRunner,
+      openImproveThread: (channelId, name, header, spec, mlir) =>
+        bots.get(firstBotName)!.startImproveThread(channelId, name, header, spec, mlir),
       image: imageRunner,
       video: videoRunner,
       requestPayment: (channelId, url) => bots.get(firstBotName)!.requestPayment(channelId, url),
