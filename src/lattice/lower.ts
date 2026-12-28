@@ -491,7 +491,49 @@ function lowerTsFile(
   };
 }
 
-function lowerPyFile(filePath: string, source: string, bytes: number): LowerFileResult {
+function normalizePosixParts(baseDir: string, target: string): string {
+  const parts = (baseDir && baseDir !== '.' ? `${baseDir}/${target}` : target).split('/');
+  const out: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') out.pop();
+    else out.push(part);
+  }
+  return out.join('/');
+}
+
+function resolvePyImport(fromFile: string, specifier: string, knownFiles: Set<string>): string | undefined {
+  const dir = fromFile.includes('/') ? fromFile.slice(0, fromFile.lastIndexOf('/')) : '';
+  const dotMatch = /^(\.+)(.*)$/.exec(specifier);
+  if (dotMatch) {
+    const up = Math.max(0, dotMatch[1]!.length - 1);
+    const tail = dotMatch[2]!.replace(/\./g, '/');
+    const relPrefix = '../'.repeat(up) + tail;
+    const base = normalizePosixParts(dir, relPrefix);
+    for (const candidate of [`${base}.py`, `${base}/__init__.py`]) {
+      if (knownFiles.has(candidate)) return candidate;
+    }
+    return undefined;
+  }
+  const modPath = specifier.replace(/\./g, '/');
+  for (const base of [normalizePosixParts(dir, modPath), modPath]) {
+    for (const candidate of [`${base}.py`, `${base}/__init__.py`]) {
+      if (knownFiles.has(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function resolveShSource(fromFile: string, specifier: string, knownFiles: Set<string>): string | undefined {
+  if (specifier.includes('$') || specifier.startsWith('/')) return undefined;
+  const dir = fromFile.includes('/') ? fromFile.slice(0, fromFile.lastIndexOf('/')) : '';
+  for (const candidate of [normalizePosixParts(dir, specifier), normalizePosixParts('', specifier)]) {
+    if (knownFiles.has(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function lowerPyFile(filePath: string, source: string, bytes: number, knownFiles: Set<string>): LowerFileResult {
   const lines = source.split(/\r\n?|\n/);
   const ops: Operation[] = [];
   const symbols: SymbolEntry[] = [];
@@ -509,6 +551,7 @@ function lowerPyFile(filePath: string, source: string, bytes: number): LowerFile
     const impMatch = /^import\s+([A-Za-z0-9_.,\s]+)$/.exec(trimmed);
     if (fromMatch || impMatch) {
       const specifier = fromMatch ? fromMatch[1]! : impMatch![1]!.split(',')[0]!.trim().split(/\s+/)[0]!;
+      const resolved = resolvePyImport(filePath, specifier, knownFiles);
       importCount += 1;
       ops.push(
         createOp({
@@ -516,7 +559,7 @@ function lowerPyFile(filePath: string, source: string, bytes: number): LowerFile
           dialect: 'dep',
           name: 'import',
           symName: specifier,
-          attrs: { specifier },
+          attrs: { specifier, ...(resolved ? { resolved } : {}) },
           loc: { file: filePath, line: idx + 1 },
         }),
       );
@@ -611,7 +654,7 @@ function lowerPyFile(filePath: string, source: string, bytes: number): LowerFile
   };
 }
 
-function lowerShFile(filePath: string, source: string, bytes: number): LowerFileResult {
+function lowerShFile(filePath: string, source: string, bytes: number, knownFiles: Set<string>): LowerFileResult {
   const lines = source.split(/\r\n?|\n/);
   const ops: Operation[] = [];
   const symbols: SymbolEntry[] = [];
@@ -625,14 +668,16 @@ function lowerShFile(filePath: string, source: string, bytes: number): LowerFile
 
     const srcMatch = /^(?:source|\.)\s+["']?([^\s"']+)["']?/.exec(trimmed);
     if (srcMatch) {
+      const specifier = srcMatch[1]!;
+      const resolved = resolveShSource(filePath, specifier, knownFiles);
       importCount += 1;
       ops.push(
         createOp({
           id: `${filePath}:dep:${importCount}`,
           dialect: 'dep',
           name: 'import',
-          symName: srcMatch[1]!,
-          attrs: { specifier: srcMatch[1]! },
+          symName: specifier,
+          attrs: { specifier, ...(resolved ? { resolved } : {}) },
           loc: { file: filePath, line: idx + 1 },
         }),
       );
@@ -917,9 +962,9 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
       dialect === 'ts'
         ? lowerTsFile(relPath, text, raw.byteLength, knownFiles)
         : dialect === 'py'
-          ? lowerPyFile(relPath, text, raw.byteLength)
+          ? lowerPyFile(relPath, text, raw.byteLength, knownFiles)
           : dialect === 'sh'
-            ? lowerShFile(relPath, text, raw.byteLength)
+            ? lowerShFile(relPath, text, raw.byteLength, knownFiles)
             : lowerDocOrGenericFile(relPath, text, raw.byteLength);
 
     fileOps.push(lowered.fileOp);
