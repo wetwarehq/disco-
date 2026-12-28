@@ -31,6 +31,7 @@ import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { RollInput, RollMedium, RollStyle } from '../tools/roll.js';
+import { qualitativeChoiceLabel } from '../tools/roll-glossaries.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
   LinearOps,
@@ -263,7 +264,7 @@ function rollButtons(sessionId: string, beat: RollBeat): ActionRowBuilder<Button
   const buttons = beat.options.map((option, index) =>
     new ButtonBuilder()
       .setCustomId(`roll:${sessionId}:${index}`)
-      .setLabel(`${option.value} ${beat.unit ?? ''}`.trim())
+      .setLabel((option.label ?? qualitativeChoiceLabel(beat.control!, index, beat.options.length)).slice(0, 80))
       .setStyle(ButtonStyle.Primary),
   );
   buttons.push(

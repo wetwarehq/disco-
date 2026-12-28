@@ -1,0 +1,324 @@
+/**
+ * Scene Generation Glossaries for Tulip DIRECTOR [ quantitative | categorical ].
+ *
+ * Every categorical knob has a curated finite glossary of dramatic/cinematic
+ * entries. Every quantitative knob defines its bounded range, inverse-CDF
+ * distribution, and purely qualitative regime labels so quantitative physics
+ * stays strictly in latent space.
+ */
+
+export interface CategoricalEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly promptCue: string;
+  readonly weight?: number;
+}
+
+export interface CategoricalKnob {
+  readonly id: string;
+  readonly label: string;
+  readonly entries: readonly CategoricalEntry[];
+}
+
+export type QuantitativeDistribution = 'linear' | 'log-uniform';
+
+export interface QuantitativeKnob {
+  readonly id: string;
+  readonly label: string;
+  readonly space: 'physics' | 'cinematic';
+  /** Optional water control key when space === 'physics'. */
+  readonly waterControl?: 'angle' | 'speed' | 'height' | 'mass' | 'length' | 'stiffness';
+  readonly distribution: QuantitativeDistribution;
+  readonly min: number;
+  readonly max: number;
+  /** Ordered qualitative regime labels spanning u in [0, 1). */
+  readonly regimes: readonly string[];
+  /** Optional camera/visual shorthand for shot prompts only (never SI physics). */
+  readonly shotCues?: readonly string[];
+}
+
+// ---------------------------------------------------------------------------
+// Categorical Glossaries
+// ---------------------------------------------------------------------------
+
+export const TIME_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'DAY', label: 'DAY', promptCue: 'crisp daylight' },
+  { id: 'NIGHT', label: 'NIGHT', promptCue: 'deep night ambience' },
+  { id: 'DAWN', label: 'DAWN', promptCue: 'pale pre-sunrise dawn' },
+  { id: 'DUSK', label: 'DUSK', promptCue: 'amber last-light dusk' },
+  { id: 'BLUE_HOUR', label: 'BLUE HOUR', promptCue: 'cobalt twilight blue hour' },
+  { id: 'OVERCAST', label: 'OVERCAST', promptCue: 'heavy overcast diffused sky' },
+] as const;
+
+export const INTERIOR_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'EXT', label: 'EXT.', promptCue: 'open exterior location' },
+  { id: 'INT', label: 'INT.', promptCue: 'enclosed interior space' },
+] as const;
+
+export const CAMERA_MOVE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'static', label: 'locked-off static', promptCue: 'locked-off static tripod frame' },
+  { id: 'handheld', label: 'restless handheld', promptCue: 'urgent handheld camera' },
+  { id: 'dolly', label: 'gliding dolly push', promptCue: 'slow gliding dolly push-in' },
+  { id: 'tracking', label: 'lateral tracking', promptCue: 'lateral tracking camera' },
+  { id: 'crane', label: 'sweeping crane arc', promptCue: 'sweeping overhead crane arc' },
+  { id: 'whip', label: 'kinetic whip-pan', promptCue: 'kinetic whip-pan following motion' },
+  { id: 'low-drift', label: 'low creeping drift', promptCue: 'low ground-skimming drift' },
+  { id: 'orbit', label: 'slow orbital arc', promptCue: 'slow orbital camera arc' },
+] as const;
+
+export const LIGHTING_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'motivated-daylight', label: 'motivated daylight', promptCue: 'natural motivated daylight' },
+  { id: 'chiaroscuro', label: 'stark chiaroscuro', promptCue: 'high-contrast chiaroscuro shadows' },
+  { id: 'golden-hour', label: 'low golden-hour rake', promptCue: 'low raking golden-hour sunlight' },
+  { id: 'neon-practical', label: 'wet neon practicals', promptCue: 'neon practicals reflecting on wet surfaces' },
+  { id: 'overcast-soft', label: 'soft overcast wrap', promptCue: 'soft diffused overcast wrap light' },
+  { id: 'rim-backlit', label: 'silhouetted rim backlight', promptCue: 'dramatic rim backlighting and dust motes' },
+  { id: 'sodium-vapor', label: 'sodium-vapor streetglow', promptCue: 'warm sodium-vapor streetlamp glow' },
+  { id: 'tungsten-pool', label: 'isolated tungsten pool', promptCue: 'single overhead tungsten pool in darkness' },
+] as const;
+
+export const FRAMING_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'wide-master', label: 'expansive wide master', promptCue: 'expansive wide establishing master shot' },
+  { id: 'low-angle', label: 'imposing low angle', promptCue: 'imposing low-angle hero framing' },
+  { id: 'overhead', label: 'top-down god’s-eye', promptCue: 'strict overhead top-down composition' },
+  { id: 'dutch-tilt', label: 'unsettled dutch tilt', promptCue: 'subtle unsettled dutch-angle horizon' },
+  { id: 'deep-corridor', label: 'deep-focus corridor', promptCue: 'deep-focus perspective lines' },
+  { id: 'medium-action', label: 'tight medium action', promptCue: 'tight medium action framing' },
+  { id: 'insert-detail', label: 'tactile close insert', promptCue: 'tactile close-up detail shot' },
+  { id: 'silhouette-wide', label: 'negative-space silhouette', promptCue: 'stark negative-space silhouette composition' },
+] as const;
+
+export const PALETTE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'muted-film', label: 'muted Kodak stock', promptCue: 'muted Kodak Portra film palette' },
+  { id: 'teal-amber', label: 'teal and amber', promptCue: 'cinematic teal shadows and warm amber highlights' },
+  { id: 'silver-mono', label: 'silver-gelatin monochrome', promptCue: 'high-contrast silver-gelatin monochrome' },
+  { id: 'bleach-bypass', label: 'gritty bleach-bypass', promptCue: 'desaturated bleach-bypass steel tones' },
+  { id: 'pastel-wash', label: 'soft watercolor pastel', promptCue: 'delicate pastel atmospheric wash' },
+  { id: 'cobalt-crimson', label: 'cobalt and crimson', promptCue: 'deep cobalt shadows punctuated by crimson accents' },
+  { id: 'ochre-dust', label: 'sun-baked ochre', promptCue: 'sun-baked ochre and mineral earth palette' },
+  { id: 'phosphor-night', label: 'emerald phosphor night', promptCue: 'nocturnal emerald-phosphor highlights' },
+] as const;
+
+export const TONE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'tense-restraint', label: 'tense restraint', promptCue: 'held breath, taut restraint' },
+  { id: 'kinetic-chaos', label: 'kinetic momentum', promptCue: 'explosive kinetic urgency' },
+  { id: 'still-melancholy', label: 'quiet melancholy', promptCue: 'quiet, elegiac stillness' },
+  { id: 'deadpan-absurd', label: 'deadpan precision', promptCue: 'cool, deadpan geometric irony' },
+  { id: 'mythic-awe', label: 'mythic scale', promptCue: 'monumental mythic gravity' },
+  { id: 'noir-dread', label: 'noir suspense', promptCue: 'rain-slick noir foreboding' },
+  { id: 'playful-whimsy', label: 'agile whimsy', promptCue: 'buoyant, playful energy' },
+  { id: 'clinical-clarity', label: 'clinical clarity', promptCue: 'spare, clinical observational clarity' },
+] as const;
+
+export const RHYTHM_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'long-take', label: 'unbroken long take', promptCue: 'unbroken observational long take' },
+  { id: 'staccato', label: 'staccato impact beats', promptCue: 'sharp staccato editorial beats' },
+  { id: 'suspended', label: 'suspended apex beat', promptCue: 'lingering suspended moment at the apex' },
+  { id: 'pendulum', label: 'pendulum cadence', promptCue: 'rhythmic back-and-forth pendulum cadence' },
+] as const;
+
+export const SETTING_ARCHETYPE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'rooftop-ledge', label: 'windswept rooftop ledge', promptCue: 'concrete rooftop parapet overlooking the city' },
+  { id: 'rain-alley', label: 'rain-slick service alley', promptCue: 'narrow rain-slick urban alley' },
+  { id: 'industrial-yard', label: 'steel foundry yard', promptCue: 'cavernous steel warehouse and loading yard' },
+  { id: 'glass-atrium', label: 'vaulted glass atrium', promptCue: 'sunlit vaulted glass and stone atrium' },
+  { id: 'coastal-pier', label: 'weathered coastal pier', promptCue: 'salt-weathered timber pier over dark water' },
+  { id: 'empty-theatre', label: 'empty proscenium stage', promptCue: 'dimly lit empty wooden theatre stage' },
+  { id: 'quarry-terrace', label: 'stepped stone quarry', promptCue: 'monumental stepped limestone quarry' },
+  { id: 'high-bridge', label: 'suspension bridge deck', promptCue: 'windy steel suspension bridge walkway' },
+] as const;
+
+export const CATEGORICAL_GLOSSARY: readonly CategoricalKnob[] = [
+  { id: 'time', label: 'Time of Day', entries: TIME_GLOSSARY },
+  { id: 'interior', label: 'Interior / Exterior', entries: INTERIOR_GLOSSARY },
+  { id: 'lighting', label: 'Lighting Key', entries: LIGHTING_GLOSSARY },
+  { id: 'framing', label: 'Framing Grammar', entries: FRAMING_GLOSSARY },
+  { id: 'cameraMove', label: 'Camera Movement', entries: CAMERA_MOVE_GLOSSARY },
+  { id: 'palette', label: 'Color & Stock', entries: PALETTE_GLOSSARY },
+  { id: 'tone', label: 'Dramatic Tone', entries: TONE_GLOSSARY },
+  { id: 'rhythm', label: 'Editing Rhythm', entries: RHYTHM_GLOSSARY },
+  { id: 'setting', label: 'Setting Archetype', entries: SETTING_ARCHETYPE_GLOSSARY },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Quantitative Glossaries (Latent Physics + Qualitative Cinematic)
+// ---------------------------------------------------------------------------
+
+export const QUANTITATIVE_GLOSSARY: readonly QuantitativeKnob[] = [
+  // Strictly latent physics dials (never rendered as SI numbers)
+  {
+    id: 'angle',
+    label: 'Launch Arc',
+    space: 'physics',
+    waterControl: 'angle',
+    distribution: 'linear',
+    min: 12,
+    max: 78,
+    regimes: ['a flat skimming pitch', 'a sweeping low arc', 'a high climbing lob', 'a steep near-vertical heave'],
+  },
+  {
+    id: 'speed',
+    label: 'Impulse Drive',
+    space: 'physics',
+    waterControl: 'speed',
+    distribution: 'log-uniform',
+    min: 1.5,
+    max: 24,
+    regimes: ['a gentle nudge', 'a brisk throw', 'a hard driving surge', 'a blistering whip-launch'],
+  },
+  {
+    id: 'height',
+    label: 'Drop Elevation',
+    space: 'physics',
+    waterControl: 'height',
+    distribution: 'log-uniform',
+    min: 0.6,
+    max: 18,
+    regimes: ['barely off the floor', 'from waist height', 'from a high perch', 'from a dizzying drop'],
+  },
+  {
+    id: 'mass',
+    label: 'Heft & Inertia',
+    space: 'physics',
+    waterControl: 'mass',
+    distribution: 'log-uniform',
+    min: 0.2,
+    max: 25,
+    regimes: ['feather-light', 'nimble and balanced', 'heavy and dense', 'a ponderous deadweight'],
+  },
+  {
+    id: 'length',
+    label: 'Tether Span',
+    space: 'physics',
+    waterControl: 'length',
+    distribution: 'log-uniform',
+    min: 0.4,
+    max: 8,
+    regimes: ['a tight choked tether', 'a measured swing', 'a wide sweeping span', 'a cavernous pendulum arc'],
+  },
+  {
+    id: 'stiffness',
+    label: 'Tension & Snap',
+    space: 'physics',
+    waterControl: 'stiffness',
+    distribution: 'log-uniform',
+    min: 4,
+    max: 120,
+    regimes: ['slack and yielding', 'supple and buoyant', 'taut and springy', 'wire-tight and snapping'],
+  },
+  // Cinematic continuous dials (rendered as qualitative / camera descriptors)
+  {
+    id: 'lens',
+    label: 'Optical Perspective',
+    space: 'cinematic',
+    distribution: 'log-uniform',
+    min: 20,
+    max: 135,
+    regimes: ['expansive wide-angle perspective', 'naturalistic classic frame', 'intimate portrait compression', 'tight telephoto compression'],
+    shotCues: ['24mm wide-angle lens', '35mm anamorphic lens', '50mm prime lens', '85mm telephoto lens'],
+  },
+  {
+    id: 'cameraHeight',
+    label: 'Camera Elevation',
+    space: 'cinematic',
+    distribution: 'linear',
+    min: 0,
+    max: 1,
+    regimes: ['ground-skimming angle', 'waist-level perspective', 'eye-level vantage', 'elevated gallery vantage'],
+  },
+  {
+    id: 'motionTempo',
+    label: 'Motion Tempo',
+    space: 'cinematic',
+    distribution: 'linear',
+    min: 0,
+    max: 1,
+    regimes: ['languid slow-burn motion', 'measured steady motion', 'brisk decisive motion', 'ferocious snap motion'],
+  },
+  {
+    id: 'contrastBias',
+    label: 'Tonal Contrast',
+    space: 'cinematic',
+    distribution: 'linear',
+    min: 0,
+    max: 1,
+    regimes: ['soft low-contrast haze', 'balanced midtone clarity', 'crisp sculpted contrast', 'stark silhouette contrast'],
+  },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Qualitative Physics-Event Translators (Zero-SI User Surface)
+// ---------------------------------------------------------------------------
+
+export function qualitativeRegimeFor(control: string, normalizedU: number): string {
+  const knob = QUANTITATIVE_GLOSSARY.find((k) => k.id === control || k.waterControl === control);
+  if (!knob || knob.regimes.length === 0) {
+    const fallback = ['gently', 'steadily', 'forcefully', 'dramatically'];
+    const idx = Math.min(fallback.length - 1, Math.max(0, Math.floor(normalizedU * fallback.length)));
+    return fallback[idx]!;
+  }
+  const idx = Math.min(knob.regimes.length - 1, Math.max(0, Math.floor(normalizedU * knob.regimes.length)));
+  return knob.regimes[idx]!;
+}
+
+/** Map a qualitative choice index (0..N-1) for a control to a dramatic button/option phrase. */
+export function qualitativeChoiceLabel(control: string, index: number, total: number): string {
+  const u = total <= 1 ? 0.5 : (index + 0.5) / total;
+  const knob = QUANTITATIVE_GLOSSARY.find((k) => k.id === control || k.waterControl === control);
+  if (knob && knob.regimes.length > 0) {
+    const idx = Math.min(knob.regimes.length - 1, Math.max(0, Math.floor(u * knob.regimes.length)));
+    const phrase = knob.regimes[idx]!;
+    return phrase.replace(/^a\s+/i, '').replace(/^\w/, (c) => c.toUpperCase());
+  }
+  const defaults = ['Restrained shift', 'Measured shift', 'Bold shift', 'Extreme shift'];
+  return defaults[index % defaults.length]!;
+}
+
+/** Describe a physics body qualitatively (no kg, m, radius, or raw SI numbers). */
+export function qualitativeBodyDescription(body: {
+  id: string;
+  material?: string | null;
+  shape: string;
+  role?: string | null;
+}): string {
+  const role = body.role?.trim();
+  if (role) return role;
+  const mat = body.material && body.material !== 'body' ? `${body.material} ` : '';
+  const shapeWord =
+    body.shape === 'sphere' ? 'sphere'
+      : body.shape === 'box' ? 'block'
+        : body.shape === 'plane' ? 'floor'
+          : 'figure';
+  return `${mat}${shapeWord}`.trim();
+}
+
+/** Describe a physics contact/trajectory outcome qualitatively (zero SI numbers). */
+export function qualitativeOutcomeLine(subject: string, observe: {
+  hasContact: boolean;
+  contactWith?: string;
+  impactIntensity: 'soft' | 'firm' | 'hard' | 'violent';
+  rose: boolean;
+  oscillates: boolean;
+  submerged?: number;
+  displaced: boolean;
+}): string {
+  const parts: string[] = [];
+  if (observe.rose) parts.push(`${subject} lifts toward its apex`);
+  else if (observe.displaced) parts.push(`${subject} gathers momentum`);
+  else parts.push(`${subject} holds poised in place`);
+
+  if (observe.hasContact) {
+    const verb =
+      observe.impactIntensity === 'violent' ? 'slams'
+        : observe.impactIntensity === 'hard' ? 'strikes'
+          : observe.impactIntensity === 'firm' ? 'meets'
+            : 'brushes';
+    const target = observe.contactWith && observe.contactWith !== 'ground' ? observe.contactWith : 'the ground';
+    parts.push(`${verb} ${target}`);
+  }
+  if (observe.oscillates) parts.push('settles into a rhythmic swing');
+  if (typeof observe.submerged === 'number' && observe.submerged > 0.05) {
+    parts.push(observe.submerged > 0.85 ? 'sinks beneath the surface' : 'rides the waterline');
+  }
+  return parts.join(', ') + '.';
+}
