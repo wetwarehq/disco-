@@ -462,6 +462,7 @@ const bots = new Map(
               unread: string[],
               vocabulary: Parameters<typeof repairRollStagingPhysics>[5],
               stagings: Parameters<typeof repairRollStagingPhysics>[6],
+              directorSlots?: Parameters<typeof repairRollStagingPhysics>[8],
             ) =>
               repairRollStagingPhysics(
                 concept,
@@ -475,6 +476,7 @@ const bots = new Map(
                   apiKey: rt.openrouterApiKey!,
                   model: rollConversationModel,
                 },
+                directorSlots,
               ),
             stagingModel: rollConversationModel,
           }

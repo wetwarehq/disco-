@@ -193,9 +193,10 @@ export async function repairRollStagingPhysics(
   vocabulary: WaterVocabulary,
   stagings: RollStageCandidate[],
   options: RollStagingModelOptions,
+  directorSlots?: readonly DirectorSample[],
 ): Promise<string | undefined> {
   const messages: OpenRouterChatMessage[] = [
-    { role: 'system', content: stagerInstructions(vocabulary) },
+    { role: 'system', content: stagerInstructions(vocabulary, directorSlots) },
     { role: 'user', content: concept },
     {
       role: 'assistant',

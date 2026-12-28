@@ -148,6 +148,7 @@ export interface RollStoryDeps {
     unread: string[],
     vocabulary: WaterVocabulary,
     stagings: RollStageCandidate[],
+    directorSlots?: readonly DirectorSample[],
   ): Promise<string | undefined>;
   stagingModel?: string;
   now?: () => number;
@@ -760,6 +761,7 @@ export class RollStoryService {
             unread,
             vocabulary,
             candidates,
+            stagingDirector.slots,
           );
         } catch {
           continue;
