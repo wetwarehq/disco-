@@ -657,7 +657,8 @@ function evaluateNotebookAsync(cells, initialControls) {
     let settled = false;
     let currentCellId = null;
     let latestControls = { ...(initialControls || {}) };
-    const savedScope = {};
+    const skippedIds = new Set(results.keys());
+    const completedIds = new Set();
     const finish = (res) => {
       if (settled) return;
       settled = true;
@@ -689,6 +690,7 @@ function evaluateNotebookAsync(cells, initialControls) {
           disposeEvalWorker();
           const hungId = currentCellId || dag.order.find(id => !results.has(id));
           if (hungId) {
+            skippedIds.add(hungId);
             results.set(hungId, { cellId: hungId, controls: [], error: 'Cell execution timed out after 2s (possible infinite loop).' });
             const blocked = new Set([hungId]);
             for (const id of dag.order) {
@@ -696,6 +698,7 @@ function evaluateNotebookAsync(cells, initialControls) {
               const deps = dag.depsByCell.get(id) || [];
               if (deps.some(d => blocked.has(d))) {
                 blocked.add(id);
+                skippedIds.add(id);
                 results.set(id, { cellId: id, controls: [], error: 'Skipped: upstream cell timed out.' });
               }
             }
@@ -711,9 +714,9 @@ function evaluateNotebookAsync(cells, initialControls) {
           currentCellId = msg.cellId;
           armTimer();
         } else if (msg.type === 'cell_done') {
+          completedIds.add(msg.cellId);
           results.set(msg.cellId, msg.result);
           if (msg.controls) latestControls = msg.controls;
-          if (msg.exports && typeof msg.exports === 'object') Object.assign(savedScope, msg.exports);
         } else if (msg.type === 'done') {
           finish({ runId: myRun, dag, results, controls: msg.controls || latestControls });
         }
@@ -724,15 +727,29 @@ function evaluateNotebookAsync(cells, initialControls) {
         finish({ runId: myRun, ...evaluateNotebook(cells, initialControls) });
       };
 
+      // Replay only completed ancestors needed to rebuild live JS exports (functions, Map, Set, Date) in the fresh worker.
+      const neededReplay = new Set();
+      const stack = [...remainingIds];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        for (const dep of dag.depsByCell.get(cur) || []) {
+          if (completedIds.has(dep) && !neededReplay.has(dep)) {
+            neededReplay.add(dep);
+            stack.push(dep);
+          }
+        }
+      }
+      const skipIds = dag.order.filter(id => skippedIds.has(id) || (completedIds.has(id) && !neededReplay.has(id)));
+
       evalWorkerBusy = true;
       armTimer();
       worker.postMessage({
         runId: myRun,
         cells: payloadCells,
         order: dag.order,
-        skipIds: [...results.keys()],
+        skipIds,
+        silentIds: [...neededReplay],
         controls: latestControls,
-        initialScope: savedScope,
       });
     };
 
@@ -1609,8 +1626,9 @@ self.onmessage = (ev) => {
   const runId = msg.runId;
   const byId = new Map((msg.cells || []).map((c) => [c.id, c]));
   const skip = new Set(msg.skipIds || []);
+  const silent = new Set(msg.silentIds || []);
   const controls = { ...(msg.controls || {}) };
-  const scope = { ...(msg.initialScope || {}) };
+  const scope = {};
 
   for (const id of msg.order || []) {
     if (skip.has(id)) continue;
@@ -1672,24 +1690,26 @@ self.onmessage = (ev) => {
       const argVals = [...BLOCKED.map(() => undefined), ui, controls, ...upNames.map((k) => scope[k])];
       const fn = new Function(...argNames, '"use strict";return (function(){\\n' + cell.rewritten + '\\n})();');
       const out = fn(...argVals);
-      const cellExports = out?.__exports || {};
-      Object.assign(scope, cellExports);
-      self.postMessage({
-        type: 'cell_done',
-        runId,
-        cellId: id,
-        result: { cellId: id, value: sanitize(out?.__value), controls: cellControls },
-        exports: sanitize(cellExports),
-        controls,
-      });
+      Object.assign(scope, out?.__exports || {});
+      if (!silent.has(id)) {
+        self.postMessage({
+          type: 'cell_done',
+          runId,
+          cellId: id,
+          result: { cellId: id, value: sanitize(out?.__value), controls: cellControls },
+          controls,
+        });
+      }
     } catch (err) {
-      self.postMessage({
-        type: 'cell_done',
-        runId,
-        cellId: id,
-        result: { cellId: id, controls: cellControls, error: err instanceof Error ? err.message : String(err) },
-        controls,
-      });
+      if (!silent.has(id)) {
+        self.postMessage({
+          type: 'cell_done',
+          runId,
+          cellId: id,
+          result: { cellId: id, controls: cellControls, error: err instanceof Error ? err.message : String(err) },
+          controls,
+        });
+      }
     }
   }
   self.postMessage({ type: 'done', runId, controls });
