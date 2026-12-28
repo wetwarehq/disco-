@@ -56,6 +56,7 @@ import {
   type LumaGuestStatus,
   type LumaVisibility,
 } from '../tools/luma.js';
+import type { UpdateLoopService } from '../updates/index.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/wallet/index.js';
 import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
@@ -667,6 +668,7 @@ export class BotClient {
     private memory: MemoryService | null = null,
     private luma: LumaClient | null = null,
     private generateEmote: ((input: EmoteGenInput) => Promise<GeneratedEmoji>) | null = null,
+    private updates: UpdateLoopService | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -1690,6 +1692,30 @@ export class BotClient {
     return null;
   }
 
+  private async handleNewsCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!this.updates) {
+      await interaction.reply({
+        content: 'News is turned off on this fleet.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      const limit = interaction.options.getInteger('limit') ?? undefined;
+      const report = await this.updates.news(limit === undefined ? {} : { limit });
+      const parts = chunk(report.markdown, DISCORD_LIMIT);
+      await interaction.editReply({ content: parts[0] ?? 'No updates.', allowedMentions: { parse: [] } });
+      for (const part of parts.slice(1)) {
+        await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+      }
+    } catch (error) {
+      log('news command failed', { error: error instanceof Error ? error.message : String(error) });
+      await interaction.editReply({ content: 'News is unavailable right now.', allowedMentions: { parse: [] } });
+    }
+  }
+
   private async handleEventCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     if (!this.luma) {
       await interaction.reply({
@@ -2623,6 +2649,10 @@ export class BotClient {
     }
     if (interaction.commandName === 'recurse') {
       await this.handleRecurseCommand(interaction);
+      return;
+    }
+    if (interaction.commandName === 'news') {
+      await this.handleNewsCommand(interaction);
       return;
     }
     if (interaction.commandName === 'issue') {

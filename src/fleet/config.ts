@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { openBaoConfigFromEnv, type OpenBaoConfig } from '../keystore/openbao.js';
 import { HARNESSES, type HarnessName } from '../agent/harness.js';
 import type { SheafConfig } from '../sheaf/types.js';
+import { feedLabel, type UpdatesConfig } from '../updates/types.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
 import type { MemoryConfig } from '../memory/types.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
@@ -105,6 +106,7 @@ export interface FleetConfig {
     ensemble?: EnsembleConfig;
     memory?: MemoryConfig;
     sheaf?: Partial<SheafConfig>;
+    updates?: UpdatesConfig;
     wallet?: WalletIntegrationConfig;
   };
   defaults: {
@@ -296,6 +298,61 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.memory.dreaming" must be "dynamic" or "instant"');
   }
+  const updatesIntegration = r.integrations?.updates;
+  if (updatesIntegration !== undefined) {
+    if (!updatesIntegration || typeof updatesIntegration !== 'object' || Array.isArray(updatesIntegration)) {
+      throw new Error('fleet: "integrations.updates" must be an object');
+    }
+    if (updatesIntegration.enabled !== undefined && typeof updatesIntegration.enabled !== 'boolean') {
+      throw new Error('fleet: "integrations.updates.enabled" must be a boolean');
+    }
+    if (updatesIntegration.feeds !== undefined) {
+      if (!Array.isArray(updatesIntegration.feeds) || updatesIntegration.feeds.length > 100) {
+        throw new Error('fleet: "integrations.updates.feeds" must be an array of at most 100 feeds');
+      }
+      const feedIds = new Set<string>();
+      for (const feed of updatesIntegration.feeds) {
+        let protocol = '';
+        try {
+          protocol = new URL((feed as { url?: unknown } | null)?.url as string).protocol;
+        } catch {
+          protocol = '';
+        }
+        if (!feed || typeof feed !== 'object' || (protocol !== 'https:' && protocol !== 'http:')) {
+          throw new Error('fleet: each "integrations.updates.feeds" entry needs an http(s) "url"');
+        }
+        if (feed.id !== undefined && (typeof feed.id !== 'string' || !feed.id.trim() || feed.id.length > 64)) {
+          throw new Error('fleet: "integrations.updates.feeds[].id" must be a non-empty string of at most 64 characters');
+        }
+        if (
+          feed.topics !== undefined &&
+          (!Array.isArray(feed.topics) || feed.topics.some((topic) => typeof topic !== 'string' || !topic.trim()))
+        ) {
+          throw new Error('fleet: "integrations.updates.feeds[].topics" must be an array of non-empty strings');
+        }
+        const feedId = (feed.id ?? feedLabel(feed.url)).trim();
+        if (updatesIntegration.enabled !== false && feedIds.has(feedId)) {
+          throw new Error(`fleet: "integrations.updates.feeds" has duplicate feed id "${feedId}"; give each feed a unique "id"`);
+        }
+        feedIds.add(feedId);
+      }
+    }
+    const range = (name: 'pollMinutes' | 'retentionDays', min: number, max: number) => {
+      const value = updatesIntegration[name];
+      if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) {
+        throw new Error(`fleet: "integrations.updates.${name}" must be an integer between ${min} and ${max}`);
+      }
+    };
+    range('pollMinutes', 5, 1440);
+    range('retentionDays', 1, 365);
+    const minScore = updatesIntegration.minScore;
+    if (minScore !== undefined && (typeof minScore !== 'number' || !(minScore >= 0 && minScore <= 1))) {
+      throw new Error('fleet: "integrations.updates.minScore" must be a number between 0 and 1');
+    }
+    if (updatesIntegration.model !== undefined && (typeof updatesIntegration.model !== 'string' || !updatesIntegration.model.trim())) {
+      throw new Error('fleet: "integrations.updates.model" must be a non-empty string');
+    }
+  }
   const sheafIntegration = r.integrations?.sheaf;
   if (
     sheafIntegration !== undefined &&
@@ -391,6 +448,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     ...(ensembleIntegration !== undefined ? { ensemble: ensembleIntegration } : {}),
     ...(memoryIntegration !== undefined ? { memory: memoryIntegration } : {}),
     ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
+    ...(updatesIntegration !== undefined ? { updates: updatesIntegration } : {}),
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
