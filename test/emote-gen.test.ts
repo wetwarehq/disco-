@@ -1,12 +1,15 @@
+import { deflateSync } from 'node:zlib';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { Events, MessageFlags, PermissionFlagsBits, type ChatInputCommandInteraction } from 'discord.js';
-import { normalizeEmojiSlug } from '../src/discord/emote.js';
+import { Events, PermissionFlagsBits, type ChatInputCommandInteraction } from 'discord.js';
+import { MAX_EMOJI_IMAGE_BYTES, normalizeEmojiSlug } from '../src/discord/emote.js';
 import { BotClient } from '../src/discord/gateway.js';
 import {
   DEFAULT_RECRAFT_MODEL,
   generateEmoji,
   pickLatestFastRecraftModel,
   resetRecraftModelCacheForTest,
+  resizeEmojiBytes,
+  resizePngInNode,
   resolveLatestRecraftModel,
   tulipEmojiPrompt,
 } from '../src/tools/emote-gen.js';
@@ -130,8 +133,56 @@ describe('tulipEmojiPrompt & generateEmoji', () => {
       model: 'recraft/recraft-v4.2-flash',
       aspect_ratio: '1:1',
       n: 1,
+      output_format: 'png',
       response_format: 'b64_json',
     });
+  });
+
+  it('resizes oversized PNGs in pure Node without requiring ffmpeg', async () => {
+    // Build a valid 512x512 RGB PNG with non-repeating bytes (>256 KB)
+    const size = 512;
+    const raw = Buffer.alloc(size * (size * 3 + 1));
+    let state = 0x12345678;
+    for (let y = 0; y < size; y++) {
+      const row = y * (size * 3 + 1);
+      raw[row] = 0;
+      for (let x = 0; x < size * 3; x++) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        raw[row + 1 + x] = state >>> 24;
+      }
+    }
+    const chunk = (type: string, data: Buffer) => {
+      const out = Buffer.alloc(12 + data.length);
+      out.writeUInt32BE(data.length, 0);
+      out.write(type, 4, 4, 'ascii');
+      data.copy(out, 8);
+      out.writeUInt32BE(0, 8 + data.length);
+      return out;
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(size, 0);
+    ihdr.writeUInt32BE(size, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const bigPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw, { level: 1 })),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+    expect(bigPng.length).toBeGreaterThan(MAX_EMOJI_IMAGE_BYTES);
+
+    const direct = resizePngInNode(bigPng, 128);
+    expect(direct).not.toBeNull();
+    expect(direct!.readUInt32BE(16)).toBe(128);
+    expect(direct!.readUInt32BE(20)).toBe(128);
+    expect(direct!.length).toBeLessThanOrEqual(MAX_EMOJI_IMAGE_BYTES);
+
+    const resized = await resizeEmojiBytes(bigPng, 'image/png');
+    expect(resized.contentType).toBe('image/png');
+    expect(resized.bytes.length).toBeLessThanOrEqual(MAX_EMOJI_IMAGE_BYTES);
+    expect(resized.bytes.readUInt32BE(16)).toBe(128);
+    expect(resized.bytes.readUInt32BE(20)).toBe(128);
   });
 });
 

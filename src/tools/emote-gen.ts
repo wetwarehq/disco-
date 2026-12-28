@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { deflateSync, inflateSync } from 'node:zlib';
 import {
   detectEmojiImageMime,
   MAX_EMOJI_IMAGE_BYTES,
@@ -151,6 +152,191 @@ export async function tulipEmojiPrompt(
   }
 }
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  out.write(type, 4, 4, 'ascii');
+  data.copy(out, 8);
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+  return out;
+}
+
+function paeth(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  return pb <= pc ? b : c;
+}
+
+/** Pure-Node PNG downscaler (8-bit non-interlaced PNG -> RGBA PNG) so resizing works without ffmpeg. */
+export function resizePngInNode(bytes: Buffer, targetSize = EMOJI_SIZE_PX): Buffer | null {
+  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  let palette: Buffer | null = null;
+  let trns: Buffer | null = null;
+  const idatChunks: Buffer[] = [];
+  for (let pos = 8; pos + 12 <= bytes.length; ) {
+    const len = bytes.readUInt32BE(pos);
+    const type = bytes.toString('ascii', pos + 4, pos + 8);
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > bytes.length) return null;
+    const data = bytes.subarray(dataStart, dataEnd);
+    if (type === 'IHDR') {
+      if (len < 13) return null;
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8]!;
+      colorType = data[9]!;
+      interlace = data[12]!;
+    } else if (type === 'PLTE') {
+      palette = data;
+    } else if (type === 'tRNS') {
+      trns = data;
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    pos = dataEnd + 4;
+  }
+  if (!width || !height || bitDepth !== 8 || interlace !== 0 || !idatChunks.length) return null;
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 || colorType === 3 ? 1 : 0;
+  if (!channels) return null;
+  if (colorType === 3 && !palette) return null;
+
+  let raw: Buffer;
+  try {
+    raw = inflateSync(Buffer.concat(idatChunks));
+  } catch {
+    return null;
+  }
+  const stride = width * channels;
+  if (raw.length < height * (stride + 1)) return null;
+
+  const unfiltered = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]!;
+    const srcOff = y * (stride + 1) + 1;
+    const dstOff = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const byte = raw[srcOff + x]!;
+      const a = x >= channels ? unfiltered[dstOff + x - channels]! : 0;
+      const b = y > 0 ? unfiltered[dstOff - stride + x]! : 0;
+      const c = x >= channels && y > 0 ? unfiltered[dstOff - stride + x - channels]! : 0;
+      let val = byte;
+      if (filter === 1) val = (byte + a) & 0xff;
+      else if (filter === 2) val = (byte + b) & 0xff;
+      else if (filter === 3) val = (byte + ((a + b) >>> 1)) & 0xff;
+      else if (filter === 4) val = (byte + paeth(a, b, c)) & 0xff;
+      else if (filter !== 0) return null;
+      unfiltered[dstOff + x] = val;
+    }
+  }
+
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0, p = 0; i < width * height; i++, p += 4) {
+    if (colorType === 6) {
+      rgba[p] = unfiltered[i * 4]!;
+      rgba[p + 1] = unfiltered[i * 4 + 1]!;
+      rgba[p + 2] = unfiltered[i * 4 + 2]!;
+      rgba[p + 3] = unfiltered[i * 4 + 3]!;
+    } else if (colorType === 2) {
+      rgba[p] = unfiltered[i * 3]!;
+      rgba[p + 1] = unfiltered[i * 3 + 1]!;
+      rgba[p + 2] = unfiltered[i * 3 + 2]!;
+      rgba[p + 3] = 255;
+    } else if (colorType === 4) {
+      const g = unfiltered[i * 2]!;
+      rgba[p] = g;
+      rgba[p + 1] = g;
+      rgba[p + 2] = g;
+      rgba[p + 3] = unfiltered[i * 2 + 1]!;
+    } else if (colorType === 0) {
+      const g = unfiltered[i]!;
+      rgba[p] = g;
+      rgba[p + 1] = g;
+      rgba[p + 2] = g;
+      rgba[p + 3] = 255;
+    } else {
+      const idx = unfiltered[i]!;
+      rgba[p] = palette![idx * 3] ?? 0;
+      rgba[p + 1] = palette![idx * 3 + 1] ?? 0;
+      rgba[p + 2] = palette![idx * 3 + 2] ?? 0;
+      rgba[p + 3] = trns && idx < trns.length ? trns[idx]! : 255;
+    }
+  }
+
+  const outStride = targetSize * 4;
+  const outRaw = Buffer.alloc(targetSize * (outStride + 1));
+  for (let ty = 0; ty < targetSize; ty++) {
+    const y0 = Math.floor((ty * height) / targetSize);
+    const y1 = Math.max(y0 + 1, Math.floor(((ty + 1) * height) / targetSize));
+    const rowOff = ty * (outStride + 1);
+    outRaw[rowOff] = 0;
+    for (let tx = 0; tx < targetSize; tx++) {
+      const x0 = Math.floor((tx * width) / targetSize);
+      const x1 = Math.max(x0 + 1, Math.floor(((tx + 1) * width) / targetSize));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      let count = 0;
+      for (let sy = y0; sy < y1; sy++) {
+        for (let sx = x0; sx < x1; sx++) {
+          const idx = (sy * width + sx) * 4;
+          r += rgba[idx]!;
+          g += rgba[idx + 1]!;
+          b += rgba[idx + 2]!;
+          a += rgba[idx + 3]!;
+          count++;
+        }
+      }
+      const dst = rowOff + 1 + tx * 4;
+      outRaw[dst] = Math.round(r / count);
+      outRaw[dst + 1] = Math.round(g / count);
+      outRaw[dst + 2] = Math.round(b / count);
+      outRaw[dst + 3] = Math.round(a / count);
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(targetSize, 0);
+  ihdr.writeUInt32BE(targetSize, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(outRaw, { level: 9 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 function runFfmpeg(input: Buffer, args: string[], timeoutMs = 10_000): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -181,6 +367,12 @@ export async function resizeEmojiBytes(
   bytes: Buffer,
   contentType: string,
 ): Promise<{ bytes: Buffer; contentType: string }> {
+  if (contentType === 'image/png') {
+    const resized = resizePngInNode(bytes, EMOJI_SIZE_PX);
+    if (resized && resized.length <= MAX_EMOJI_IMAGE_BYTES) {
+      return { bytes: resized, contentType: 'image/png' };
+    }
+  }
   try {
     const png = await runFfmpeg(bytes, [
       '-loglevel', 'error',
@@ -239,6 +431,7 @@ async function generateRecraftBytes(
       prompt,
       aspect_ratio: '1:1',
       n: 1,
+      output_format: 'png',
       response_format: 'b64_json',
     }),
     redirect: 'error',
