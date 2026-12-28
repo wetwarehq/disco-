@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isPublicAddress, nodeFetchForTest } from '../tools/fetch-url.js';
 
@@ -58,15 +59,37 @@ export function validateEmojiName(raw: string): string {
   return trimmed;
 }
 
+/** Accepts a slug or a natural-language description and derives a valid emoji name from it. */
 export function normalizeEmojiSlug(raw: string): { name: string; concept: string } {
-  const cleaned = raw.trim().replace(/^:+|:+$/g, '').replace(/^[\s-]+|[\s-]+$/g, '');
-  const normalized = cleaned.replace(/[\s-]+/g, '_');
-  const name = validateEmojiName(normalized);
-  const concept = name
-    .replace(/_+/g, ' ')
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .trim();
-  return { name, concept: concept || name };
+  const cleaned = raw.trim().replace(/^:+|:+$/g, '').trim();
+  const conceptOf = (text: string) =>
+    text.replace(/[_-]+/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/\s+/g, ' ').trim();
+  if (EMOJI_NAME_RE.test(cleaned)) return { name: cleaned, concept: conceptOf(cleaned) || cleaned };
+  const words = cleaned
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['\u2019]/g, '')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean);
+  const phrase = /\s/.test(cleaned);
+  if (phrase && words.length > 1 && /^(?:a|an|the)$/i.test(words[0]!)) words.shift();
+  const joined = words.join('_');
+  let name = joined.slice(0, 32);
+  // Prefer whole words, unless that would drop most of the name.
+  if (joined.length > 32 && joined[32] !== '_') {
+    const cut = name.lastIndexOf('_');
+    if (cut >= 16) name = name.slice(0, cut);
+  }
+  name = name.replace(/_+$/, '');
+  // Discord names are ASCII-only, so a description with nothing to transliterate gets a stable generated name.
+  if (!words.length && /[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(cleaned)) {
+    name = `emoji_${createHash('sha256').update(cleaned).digest('hex').slice(0, 8)}`;
+  }
+  if (!EMOJI_NAME_RE.test(name)) {
+    throw new Error('Describe the emoji in words: at least 2 letters or digits are needed to name it.');
+  }
+  const concept = phrase ? cleaned.replace(/\s+/g, ' ') : conceptOf(cleaned);
+  return { name, concept: concept.slice(0, 200) || name };
 }
 
 export function parseEmojiInput(raw: string): ParsedEmoji {

@@ -27,7 +27,28 @@ describe('normalizeEmojiSlug', () => {
     expect(normalizeEmojiSlug('wetwareButterfly')).toEqual({ name: 'wetwareButterfly', concept: 'wetware Butterfly' });
     expect(normalizeEmojiSlug('_a')).toEqual({ name: '_a', concept: 'a' });
     expect(normalizeEmojiSlug('a_')).toEqual({ name: 'a_', concept: 'a' });
-    expect(() => normalizeEmojiSlug('a')).toThrow(/2–32/);
+    expect(() => normalizeEmojiSlug('a')).toThrow(/at least 2 letters or digits/);
+  });
+
+  it('derives a name from natural language and keeps the phrase as the concept', () => {
+    expect(normalizeEmojiSlug('a happy disco ball!')).toEqual({ name: 'happy_disco_ball', concept: 'a happy disco ball!' });
+    expect(normalizeEmojiSlug("Café au lait, s'il vous plaît")).toMatchObject({ name: 'Cafe_au_lait_sil_vous_plait' });
+    const long = normalizeEmojiSlug('a tiny wetware butterfly dancing under a mirror ball at midnight');
+    expect(long.name).toBe('tiny_wetware_butterfly_dancing');
+    expect(long.concept).toBe('a tiny wetware butterfly dancing under a mirror ball at midnight');
+    expect(normalizeEmojiSlug('a-team')).toEqual({ name: 'a_team', concept: 'a team' });
+    expect(normalizeEmojiSlug('an-x')).toEqual({ name: 'an_x', concept: 'an x' });
+    expect(normalizeEmojiSlug('a cat with a -_- face')).toEqual({ name: 'cat_with_a_face', concept: 'a cat with a -_- face' });
+    expect(normalizeEmojiSlug('a-supercalifragilisticexpialidocious-thing').name).toBe('a_supercalifragilisticexpialidoc');
+    expect(normalizeEmojiSlug('the-supercalifragilisticexpialidocious').name).toBe('the_supercalifragilisticexpialid');
+    expect(normalizeEmojiSlug('き')).toEqual({ name: expect.stringMatching(/^emoji_[0-9a-f]{8}$/), concept: 'き' });
+    expect(normalizeEmojiSlug('🔥').name).toBe(normalizeEmojiSlug(' :🔥: ').name);
+    expect(normalizeEmojiSlug('🔥').name).not.toBe(normalizeEmojiSlug('き').name);
+    expect(() => normalizeEmojiSlug('!')).toThrow(/at least 2 letters or digits/);
+    for (const emoji of ['🇦🇺', '#️⃣', '*️⃣']) expect(normalizeEmojiSlug(emoji).name).toMatch(/^emoji_[0-9a-f]{8}$/);
+    expect(() => normalizeEmojiSlug('！')).toThrow(/at least 2 letters or digits/);
+    expect(() => normalizeEmojiSlug('…—')).toThrow(/at least 2 letters or digits/);
+    expect(() => normalizeEmojiSlug('   ')).toThrow(/at least 2 letters or digits/);
   });
 });
 

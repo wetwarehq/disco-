@@ -366,14 +366,14 @@ export const COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName('emote')
-    .setDescription('Generate and add a custom server emoji from a name slug')
+    .setDescription('Generate and add a custom server emoji from a name or description')
     .addStringOption((option) =>
       option
         .setName('name')
-        .setDescription('Emoji name slug (2–32 letters, digits, underscores, or hyphens)')
+        .setDescription('Emoji name or a short description, e.g. disco_ball or "a happy disco ball"')
         .setRequired(true)
-        .setMinLength(2)
-        .setMaxLength(32),
+        .setMinLength(1)
+        .setMaxLength(100),
     ),
   new SlashCommandBuilder()
     .setName('news')
