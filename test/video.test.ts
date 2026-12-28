@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -140,7 +140,7 @@ describe('makeVideo producer', () => {
 
     const producerBody = JSON.parse(String(calls[0]!.init?.body));
     expect(producerBody.messages[1].content[0].text).toBe(
-      'Bring the referenced scene to life.\n\nReference anchors: same setting: A quiet red bridge over a river.',
+      'Bring the referenced scene to life.\n\nReference anchors: same setting: A quiet red bridge over a river',
     );
     expect(result.references).toMatchObject({ count: 1, mode: 'text' });
   });
