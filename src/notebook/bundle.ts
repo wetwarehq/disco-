@@ -1148,13 +1148,16 @@ function connectCollab(roomId) {
   const MAX_WS_RETRIES = 6;
   let backoff = 800;
   let retries = 0;
+  let paused = false;
   let connectTimer = null;
+  let retryTimer = null;
   const open = () => {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = proto + '//' + window.location.host + '/api/notebooks/' + encodeURIComponent(roomId) + '/ws';
     setSyncStatus('sync', 'Connecting…');
     welcomed = false;
-    try { ws = new WebSocket(url); } catch { setSyncStatus('local', 'Local'); return; }
+    try { ws = new WebSocket(url); } catch { paused = true; setSyncStatus('local', 'Local'); return; }
     if (connectTimer) clearTimeout(connectTimer);
     connectTimer = setTimeout(() => {
       if (ws && ws.readyState === WebSocket.CONNECTING) {
@@ -1165,6 +1168,7 @@ function connectCollab(roomId) {
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
       backoff = 800;
       retries = 0;
+      paused = false;
       setSyncStatus('live', 'Live Sync');
       ws.send(JSON.stringify({ type: 'hello', clientId, name: myName, color: myColor }));
     });
@@ -1230,15 +1234,29 @@ function connectCollab(roomId) {
         inflight = null;
       }
       if (retries >= MAX_WS_RETRIES) {
-        setSyncStatus('local', 'Local mode');
+        paused = true;
+        setSyncStatus('local', 'Local mode (click to retry)');
         return;
       }
       retries++;
       setSyncStatus('local', 'Offline');
-      setTimeout(open, backoff);
+      retryTimer = setTimeout(open, backoff);
       backoff = Math.min(backoff * 1.8, 12000);
     });
   };
+  const resume = () => {
+    if (!paused && ws && ws.readyState <= WebSocket.OPEN) return;
+    paused = false;
+    retries = 0;
+    backoff = 800;
+    open();
+  };
+  window.addEventListener('online', resume);
+  const pill = document.getElementById('sync-label')?.parentElement;
+  if (pill) {
+    pill.style.cursor = 'pointer';
+    pill.addEventListener('click', () => { if (paused) resume(); });
+  }
   open();
 }
 
