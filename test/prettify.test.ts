@@ -140,6 +140,11 @@ describe('prettify tables', () => {
     expect(prettify(withSingleCell)).toBe(
       block('', ['a    | b', '-----+----', 'solo |', 'c    | d'].join('\n')),
     );
+
+    const withCrlfBreak = '| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n---\r\nNext section';
+    expect(prettify(withCrlfBreak)).toBe(
+      `${block('', 'a   | b\n----+----\n1   | 2')}\n---\r\nNext section`,
+    );
   });
 });
 

@@ -229,12 +229,13 @@ function renderCodeblockTable(header: string[], aligns: TableAlign[], rows: stri
 }
 
 function isTableInterrupt(line: string): boolean {
+  const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
   return (
-    /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
-    /^[ \t]{0,3}(?:`{3,}|~{3,})/.test(line) ||
-    /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line) ||
-    /^[ \t]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/.test(line) ||
-    /^[ \t]{0,3}>/.test(line)
+    /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/.test(clean) ||
+    /^[ \t]{0,3}(?:`{3,}|~{3,})/.test(clean) ||
+    /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(clean) ||
+    /^[ \t]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/.test(clean) ||
+    /^[ \t]{0,3}>/.test(clean)
   );
 }
 
