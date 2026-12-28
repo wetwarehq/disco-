@@ -657,6 +657,7 @@ function evaluateNotebookAsync(cells, initialControls) {
     let settled = false;
     let currentCellId = null;
     let latestControls = { ...(initialControls || {}) };
+    const savedScope = {};
     const finish = (res) => {
       if (settled) return;
       settled = true;
@@ -667,53 +668,75 @@ function evaluateNotebookAsync(cells, initialControls) {
     };
     const cancelThis = () => finish({ runId: myRun, dag, results, controls: latestControls });
     cancelActiveEval = cancelThis;
-    const armTimer = () => {
-      if (evalTimer) clearTimeout(evalTimer);
-      evalTimer = setTimeout(() => {
+
+    const dispatchRemaining = () => {
+      if (settled || myRun !== evalRunId) return;
+      const remainingIds = dag.order.filter(id => !results.has(id));
+      if (remainingIds.length === 0) {
+        finish({ runId: myRun, dag, results, controls: latestControls });
+        return;
+      }
+      if (!evalWorker) {
+        try { evalWorker = new Worker('./eval-worker.js'); }
+        catch { finish({ runId: myRun, dag, results, controls: latestControls }); return; }
+      }
+      const worker = evalWorker;
+      currentCellId = null;
+      const armTimer = () => {
+        if (evalTimer) clearTimeout(evalTimer);
+        evalTimer = setTimeout(() => {
+          if (settled || myRun !== evalRunId) return;
+          disposeEvalWorker();
+          const hungId = currentCellId || dag.order.find(id => !results.has(id));
+          if (hungId) {
+            results.set(hungId, { cellId: hungId, controls: [], error: 'Cell execution timed out after 2s (possible infinite loop).' });
+            const blocked = new Set([hungId]);
+            for (const id of dag.order) {
+              if (results.has(id)) continue;
+              const deps = dag.depsByCell.get(id) || [];
+              if (deps.some(d => blocked.has(d))) {
+                blocked.add(id);
+                results.set(id, { cellId: id, controls: [], error: 'Skipped: upstream cell timed out.' });
+              }
+            }
+          }
+          dispatchRemaining();
+        }, CELL_TIMEOUT_MS);
+      };
+
+      worker.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.runId !== myRun || myRun !== evalRunId) return;
+        if (msg.type === 'cell_start') {
+          currentCellId = msg.cellId;
+          armTimer();
+        } else if (msg.type === 'cell_done') {
+          results.set(msg.cellId, msg.result);
+          if (msg.controls) latestControls = msg.controls;
+          if (msg.exports && typeof msg.exports === 'object') Object.assign(savedScope, msg.exports);
+        } else if (msg.type === 'done') {
+          finish({ runId: myRun, dag, results, controls: msg.controls || latestControls });
+        }
+      };
+      worker.onerror = () => {
         if (settled || myRun !== evalRunId) return;
         disposeEvalWorker();
-        const hungId = currentCellId || dag.order.find(id => !results.has(id));
-        if (hungId) {
-          results.set(hungId, { cellId: hungId, controls: [], error: 'Cell execution timed out after 2s (possible infinite loop).' });
-        }
-        for (const id of dag.order) {
-          if (!results.has(id)) {
-            results.set(id, { cellId: id, controls: [], error: 'Skipped: upstream cell timed out.' });
-          }
-        }
-        finish({ runId: myRun, dag, results, controls: latestControls });
-      }, CELL_TIMEOUT_MS);
+        finish({ runId: myRun, ...evaluateNotebook(cells, initialControls) });
+      };
+
+      evalWorkerBusy = true;
+      armTimer();
+      worker.postMessage({
+        runId: myRun,
+        cells: payloadCells,
+        order: dag.order,
+        skipIds: [...results.keys()],
+        controls: latestControls,
+        initialScope: savedScope,
+      });
     };
 
-    const worker = evalWorker;
-    worker.onmessage = (ev) => {
-      const msg = ev.data;
-      if (!msg || msg.runId !== myRun || myRun !== evalRunId) return;
-      if (msg.type === 'cell_start') {
-        currentCellId = msg.cellId;
-        armTimer();
-      } else if (msg.type === 'cell_done') {
-        results.set(msg.cellId, msg.result);
-        if (msg.controls) latestControls = msg.controls;
-      } else if (msg.type === 'done') {
-        finish({ runId: myRun, dag, results, controls: msg.controls || latestControls });
-      }
-    };
-    worker.onerror = () => {
-      if (settled || myRun !== evalRunId) return;
-      disposeEvalWorker();
-      finish({ runId: myRun, ...evaluateNotebook(cells, initialControls) });
-    };
-
-    evalWorkerBusy = true;
-    armTimer();
-    worker.postMessage({
-      runId: myRun,
-      cells: payloadCells,
-      order: dag.order,
-      skipIds: [...results.keys()],
-      controls: latestControls,
-    });
+    dispatchRemaining();
   });
 }
 
@@ -1578,7 +1601,7 @@ self.onmessage = (ev) => {
   const byId = new Map((msg.cells || []).map((c) => [c.id, c]));
   const skip = new Set(msg.skipIds || []);
   const controls = { ...(msg.controls || {}) };
-  const scope = {};
+  const scope = { ...(msg.initialScope || {}) };
 
   for (const id of msg.order || []) {
     if (skip.has(id)) continue;
@@ -1640,12 +1663,14 @@ self.onmessage = (ev) => {
       const argVals = [...BLOCKED.map(() => undefined), ui, controls, ...upNames.map((k) => scope[k])];
       const fn = new Function(...argNames, '"use strict";return (function(){\\n' + cell.rewritten + '\\n})();');
       const out = fn(...argVals);
-      Object.assign(scope, out?.__exports || {});
+      const cellExports = out?.__exports || {};
+      Object.assign(scope, cellExports);
       self.postMessage({
         type: 'cell_done',
         runId,
         cellId: id,
         result: { cellId: id, value: sanitize(out?.__value), controls: cellControls },
+        exports: sanitize(cellExports),
         controls,
       });
     } catch (err) {
