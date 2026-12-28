@@ -625,6 +625,7 @@ function disposeEvalWorker() {
 
 function evaluateNotebookAsync(cells, initialControls) {
   const myRun = ++evalRunId;
+  if (evalWorkerBusy) disposeEvalWorker();
   if (cancelActiveEval) {
     const cancel = cancelActiveEval;
     cancelActiveEval = null;
@@ -634,7 +635,6 @@ function evaluateNotebookAsync(cells, initialControls) {
   if (typeof Worker === 'undefined') {
     return Promise.resolve({ runId: myRun, ...evaluateNotebook(cells, initialControls) });
   }
-  if (evalWorkerBusy) disposeEvalWorker();
   if (!evalWorker) {
     try { evalWorker = new Worker('./eval-worker.js'); }
     catch { return Promise.resolve({ runId: myRun, ...evaluateNotebook(cells, initialControls) }); }
