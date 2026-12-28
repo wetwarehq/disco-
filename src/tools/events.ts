@@ -963,9 +963,10 @@ function fallbackEventPlan(
   if (eventRef && /\b(guest|guests|rsvp|attending|going)\b/i.test(text) && !/\b(invite|add)\b/i.test(text)) {
     return { action: 'guests', event: eventRef };
   }
+  const nonRefText = eventRef ? text.split(eventRef).join(' ') : text;
   if (
     /\b(create|host|schedule|make|new|update|edit|change|rename|move|reschedule|invite|add|approve|decline|waitlist)\b/i.test(
-      text,
+      nonRefText,
     )
   ) {
     return {

@@ -358,6 +358,7 @@ describe('DETAILS:: JOIN $context $people & runEventsCommand', () => {
     const viewFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes('/v1/calendars/events/list')) return jsonResponse({ entries: [], has_more: false });
+      if (url.includes('/v1/entities/lookup')) return jsonResponse({ entity: { type: 'event', event: { id: 'evt-1' } } });
       if (url.includes('/v1/events/get')) {
         return jsonResponse({ id: 'evt-1', name: 'Private', start_at: '2026-12-30T07:00:00Z', meeting_url: 'https://zoom.us/j/123' });
       }
@@ -480,6 +481,13 @@ describe('DETAILS:: JOIN $context $people & runEventsCommand', () => {
       { luma: new LumaClient('k', { fetchFn: fbFetch }), fetchFn: fbFetch },
     );
     expect(createFbRes.action).toBe('clarify');
+
+    const slugViewRes = await runEventsCommand(
+      { context: 'https://lu.ma/new-year-meetup', scrape: false },
+      { luma: new LumaClient('k', { fetchFn: viewFetch }), fetchFn: viewFetch },
+    );
+    expect(slugViewRes.action).toBe('view');
+    expect(slugViewRes.ephemeral).toBe(true);
   });
 });
 
