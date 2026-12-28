@@ -259,17 +259,67 @@ export function qualitativeRegimeFor(control: string, normalizedU: number): stri
   return knob.regimes[idx]!;
 }
 
+const RELATIVE_SHIFT_LABELS: Readonly<Record<string, readonly string[]>> = {
+  speed: ['Much slower pace', 'Slower pace', 'Faster surge', 'Much faster surge'],
+  height: ['Much lower perch', 'Lower perch', 'Higher perch', 'Much higher perch'],
+  mass: ['Much lighter heft', 'Lighter heft', 'Heavier heft', 'Much heavier heft'],
+  length: ['Much shorter span', 'Shorter span', 'Longer span', 'Much longer span'],
+  stiffness: ['Much looser tension', 'Looser tension', 'Tighter tension', 'Much tighter tension'],
+  angle: ['Much flatter pitch', 'Flatter pitch', 'Steeper pitch', 'Much steeper pitch'],
+};
+
+function normalizeValueForKnob(knob: QuantitativeKnob, value: number): number {
+  if (knob.distribution === 'log-uniform' && knob.min > 0 && knob.max > knob.min && value > 0) {
+    const u = Math.log(value / knob.min) / Math.log(knob.max / knob.min);
+    return Math.min(0.999999, Math.max(0, u));
+  }
+  const span = knob.max - knob.min;
+  if (span <= 0) return 0.5;
+  return Math.min(0.999999, Math.max(0, (value - knob.min) / span));
+}
+
+function formatRegimeLabel(phrase: string): string {
+  return phrase.replace(/^a\s+/i, '').replace(/^\w/, (c) => c.toUpperCase());
+}
+
 /** Map a qualitative choice index (0..N-1) for a control to a dramatic button/option phrase. */
 export function qualitativeChoiceLabel(control: string, index: number, total: number): string {
   const u = total <= 1 ? 0.5 : (index + 0.5) / total;
   const knob = QUANTITATIVE_GLOSSARY.find((k) => k.id === control || k.waterControl === control);
   if (knob && knob.regimes.length > 0) {
     const idx = Math.min(knob.regimes.length - 1, Math.max(0, Math.floor(u * knob.regimes.length)));
-    const phrase = knob.regimes[idx]!;
-    return phrase.replace(/^a\s+/i, '').replace(/^\w/, (c) => c.toUpperCase());
+    return formatRegimeLabel(knob.regimes[idx]!);
   }
   const defaults = ['Restrained shift', 'Measured shift', 'Bold shift', 'Extreme shift'];
   return defaults[index % defaults.length]!;
+}
+
+/**
+ * Map a full option list of physical values to faithful, zero-SI qualitative labels.
+ *
+ * Uses absolute regime labels when the physical values span distinct regimes of the
+ * knob's domain, and falls back to relative-shift labels when Water scales options
+ * around an existing non-zero value so elevated drops or heavy bodies are never
+ * mislabeled as "Barely off the floor" or "Featherlight".
+ */
+export function qualitativeChoiceLabels(control: string, values: readonly number[]): string[] {
+  const knob = QUANTITATIVE_GLOSSARY.find((k) => k.id === control || k.waterControl === control);
+  if (!knob || knob.regimes.length === 0 || values.length === 0) {
+    return values.map((_, i) => qualitativeChoiceLabel(control, i, values.length));
+  }
+  const absolute = values.map((v) => {
+    const u = normalizeValueForKnob(knob, v);
+    const idx = Math.min(knob.regimes.length - 1, Math.max(0, Math.floor(u * knob.regimes.length)));
+    return formatRegimeLabel(knob.regimes[idx]!);
+  });
+  if (new Set(absolute).size === absolute.length) {
+    return absolute;
+  }
+  const rel = RELATIVE_SHIFT_LABELS[control] ?? ['Much less', 'Slightly less', 'Slightly more', 'Much more'];
+  return values.map((_, i) => {
+    const idx = Math.min(rel.length - 1, Math.floor(((i + 0.5) / values.length) * rel.length));
+    return rel[idx]!;
+  });
 }
 
 /** Describe a physics body qualitatively (no kg, m, radius, or raw SI numbers). */
