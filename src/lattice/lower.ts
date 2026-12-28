@@ -511,14 +511,14 @@ function resolvePyImport(fromFile: string, specifier: string, knownFiles: Set<st
     const relPrefix = '../'.repeat(up) + tail;
     const base = normalizePosixParts(dir, relPrefix);
     for (const candidate of [`${base}.py`, `${base}/__init__.py`]) {
-      if (knownFiles.has(candidate)) return candidate;
+      if (candidate !== fromFile && knownFiles.has(candidate)) return candidate;
     }
     return undefined;
   }
   const modPath = specifier.replace(/\./g, '/');
-  for (const base of [normalizePosixParts(dir, modPath), modPath]) {
+  for (const base of [modPath, normalizePosixParts(dir, modPath)]) {
     for (const candidate of [`${base}.py`, `${base}/__init__.py`]) {
-      if (knownFiles.has(candidate)) return candidate;
+      if (candidate !== fromFile && knownFiles.has(candidate)) return candidate;
     }
   }
   return undefined;
