@@ -152,14 +152,14 @@ export const STYLE_OVERLAY_GLOSSARY: Readonly<Record<GlossaryStyle, readonly Cat
     { id: 'overhead-muted', label: 'overhead muted stock', promptCue: 'overhead tracking film frame, muted film stock', styles: ['photoreal'] },
   ],
   pseudoreal: [
-    { id: 'ue5-volumetric', label: 'UE5 volumetric', promptCue: 'Unreal Engine 5 cinematic render, volumetric fog', styles: ['pseudoreal'] },
-    { id: 'painterly-3d', label: 'painterly 3D', promptCue: 'painterly 3D film still, tactile brushwork', styles: ['pseudoreal'] },
-    { id: 'cgi-sss', label: 'hyper-detailed CGI', promptCue: 'hyper-detailed CGI frame, subsurface scattering', styles: ['pseudoreal'] },
-    { id: 'stop-motion-mini', label: 'stop-motion miniature', promptCue: 'stop-motion miniature lighting, physical textures', styles: ['pseudoreal'] },
-    { id: 'digital-oil-rim', label: 'digital oil rim light', promptCue: 'semi-realistic digital oil still, rim lighting', styles: ['pseudoreal'] },
-    { id: 'game-cutscene', label: 'game cutscene haze', promptCue: 'stylised game cutscene still, atmospheric haze', styles: ['pseudoreal'] },
-    { id: 'graphic-novel-3d', label: 'graphic-novel 3D', promptCue: 'graphic-novel 3D cel realism, dramatic shadows', styles: ['pseudoreal'] },
-    { id: 'surreal-bloom', label: 'surrealist CGI bloom', promptCue: 'dreamlike surrealist CGI film frame, soft bloom', styles: ['pseudoreal'] },
+    { id: 'magritte-daylight', label: 'Magritte daylight', promptCue: 'photoreal 35mm still, calm daylight, one impossible event treated as ordinary', styles: ['pseudoreal'] },
+    { id: 'in-camera-practical', label: 'in-camera practical', promptCue: 'in-camera practical effects, real objects behaving impossibly', styles: ['pseudoreal'] },
+    { id: 'documentary-anomaly', label: 'documentary anomaly', promptCue: 'handheld documentary footage of an impossible event, Kodak Portra', styles: ['pseudoreal'] },
+    { id: 'deadpan-surreal', label: 'deadpan surreal', promptCue: 'deadpan live-action framing, surreal event in a mundane location', styles: ['pseudoreal'] },
+    { id: 'sodium-uncanny', label: 'sodium-vapour uncanny', promptCue: 'photoreal night cinematography, sodium-vapour light, uncanny event', styles: ['pseudoreal'] },
+    { id: 'crewdson-tableau', label: 'Crewdson tableau', promptCue: 'staged large-format photograph, cinematic dusk light, frozen surreal moment', styles: ['pseudoreal'] },
+    { id: 'impossible-weather', label: 'impossible weather', promptCue: 'real location, impossible weather event, natural lens flare', styles: ['pseudoreal'] },
+    { id: 'gravity-slip', label: 'gravity slip', promptCue: 'photoreal slow motion, objects defying gravity, real physics everywhere else', styles: ['pseudoreal'] },
   ],
 } as const;
 

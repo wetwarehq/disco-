@@ -10,7 +10,7 @@ import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { FleetConfig } from '../fleet/config.js';
 import type { ThreadSheafService } from '../sheaf/index.js';
 import type { UpdateLoopService } from '../updates/index.js';
-import type { ImageInput, ImageResult } from '../tools/image.js';
+import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
 import type { ParsedTextResult } from '../tools/parse-run.js';
@@ -249,6 +249,13 @@ function parseStyle(value: string | undefined, name: string): 'photoreal' | 'pse
   if (value === undefined) return undefined;
   if (value === 'photoreal' || value === 'pseudoreal' || value === 'anime') return value;
   throw new HttpError(400, `invalid ${name}`);
+}
+
+function parseImageStyle(value: string | undefined): ImageStyle | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'real') return 'photoreal';
+  if (value === 'photoreal' || value === 'anime') return value;
+  throw new HttpError(400, 'invalid style');
 }
 
 function mediaFilename(cmd: 'video', extension: string): string {
@@ -820,7 +827,7 @@ async function runCommand(
 
   if (cmd === 'image') {
     const prompt = requiredString(args, 'prompt', 8000);
-    const style = parseStyle(optionalString(args, 'style', 32), 'style');
+    const style = parseImageStyle(optionalString(args, 'style', 32));
     if (!deps.image) toolUnavailable(cmd);
     let result: ImageResult;
     try {
@@ -948,6 +955,8 @@ async function runCommand(
     if (!deps.luma && !deps.events) throw new HttpError(503, 'luma is not configured');
     const context = optionalString(args, 'context', 4000)?.trim() || undefined;
     const people = optionalString(args, 'people', 2000)?.trim() || undefined;
+    const location = optionalString(args, 'location', 500)?.trim() || undefined;
+    const time = optionalString(args, 'time', 200)?.trim() || undefined;
     const allowAutoRetrieve =
       args.allowAutoRetrieve === undefined
         ? true
@@ -984,6 +993,8 @@ async function runCommand(
       const input: EventsCommandInput = {
         ...(context ? { context } : {}),
         ...(people ? { people } : {}),
+        ...(location ? { location } : {}),
+        ...(time ? { time } : {}),
         allowAutoRetrieve,
         scrape,
         allowWrites: true,

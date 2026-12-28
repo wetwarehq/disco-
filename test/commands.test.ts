@@ -4,7 +4,6 @@ import {
   COMMANDS,
   imageCommand,
   registerCommands,
-  rollCommand,
   rollStoryCommand,
   slashEnvelope,
   videoCommand,
@@ -17,6 +16,8 @@ describe('COMMANDS', () => {
       'ask',
       'voice',
       'roll',
+      'video',
+      'image',
       'issue',
       'research',
       'build',
@@ -37,16 +38,36 @@ describe('COMMANDS', () => {
     const voice = COMMANDS[1]!;
     expect(voice.options?.map((option) => option.name)).toEqual(['join', 'leave']);
     const roll = COMMANDS[2]!;
-    expect(roll.description).toBe('Read a scene into a branching physics story (anime/film, image/video)');
+    expect(roll.description).toBe('Read a scene into a branching physics story');
     expect(roll.options).toMatchObject([
-      { name: 'scene', type: ApplicationCommandOptionType.String },
-      { name: 'image', type: ApplicationCommandOptionType.Attachment },
-      { name: 'count', type: ApplicationCommandOptionType.Integer, min_value: 1, max_value: 8 },
+      { name: 'scene', type: ApplicationCommandOptionType.String, required: true },
     ]);
-    expect(roll.options?.find((option) => option.name === 'count')?.description).toBe(
-      'Shot prompt count (default 3)',
-    );
-    const issue = COMMANDS[3]!;
+    const video = COMMANDS[3]!;
+    expect(video.description).toBe('Generate a short video from text');
+    expect(video.options).toMatchObject([
+      { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
+      {
+        name: 'style',
+        choices: [
+          { name: 'Anime (Kling 4.5)', value: 'anime' },
+          { name: 'Pseudoreal (HappyWan)', value: 'pseudoreal' },
+          { name: 'Photoreal (Muse)', value: 'photoreal' },
+        ],
+      },
+    ]);
+    const image = COMMANDS[4]!;
+    expect(image.description).toBe('Write a Midjourney prompt from text');
+    expect(image.options).toMatchObject([
+      { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
+      {
+        name: 'style',
+        choices: [
+          { name: 'Anime', value: 'anime' },
+          { name: 'Real', value: 'photoreal' },
+        ],
+      },
+    ]);
+    const issue = COMMANDS[5]!;
     expect(issue.options?.map((option) => option.name)).toEqual([
       'create', 'comment', 'view', 'search', 'update', 'archive',
     ]);
@@ -96,7 +117,7 @@ describe('COMMANDS', () => {
     expect(view.options).toMatchObject([
       { name: 'issue', type: ApplicationCommandOptionType.String, required: true },
     ]);
-    expect(COMMANDS[4]!.options).toMatchObject([
+    expect(COMMANDS[6]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
       {
         name: 'mode',
@@ -118,7 +139,7 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    expect(COMMANDS[5]!.options).toMatchObject([
+    expect(COMMANDS[7]!.options).toMatchObject([
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
       { name: 'repo', type: ApplicationCommandOptionType.String },
       {
@@ -131,16 +152,18 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    expect(COMMANDS[6]!.options).toMatchObject([
+    expect(COMMANDS[8]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
       { name: 'target', type: ApplicationCommandOptionType.String, max_length: 1000 },
       { name: 'data', type: ApplicationCommandOptionType.Attachment },
     ]);
-    expect(COMMANDS[7]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
-    expect(COMMANDS[8]!.options?.map((option) => option.name)).toEqual(['pay', 'invest', 'retrieve', 'balance', 'receive', 'connect', 'status', 'disconnect']);
-    expect(COMMANDS[9]!.options).toMatchObject([
+    expect(COMMANDS[9]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
+    expect(COMMANDS[10]!.options?.map((option) => option.name)).toEqual(['pay', 'invest', 'retrieve', 'balance', 'receive', 'connect', 'status', 'disconnect']);
+    expect(COMMANDS[11]!.options).toMatchObject([
       { name: 'context', type: ApplicationCommandOptionType.String, max_length: 4000 },
       { name: 'people', type: ApplicationCommandOptionType.String, max_length: 2000 },
+      { name: 'location', type: ApplicationCommandOptionType.String, max_length: 500 },
+      { name: 'time', type: ApplicationCommandOptionType.String, max_length: 200 },
     ]);
     expect(ISSUE_ID.test('WET-198')).toBe(true);
     expect(ISSUE_ID.test('wet198')).toBe(false);
@@ -155,7 +178,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(14);
+    expect(registrar.create).toHaveBeenCalledTimes(16);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -165,7 +188,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(14);
+    expect(create).toHaveBeenCalledTimes(16);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -184,8 +207,8 @@ describe('registerCommands', () => {
           ['old-flip', { id: 'old-flip', name: 'flip' }],
           ['old-join', { id: 'old-join', name: 'join' }],
           ['old-leave', { id: 'old-leave', name: 'leave' }],
-          ['old-image', { id: 'old-image', name: 'image' }],
-          ['old-video', { id: 'old-video', name: 'video' }],
+          ['active-image', { id: 'active-image', name: 'image' }],
+          ['active-video', { id: 'active-video', name: 'video' }],
           ['old-explain', { id: 'old-explain', name: 'explain' }],
           ['old-confirm', { id: 'old-confirm', name: 'confirm' }],
           ['old-check', { id: 'old-check', name: 'check' }],
@@ -206,8 +229,6 @@ describe('registerCommands', () => {
       ['old-flip'],
       ['old-join'],
       ['old-leave'],
-      ['old-image'],
-      ['old-video'],
       ['old-explain'],
       ['old-confirm'],
       ['old-check'],
@@ -215,26 +236,7 @@ describe('registerCommands', () => {
       ['old-recurse'],
       ['old-memory'],
     ]);
-    expect(create).toHaveBeenCalledTimes(14);
-  });
-});
-
-describe('rollCommand', () => {
-  it('parses a Discord user mention before the alias', () => {
-    expect(rollCommand('<@123> roll-images cat')).toBe('cat');
-  });
-
-  it('accepts an alias without text', () => {
-    expect(rollCommand('<@123> roll-images')).toBe('');
-  });
-
-  it('matches case-insensitively', () => {
-    expect(rollCommand('<@123> ROLL-IMAGES night sky')).toBe('night sky');
-  });
-
-  it('returns null for other commands', () => {
-    expect(rollCommand('<@123> join')).toBeNull();
-    expect(rollCommand('<@123>, roll-images cat')).toBe('cat');
+    expect(create).toHaveBeenCalledTimes(16);
   });
 });
 
@@ -266,11 +268,14 @@ describe('videoCommand', () => {
 });
 
 describe('imageCommand', () => {
-  it('parses an image alias and optional style prefix', () => {
+  it('parses real as photoreal and treats pseudoreal as ordinary prompt text', () => {
     expect(imageCommand('<@123> image a red fox')).toEqual({ text: 'a red fox' });
-    expect(imageCommand('<@!123> IMAGE pseudoreal: a glass forest')).toEqual({
+    expect(imageCommand('<@!123> IMAGE real: a glass forest')).toEqual({
       text: 'a glass forest',
-      style: 'pseudoreal',
+      style: 'photoreal',
+    });
+    expect(imageCommand('<@123> image pseudoreal: a glass forest')).toEqual({
+      text: 'pseudoreal: a glass forest',
     });
   });
 

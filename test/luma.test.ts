@@ -275,12 +275,12 @@ describe('Config, commands, /hook, and /webhooks/luma', () => {
     server = null;
   });
 
-  it('registers simplified /events command with context & people and validates integrations.luma', () => {
+  it('registers simplified /events command with context, people, location & time and validates integrations.luma', () => {
     const eventsCmd = COMMANDS.find((c) => c.name === 'events');
     expect(eventsCmd).toBeDefined();
     expect(COMMANDS.find((c) => c.name === 'event')).toBeUndefined();
     const optionNames = (eventsCmd?.options ?? []).map((o) => o.name);
-    expect(optionNames).toEqual(['context', 'people']);
+    expect(optionNames).toEqual(['context', 'people', 'location', 'time']);
 
     const fleet = parseFleet({
       bots: [{ name: 'disco', tokenEnv: 'DISCORD_TOKEN_DISCO', role: 'r', channels: [] }],

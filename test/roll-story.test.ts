@@ -7,7 +7,6 @@ import {
   nextHinge,
   parseRollHeading,
   rollChoiceBits,
-  shotPromptsFor,
   type RollTraceEvent,
 } from '../src/tools/roll-story.js';
 import {
@@ -654,7 +653,7 @@ describe('roll story sessions', () => {
     }
   });
 
-  it('uses cast names, staged sluglines, and places in the screenplay and shot prompts', async () => {
+  it('uses cast names, staged sluglines, and places in the screenplay', async () => {
     const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
     state.bodies = [{ id: bodyId, name: 'ball' }, { id: 'block-body', name: 'block' }];
     const observedBodies = state.observe.bodies as Record<string, Record<string, unknown>>;
@@ -674,7 +673,6 @@ describe('roll story sessions', () => {
     };
 
     const incipit = incipitFor(state, undefined, undefined, staging);
-    const prompts = shotPromptsFor(state, 3, staging);
 
     expect(incipit).toContain('INT. MOON BASE — NIGHT\n\nMara finds her way home.');
     expect(incipit).toContain('The MARA (copper sphere) — a careful thief');
@@ -683,8 +681,6 @@ describe('roll story sessions', () => {
     expect(incipitFor(state, undefined, undefined, { ...staging, interior: false })).toContain(
       'EXT. MOON BASE — NIGHT',
     );
-    expect(prompts[0]).toContain('a copper mara, a careful thief');
-    expect(prompts[0]).toContain('moon base, wooden floor');
 
     const sphereState: WaterRollResult = {
       ...state,
@@ -700,7 +696,7 @@ describe('roll story sessions', () => {
     );
   });
 
-  it('disambiguates shared cast names throughout collision screenplay and prompts', async () => {
+  it('disambiguates shared cast names throughout collision screenplay', async () => {
     const state = await makeWater()({ scene: 'Two boxes collide.', rewrites: [] });
     state.body = { ...state.body, name: 'box1', material: 'steel' };
     state.bodies = [{ id: bodyId, name: 'box1' }, { id: 'box-two', name: 'box2' }];
@@ -717,11 +713,9 @@ describe('roll story sessions', () => {
     };
 
     const incipit = incipitFor(state, undefined, undefined, staging);
-    const prompts = shotPromptsFor(state, 3, staging);
 
     expect(incipit).toContain('The DECOYS 1 (steel sphere)');
     expect(incipit).toContain('The decoys 1 strikes decoys 2.');
-    expect(prompts[0]).toContain('decoys 1');
   });
 
   it('strips one leading article from cast names and falls back to the body noun', async () => {
@@ -748,17 +742,14 @@ describe('roll story sessions', () => {
     expect(incipitFor(state, undefined, undefined, fallback)).toContain('The BALL (copper sphere)');
   });
 
-  it('uses the deterministic narrator fallback and generates shot prompts without a model call', async () => {
+  it('uses the deterministic narrator fallback without a model call', async () => {
     const narrate = vi.fn().mockRejectedValue(new Error('unavailable'));
     const roll = service({ narrate });
-    const started = await roll.start('reader', 'A ball moves.', 3);
+    const started = await roll.start('reader', 'A ball moves.');
     expect(started.status).toBe('started');
     if (started.status !== 'started') return;
     expect(started.beat.chapter).toBe(`You read the scene. It was worth 0 bits. The engine wrote universe ${started.beat.universe_id.slice(7, 19)}.`);
-    expect(started.beat.prompts).toHaveLength(3);
-    expect(started.beat.prompts[0]).toContain('cinematic film still, wide launch, a copper ball, wooden floor');
-    expect(started.beat.prompts[0]).toContain('--ar 239:100 --raw');
-    expect(started.beat.prompts[0]).not.toMatch(/\b\d+(?:\.\d+)?\s*(?:kg|m\/s|N\/m|degrees?|J\b)\b/i);
+    expect(started.beat).not.toHaveProperty('prompts');
     expect(started.beat.bits).toBe(0);
     expect(started.beat.totalBits).toBe(0);
 
@@ -776,20 +767,17 @@ describe('roll story sessions', () => {
     expect(rollChoiceBits([{ value: 1, universe_id: 'one' }, { value: 2, universe_id: 'one' }])).toBe(0);
     const started = await roll.start('reader', 'A ball moves.');
     if (started.status !== 'started') throw new Error('expected a started session');
-    expect(started.beat.prompts).toHaveLength(3);
     const chosen = await roll.choose(started.sessionId, 'reader', 0);
     expect(chosen.status).toBe('beat');
     if (chosen.status !== 'beat') return;
     expect(chosen.beat.chapter).toContain('It was worth 0 bits.');
   });
 
-  it('caps deterministic shot prompts at the requested count', async () => {
+  it('keeps Director sampling internal without emitting shot prompts', async () => {
     const roll = service();
-    const started = await roll.start('reader', 'A ball moves.', 2);
+    const started = await roll.start('reader', 'A ball moves.');
     if (started.status !== 'started') throw new Error('expected a started session');
-    expect(started.beat.prompts).toHaveLength(2);
-    expect(started.beat.prompts[0]).toContain('wide launch, a copper ball, wooden floor');
-    expect(started.beat.prompts[1]).toContain('crane up apex, a copper ball, wooden floor');
+    expect(started.beat).not.toHaveProperty('prompts');
     expect(roll.trace(started.sessionId)?.some((e) => e.kind === 'director')).toBe(true);
   });
 
@@ -800,6 +788,8 @@ describe('roll story sessions', () => {
     const stopped = await roll.choose(started.sessionId, 'reader', 'stop');
     expect(stopped.status).toBe('closed');
     if (stopped.status !== 'closed') return;
+    expect(stopped.closing).not.toHaveProperty('prompts');
+    expect(stopped.closing.markdown).not.toContain('### Shot prompts');
     expect(stopped.closing.content).toContain('Path:');
     expect(stopped.closing.content).toContain('Reader bits: 0');
     expect(stopped.closing.content).toContain('rule decided the rest');
@@ -1082,33 +1072,4 @@ describe('roll story sessions', () => {
     await roll.choose('roll-session', 'reader', 'stop');
   });
 
-  it('formats shotPromptsFor across anime, pseudoreal, photoreal and image/video mediums and carries them to closing', async () => {
-    const state = await makeWater()({ scene: 'A ball moves.', rewrites: [] });
-
-    const animeImage = shotPromptsFor(state, 1, undefined, 'anime', 'image')[0]!;
-    expect(animeImage).toContain('anime keyframe still');
-    expect(animeImage).toContain('--niji --ar 16:9');
-
-    const pseudorealImage = shotPromptsFor(state, 1, undefined, 'pseudoreal', 'image')[0]!;
-    expect(pseudorealImage).toContain('stylised pseudoreal film frame');
-    expect(pseudorealImage).toContain('--ar 16:9');
-
-    const photorealVideo = shotPromptsFor(state, 1, undefined, 'photoreal', 'video')[0]!;
-    expect(photorealVideo).toContain('cinematic live-action film shot');
-    expect(photorealVideo).not.toContain('--ar');
-    expect(photorealVideo).not.toContain('--style');
-
-    const roll = service();
-    const started = await roll.start('reader', 'A ball moves.', 2, { style: 'anime', medium: 'video' });
-    expect(started.status).toBe('started');
-    if (started.status !== 'started') return;
-    expect(started.beat.prompts[0]).toContain('2D anime animation cut');
-    expect(started.beat.prompts[0]).not.toContain('--niji');
-    const stopped = await roll.choose(started.sessionId, 'reader', 'stop');
-    expect(stopped.status).toBe('closed');
-    if (stopped.status === 'closed') {
-      expect(stopped.closing.style).toBe('anime');
-      expect(stopped.closing.medium).toBe('video');
-    }
-  });
 });

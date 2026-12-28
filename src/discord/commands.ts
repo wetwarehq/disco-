@@ -1,5 +1,6 @@
 import { SlashCommandBuilder, type ApplicationCommandDataResolvable } from 'discord.js';
 import type { Envelope } from '../envelope.js';
+import type { ImageStyle } from '../tools/image.js';
 import type { VideoStyle } from '../tools/video.js';
 
 const RETIRED_COMMANDS = new Set([
@@ -11,8 +12,6 @@ const RETIRED_COMMANDS = new Set([
   'comment',
   'join',
   'leave',
-  'image',
-  'video',
   'explain',
   'confirm',
   'check',
@@ -35,10 +34,35 @@ export const COMMANDS = [
     .addSubcommand((subcommand) => subcommand.setName('leave').setDescription('Leave the voice channel')),
   new SlashCommandBuilder()
     .setName('roll')
-    .setDescription('Read a scene into a branching physics story (anime/film, image/video)')
-    .addStringOption((option) => option.setName('scene').setDescription('A scene for the physics engine'))
-    .addAttachmentOption((option) => option.setName('image').setDescription('An optional image for image-only fallback'))
-    .addIntegerOption((option) => option.setName('count').setDescription('Shot prompt count (default 3)').setMinValue(1).setMaxValue(8)),
+    .setDescription('Read a scene into a branching physics story')
+    .addStringOption((option) => option.setName('scene').setDescription('A scene for the physics engine').setRequired(true)),
+  new SlashCommandBuilder()
+    .setName('video')
+    .setDescription('Generate a short video from text')
+    .addStringOption((option) => option.setName('prompt').setDescription('What should happen in the video?').setRequired(true))
+    .addStringOption((option) =>
+      option
+        .setName('style')
+        .setDescription('Video style')
+        .addChoices(
+          { name: 'Anime (Kling 4.5)', value: 'anime' },
+          { name: 'Pseudoreal (HappyWan)', value: 'pseudoreal' },
+          { name: 'Photoreal (Muse)', value: 'photoreal' },
+        ),
+    ),
+  new SlashCommandBuilder()
+    .setName('image')
+    .setDescription('Write a Midjourney prompt from text')
+    .addStringOption((option) => option.setName('prompt').setDescription('Describe the image').setRequired(true))
+    .addStringOption((option) =>
+      option
+        .setName('style')
+        .setDescription('Image style')
+        .addChoices(
+          { name: 'Anime', value: 'anime' },
+          { name: 'Real', value: 'photoreal' },
+        ),
+    ),
   new SlashCommandBuilder()
     .setName('issue')
     .setDescription('Create, read, comment on, and update Linear issues')
@@ -245,6 +269,18 @@ export const COMMANDS = [
         .setName('people')
         .setDescription('Social handles, profile URLs, names, or emails to scrape & join')
         .setMaxLength(2000),
+    )
+    .addStringOption((o) =>
+      o
+        .setName('location')
+        .setDescription('Venue, address, or meeting URL (optional)')
+        .setMaxLength(500),
+    )
+    .addStringOption((o) =>
+      o
+        .setName('time')
+        .setDescription('When the event starts (e.g. "now", "tomorrow 6pm", or ISO 8601)')
+        .setMaxLength(200),
     ),
   new SlashCommandBuilder()
     .setName('emote')
@@ -380,12 +416,6 @@ export function stripMentions(raw: string): string {
   return raw.replace(/<@[!&]?\d+>[\s,:;.!-]*/g, ' ').trim();
 }
 
-export function rollCommand(rawContent: string): string | null {
-  const content = stripMentions(rawContent);
-  const match = /^roll-images\b\s*([\s\S]*)$/i.exec(content);
-  return match?.[1] ?? null;
-}
-
 export function rollStoryCommand(rawContent: string): string | null {
   const content = stripMentions(rawContent);
   const match = /^roll(?!-images)\b\s*([\s\S]*)$/i.exec(content);
@@ -402,14 +432,17 @@ export function videoCommand(rawContent: string): { text: string; style?: VideoS
   return { text: prefixed[2] ?? '', style: prefixed[1]!.toLowerCase() as VideoStyle };
 }
 
-export function imageCommand(rawContent: string): { text: string; style?: VideoStyle } | null {
+export function imageCommand(rawContent: string): { text: string; style?: ImageStyle } | null {
   const content = stripMentions(rawContent);
   const match = /^image\b\s*([\s\S]*)$/i.exec(content);
   if (!match) return null;
   const remainder = match[1] ?? '';
-  const prefixed = /^(photoreal|pseudoreal|anime)\s*:\s*([\s\S]*)$/i.exec(remainder);
+  const prefixed = /^(photoreal|real|anime)\s*:\s*([\s\S]*)$/i.exec(remainder);
   if (!prefixed) return { text: remainder };
-  return { text: prefixed[2] ?? '', style: prefixed[1]!.toLowerCase() as VideoStyle };
+  return {
+    text: prefixed[2] ?? '',
+    style: prefixed[1]!.toLowerCase() === 'anime' ? 'anime' : 'photoreal',
+  };
 }
 
 export function slashEnvelope(

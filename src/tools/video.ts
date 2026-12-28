@@ -3,6 +3,11 @@ import { generateOpenArt, hasOpenArtCredentials, type OpenArtOpts } from './open
 
 export type VideoStyle = 'photoreal' | 'pseudoreal' | 'anime';
 
+export const VIDEO_PRODUCER_TEMPERATURE: Partial<Record<VideoStyle, number>> = {
+  pseudoreal: 1,
+  photoreal: 0.2,
+};
+
 export interface VideoInput {
   text: string;
   style?: VideoStyle;
@@ -48,7 +53,7 @@ const OPENROUTER_VIDEO_PREFIX = 'https://openrouter.ai/api/v1/videos/';
 const KLING_SUBMIT_URL = 'https://api-singapore.klingai.com/text-to-video/';
 const KLING_TASKS_URL = 'https://api-singapore.klingai.com/tasks';
 export const VIDEO_PRODUCER_SYSTEM_PROMPT =
-  'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (stylised CG, game-like or painterly, between real and cartoon), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}';
+  'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (looks like real camera footage, but one impossible event happens in it and the shot treats it as ordinary: real lenses, light, physics and textures; never CGI, 3D render, painterly or game-like), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}';
 const VALID_STYLES: readonly VideoStyle[] = ['photoreal', 'pseudoreal', 'anime'];
 const VALID_ASPECT_RATIOS = ['16:9', '9:16', '1:1'] as const;
 
@@ -129,14 +134,17 @@ async function jsonResponse(response: Response, provider: string): Promise<JsonO
 }
 
 async function produce(input: VideoInput, opts: VideoOpts): Promise<VideoJob> {
+  const userText = isVideoStyle(input.style) ? `${input.text}\n\nStyle: ${input.style}.` : input.text;
+  const temperature = isVideoStyle(input.style) ? VIDEO_PRODUCER_TEMPERATURE[input.style] : undefined;
   const response = await (opts.fetchFn ?? fetch)(OPENROUTER_CHAT_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.apiKey}` },
     body: JSON.stringify({
       model: opts.models.producer.replace(/^openrouter\//, ''),
+      ...(temperature !== undefined ? { temperature } : {}),
       messages: [
         { role: 'system', content: VIDEO_PRODUCER_SYSTEM_PROMPT },
-        { role: 'user', content: input.text },
+        { role: 'user', content: userText },
       ],
     }),
     redirect: 'error',

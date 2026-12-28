@@ -49,12 +49,65 @@ describe('Scene Generation Glossaries invariants', () => {
           expect(entryIds.size).toBe(knob.entries.length);
           for (const entry of knob.entries) {
             expect(entry.promptCue.length).toBeGreaterThan(0);
-            expect(entry.promptCue.length).toBeLessThanOrEqual(52);
+            expect(entry.promptCue.length).toBeLessThanOrEqual(style === 'pseudoreal' ? 80 : 52);
             expect(entry.promptCue).not.toMatch(SI_LEAK_RE);
           }
         }
       }
     }
+  });
+
+  it('defines pseudoreal overlays as photoreal footage with one surreal event', () => {
+    expect(STYLE_OVERLAY_GLOSSARY.pseudoreal).toEqual([
+      {
+        id: 'magritte-daylight',
+        label: 'Magritte daylight',
+        promptCue: 'photoreal 35mm still, calm daylight, one impossible event treated as ordinary',
+        styles: ['pseudoreal'],
+      },
+      {
+        id: 'in-camera-practical',
+        label: 'in-camera practical',
+        promptCue: 'in-camera practical effects, real objects behaving impossibly',
+        styles: ['pseudoreal'],
+      },
+      {
+        id: 'documentary-anomaly',
+        label: 'documentary anomaly',
+        promptCue: 'handheld documentary footage of an impossible event, Kodak Portra',
+        styles: ['pseudoreal'],
+      },
+      {
+        id: 'deadpan-surreal',
+        label: 'deadpan surreal',
+        promptCue: 'deadpan live-action framing, surreal event in a mundane location',
+        styles: ['pseudoreal'],
+      },
+      {
+        id: 'sodium-uncanny',
+        label: 'sodium-vapour uncanny',
+        promptCue: 'photoreal night cinematography, sodium-vapour light, uncanny event',
+        styles: ['pseudoreal'],
+      },
+      {
+        id: 'crewdson-tableau',
+        label: 'Crewdson tableau',
+        promptCue: 'staged large-format photograph, cinematic dusk light, frozen surreal moment',
+        styles: ['pseudoreal'],
+      },
+      {
+        id: 'impossible-weather',
+        label: 'impossible weather',
+        promptCue: 'real location, impossible weather event, natural lens flare',
+        styles: ['pseudoreal'],
+      },
+      {
+        id: 'gravity-slip',
+        label: 'gravity slip',
+        promptCue: 'photoreal slow motion, objects defying gravity, real physics everywhere else',
+        styles: ['pseudoreal'],
+      },
+    ]);
   });
 
   it('gates anime palette and lens cues away from live-action film-stock phrasing', () => {

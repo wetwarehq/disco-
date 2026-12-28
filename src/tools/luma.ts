@@ -197,9 +197,12 @@ function formatOffset(minutes: number): string {
  * Normalizes an ISO 8601 datetime or local `YYYY-MM-DD HH:MM` string into an ISO 8601
  * string with explicit offset suitable for Luma's `start_at` / `end_at` fields.
  */
-export function normalizeLumaDateTime(raw: string, timezone: string): string {
+export function normalizeLumaDateTime(raw: string, timezone: string, now: Date = new Date()): string {
   const trimmed = raw.trim();
   if (!trimmed) throw new LumaResolveError('Date/time must not be empty.');
+  if (/^(?:right\s+)?now$/i.test(trimmed)) {
+    return now.toISOString();
+  }
 
   const explicitTz = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)(Z|[+-]\d{2}:\d{2})$/i.exec(
     trimmed,
