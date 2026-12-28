@@ -92,6 +92,18 @@ describe('Formal Concept Analysis', () => {
     });
   });
 
+  it('reports incomplete exploration when the step budget is exhausted', () => {
+    const initial: FormalContext = {
+      objects: ['known', 'other'],
+      attributes: ['a', 'b'],
+      incidence: { known: ['a', 'b'], other: [] },
+    };
+    const result = exploreAttributes(initial, () => ({ accept: true }), 1);
+    expect(result.steps).toBe(1);
+    expect(result.accepted).toHaveLength(1);
+    expect(result.complete).toBe(false);
+  });
+
   it('rejects counterexamples that do not violate the implication', () => {
     const initial: FormalContext = {
       objects: ['known'],

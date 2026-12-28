@@ -157,6 +157,17 @@ export function runCommand() {
     }
   });
 
+  it('returns only accepted FCA implications when the step budget is exhausted', async () => {
+    const { dir, module } = await analyzeSource(spuriousSource);
+    try {
+      const result = await runCegarLoop({ module, maxFcaSteps: 0 });
+      expect(result.fcaComplete).toBe(false);
+      expect(result.implications).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('measures only unresolved findings after converging across real and spurious files', async () => {
     const { dir, module } = await analyzeFiles({
       'real-module.ts': `import { execFile } from 'node:child_process';

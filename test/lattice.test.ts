@@ -203,6 +203,8 @@ deploy_all() {
       );
       expect(refinedTools).toHaveProperty('lattice_abstraction_loss');
       expect(refinedTools).toHaveProperty('lattice_refinements');
+      const refinements = await refinedTools.lattice_refinements!.execute({});
+      expect(refinements).toContain(`"fcaComplete": ${cegar.fcaComplete}`);
 
       // Break the cycle and verify diffLattice + DAH root change
       await writeFile(

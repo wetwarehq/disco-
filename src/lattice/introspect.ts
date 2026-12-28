@@ -309,6 +309,7 @@ export function latticeTools(
             symbolScopedFiles: cegar.abstraction.symbolScopedFiles,
             suppressed: analysis.refinement.suppressed,
             implications: cegar.implications,
+            fcaComplete: cegar.fcaComplete,
             traceRoot: cegar.traceRoot,
           }, null, 2), MAX_TOOL_OUTPUT);
         },

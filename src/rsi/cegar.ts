@@ -77,6 +77,7 @@ export async function runCegarLoop(opts: {
   module: ModuleOp;
   abstraction?: AbstractionConfig;
   maxRounds?: number;
+  maxFcaSteps?: number;
   oracle?: Oracle;
 }): Promise<CegarResult> {
   const coarse = analyzeModule(opts.module, COARSE_ABSTRACTION);
@@ -159,7 +160,7 @@ export async function runCegarLoop(opts: {
   const flaggedContext = latticeFcaContext(opts.module, coarse, analysis, flagged);
   const allFiles = opts.module.files.filter((file) => !file.path.startsWith('test/') && !file.path.endsWith('.test.ts')).map((file) => file.path);
   const fullContext = latticeFcaContext(opts.module, coarse, analysis, allFiles);
-  const fca = exploreAttributes(flaggedContext, fullContextCritic(fullContext));
+  const fca = exploreAttributes(flaggedContext, fullContextCritic(fullContext), opts.maxFcaSteps ?? 32);
 
   return {
     status,
@@ -171,7 +172,7 @@ export async function runCegarLoop(opts: {
     real,
     spurious,
     traceRoot,
-    implications: fca.implications,
+    implications: fca.complete ? fca.implications : fca.accepted,
     fcaComplete: fca.complete,
   };
 }
