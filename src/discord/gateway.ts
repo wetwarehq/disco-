@@ -1760,6 +1760,8 @@ export class BotClient {
 
     const context = interaction.options.getString('context')?.trim() || undefined;
     const people = interaction.options.getString('people')?.trim() || undefined;
+    const location = interaction.options.getString('location')?.trim() || undefined;
+    const time = interaction.options.getString('time')?.trim() || undefined;
 
     await interaction.deferReply();
 
@@ -1837,6 +1839,8 @@ export class BotClient {
       const input: EventsCommandInput = {
         ...(context ? { context } : {}),
         ...(people ? { people } : {}),
+        ...(location ? { location } : {}),
+        ...(time ? { time } : {}),
         allowAutoRetrieve: true,
         scrape: true,
         allowWrites: Boolean(interaction.guildId),

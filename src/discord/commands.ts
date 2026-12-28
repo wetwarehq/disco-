@@ -245,6 +245,18 @@ export const COMMANDS = [
         .setName('people')
         .setDescription('Social handles, profile URLs, names, or emails to scrape & join')
         .setMaxLength(2000),
+    )
+    .addStringOption((o) =>
+      o
+        .setName('location')
+        .setDescription('Venue, address, or meeting URL (optional)')
+        .setMaxLength(500),
+    )
+    .addStringOption((o) =>
+      o
+        .setName('time')
+        .setDescription('When the event starts (e.g. "now", "tomorrow 6pm", or ISO 8601)')
+        .setMaxLength(200),
     ),
   new SlashCommandBuilder()
     .setName('emote')
