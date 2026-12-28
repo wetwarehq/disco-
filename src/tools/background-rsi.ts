@@ -1,0 +1,434 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import type { RecurseSource, RecurseService, RecurseThread } from './recurse.js';
+import type { ImproveService, ImproveSnapshot, ImproveThread } from './improve.js';
+import type { AbstractionConfig } from '../lattice/abstraction.js';
+import type { Envelope } from '../envelope.js';
+
+type Row = Record<string, unknown>;
+
+export interface BackgroundRsiConfig {
+  enabled?: boolean;
+  repos?: string[];
+  intervalMinutes?: number;
+  autoApply?: boolean;
+  lossThreshold?: number;
+  maxRefinementRounds?: number;
+  velocityWindowTicks?: number;
+  stallTicks?: number;
+  cooldownMinutes?: number;
+  maxPrsPerDay?: number;
+  recurse?: { enabled?: boolean; source?: RecurseSource };
+}
+
+export interface BackgroundRsiDeps {
+  improve: Pick<ImproveService, 'snapshot' | 'run' | 'preflight' | 'resolveRepo'>;
+  recurse?: Pick<RecurseService, 'start' | 'preflight'> | null;
+  openImproveThread?: (
+    channelId: string,
+    name: string,
+    header: string,
+    spec: string,
+    mlir: string,
+  ) => Promise<ImproveThread>;
+  openRecurseThread?: (
+    channelId: string,
+    name: string,
+    header: string,
+    spec: string,
+  ) => Promise<RecurseThread>;
+  channelId?: string;
+  botName: string;
+  dbPath: string;
+  config: BackgroundRsiConfig;
+  now?: () => number;
+  log?: (message: string, extra: Record<string, unknown>) => void;
+}
+
+interface StoredSnapshot {
+  repo: string;
+  at: number;
+  sourceRoot: string;
+  dahRoot: string;
+  loss: number;
+  real: number;
+  spurious: number;
+  cycles: number;
+  files: number;
+  lines: number;
+}
+
+interface StoredAction {
+  repo: string;
+  at: number;
+  kind: 'apply' | 'recurse';
+  sourceRoot: string;
+  status: string;
+  detail: string;
+}
+
+interface StoredAbstraction {
+  generation: number;
+  symbolScopedFiles: string[];
+}
+
+type VelocityPhase = 'warming' | 'growing' | 'stalling';
+
+function snapshotFromRow(row: Row): StoredSnapshot {
+  return {
+    repo: String(row.repo),
+    at: Number(row.at),
+    sourceRoot: String(row.source_root),
+    dahRoot: String(row.dah_root),
+    loss: Number(row.loss),
+    real: Number(row.real),
+    spurious: Number(row.spurious),
+    cycles: Number(row.cycles),
+    files: Number(row.files),
+    lines: Number(row.lines),
+  };
+}
+
+function actionFromRow(row: Row): StoredAction {
+  return {
+    repo: String(row.repo),
+    at: Number(row.at),
+    kind: row.kind as StoredAction['kind'],
+    sourceRoot: String(row.source_root),
+    status: String(row.status),
+    detail: String(row.detail),
+  };
+}
+
+function abstractionFromRow(row: Row | undefined): StoredAbstraction {
+  if (!row) return { generation: 0, symbolScopedFiles: [] };
+  try {
+    const parsed = JSON.parse(String(row.files_json)) as unknown;
+    return {
+      generation: Number(row.generation),
+      symbolScopedFiles: Array.isArray(parsed)
+        ? [...new Set(parsed.filter((file): file is string => typeof file === 'string'))].sort()
+        : [],
+    };
+  } catch {
+    return { generation: Number(row.generation) || 0, symbolScopedFiles: [] };
+  }
+}
+
+function isBusy(result: unknown): boolean {
+  return typeof result === 'object' && result !== null && 'status' in result && result.status === 'busy';
+}
+
+export class BackgroundRsiService {
+  private readonly db: DatabaseSync;
+  private readonly now: () => number;
+  private readonly enabled: boolean;
+  private readonly autoApply: boolean;
+  private readonly repos: string[];
+  private readonly intervalMinutes: number;
+  private readonly lossThreshold: number;
+  private readonly maxRefinementRounds: number;
+  private readonly velocityWindowTicks: number;
+  private readonly stallTicks: number;
+  private readonly cooldownMinutes: number;
+  private readonly maxPrsPerDay: number;
+  private readonly recurseEnabled: boolean;
+  private readonly recurseSource: RecurseSource;
+  private inFlight: Promise<void> | null = null;
+  private firstTimer: NodeJS.Timeout | null = null;
+  private intervalTimer: NodeJS.Timeout | null = null;
+  private readonly decisions = new Map<string, string>();
+
+  constructor(private readonly deps: BackgroundRsiDeps) {
+    this.db = new DatabaseSync(deps.dbPath);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS snapshots (
+        id TEXT PRIMARY KEY,
+        repo TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        source_root TEXT NOT NULL,
+        dah_root TEXT NOT NULL,
+        loss REAL NOT NULL,
+        real INTEGER NOT NULL,
+        spurious INTEGER NOT NULL,
+        cycles INTEGER NOT NULL,
+        files INTEGER NOT NULL,
+        lines INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_rsi_snapshots_repo_at ON snapshots (repo, at DESC);
+      CREATE TABLE IF NOT EXISTS abstractions (
+        repo TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL,
+        files_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS actions (
+        id TEXT PRIMARY KEY,
+        repo TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('apply', 'recurse')),
+        source_root TEXT NOT NULL,
+        status TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        UNIQUE (repo, kind, source_root)
+      );
+      CREATE INDEX IF NOT EXISTS idx_rsi_actions_repo_at ON actions (repo, at DESC);
+    `);
+    this.now = deps.now ?? Date.now;
+    this.enabled = deps.config.enabled ?? true;
+    this.autoApply = deps.config.autoApply ?? true;
+    this.repos = [...new Set(deps.config.repos ?? [deps.improve.resolveRepo()])];
+    this.intervalMinutes = deps.config.intervalMinutes ?? 60;
+    this.lossThreshold = deps.config.lossThreshold ?? 0.25;
+    this.maxRefinementRounds = deps.config.maxRefinementRounds ?? 4;
+    this.velocityWindowTicks = deps.config.velocityWindowTicks ?? 6;
+    this.stallTicks = deps.config.stallTicks ?? 3;
+    this.cooldownMinutes = deps.config.cooldownMinutes ?? 360;
+    this.maxPrsPerDay = deps.config.maxPrsPerDay ?? 1;
+    this.recurseEnabled = deps.config.recurse?.enabled ?? true;
+    this.recurseSource = deps.config.recurse?.source ?? 'agora';
+  }
+
+  start(): void {
+    if (!this.enabled || this.firstTimer || this.intervalTimer) return;
+    this.firstTimer = setTimeout(() => {
+      this.firstTimer = null;
+      void this.tick();
+      this.intervalTimer = setInterval(() => void this.tick(), this.intervalMinutes * 60_000);
+      this.intervalTimer.unref();
+    }, 60_000);
+    this.firstTimer.unref();
+  }
+
+  tick(): Promise<void> {
+    if (this.inFlight) return this.inFlight;
+    const running = this.runTick();
+    this.inFlight = running;
+    void running.finally(() => {
+      if (this.inFlight === running) this.inFlight = null;
+    });
+    return running;
+  }
+
+  private async runTick(): Promise<void> {
+    for (const repo of this.repos) {
+      try {
+        await this.tickRepo(repo);
+      } catch (error) {
+        this.decisions.set(repo, 'error');
+        this.deps.log?.('background RSI repo tick failed', {
+          repo,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  private storedAbstraction(repo: string): StoredAbstraction {
+    const row = this.db.prepare('SELECT generation, files_json FROM abstractions WHERE repo = ?').get(repo) as Row | undefined;
+    return abstractionFromRow(row);
+  }
+
+  private saveAbstraction(repo: string, abstraction: AbstractionConfig): void {
+    this.db.prepare(`
+      INSERT INTO abstractions (repo, generation, files_json) VALUES (?, ?, ?)
+      ON CONFLICT(repo) DO UPDATE SET generation = excluded.generation, files_json = excluded.files_json
+    `).run(repo, abstraction.generation, JSON.stringify([...new Set(abstraction.symbolScopedFiles)].sort()));
+  }
+
+  private saveSnapshot(repo: string, at: number, snapshot: ImproveSnapshot): void {
+    this.db.prepare(`
+      INSERT INTO snapshots
+        (id, repo, at, source_root, dah_root, loss, real, spurious, cycles, files, lines)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      randomUUID(),
+      repo,
+      at,
+      snapshot.sourceRoot,
+      snapshot.dahRoot,
+      snapshot.loss.loss,
+      snapshot.real,
+      snapshot.spurious,
+      snapshot.cycles,
+      snapshot.stats.files,
+      snapshot.stats.totalLines,
+    );
+  }
+
+  private recentSnapshots(repo: string): StoredSnapshot[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM (
+        SELECT * FROM snapshots WHERE repo = ? ORDER BY at DESC, id DESC LIMIT ?
+      ) ORDER BY at ASC, id ASC
+    `).all(repo, this.velocityWindowTicks) as Row[];
+    return rows.map(snapshotFromRow);
+  }
+
+  private velocity(snapshots: StoredSnapshot[]): { phase: VelocityPhase; rootChanges: number } {
+    let rootChanges = 0;
+    for (let index = 1; index < snapshots.length; index += 1) {
+      if (snapshots[index]!.sourceRoot !== snapshots[index - 1]!.sourceRoot) rootChanges += 1;
+    }
+    if (snapshots.length < this.stallTicks) return { phase: 'warming', rootChanges };
+    const recent = snapshots.slice(-this.stallTicks);
+    if (recent.every((snapshot) => snapshot.sourceRoot === recent[0]!.sourceRoot)) {
+      return { phase: 'stalling', rootChanges };
+    }
+    return { phase: 'growing', rootChanges };
+  }
+
+  private latestAction(repo: string): StoredAction | null {
+    const row = this.db.prepare('SELECT * FROM actions WHERE repo = ? ORDER BY at DESC, id DESC LIMIT 1').get(repo) as Row | undefined;
+    return row ? actionFromRow(row) : null;
+  }
+
+  private actionsToday(repo: string, now: number): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS count FROM actions WHERE repo = ? AND at >= ?').get(repo, now - 24 * 60 * 60_000) as Row;
+    return Number(row.count);
+  }
+
+  private dedupHit(repo: string, kind: StoredAction['kind'], sourceRoot: string): boolean {
+    return this.db.prepare('SELECT 1 FROM actions WHERE repo = ? AND kind = ? AND source_root = ?').get(repo, kind, sourceRoot) !== undefined;
+  }
+
+  private saveAction(
+    repo: string,
+    at: number,
+    kind: StoredAction['kind'],
+    sourceRoot: string,
+    status: string,
+    detail: string,
+  ): void {
+    this.db.prepare(`
+      INSERT OR IGNORE INTO actions (id, repo, at, kind, source_root, status, detail)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(randomUUID(), repo, at, kind, sourceRoot, status, detail);
+  }
+
+  private async tickRepo(repo: string): Promise<void> {
+    const stored = this.storedAbstraction(repo);
+    const snapshot = await this.deps.improve.snapshot(repo, stored, this.maxRefinementRounds);
+    const at = this.now();
+    this.saveSnapshot(repo, at, snapshot);
+    this.saveAbstraction(repo, snapshot.abstraction);
+
+    const velocity = this.velocity(this.recentSnapshots(repo));
+    if (snapshot.loss.loss > this.lossThreshold) {
+      this.decisions.set(repo, 'refining');
+      this.deps.log?.('background RSI abstraction loss remains above threshold', {
+        repo,
+        loss: snapshot.loss.loss,
+        threshold: this.lossThreshold,
+      });
+      return;
+    }
+
+    const preflight = this.deps.improve.preflight(repo, 'apply');
+    if (isBusy(preflight)) {
+      this.decisions.set(repo, 'busy');
+      return;
+    }
+
+    const actionKind: StoredAction['kind'] = velocity.phase === 'stalling' ? 'recurse' : 'apply';
+    const lastAction = this.latestAction(repo);
+    const cooling = lastAction !== null && at - lastAction.at < this.cooldownMinutes * 60_000;
+    const dailyLimit = this.actionsToday(repo, at) >= this.maxPrsPerDay;
+    const dedup = this.dedupHit(repo, actionKind, snapshot.sourceRoot);
+    if (
+      !this.autoApply ||
+      !this.deps.channelId ||
+      !this.deps.openImproveThread ||
+      cooling ||
+      dailyLimit ||
+      dedup
+    ) {
+      this.decisions.set(repo, 'observing');
+      return;
+    }
+
+    if (velocity.phase === 'growing') {
+      const channelId = this.deps.channelId;
+      const envelope = this.envelope(channelId, snapshot.goal);
+      const result = await this.deps.improve.run(
+        {
+          goal: snapshot.goal,
+          repo,
+          mode: 'apply',
+          background: true,
+          username: 'disco',
+          channelId,
+          envelope,
+        },
+        (name, header, spec, mlir) =>
+          this.deps.openImproveThread!(channelId, name, header, spec, mlir),
+      );
+      this.saveAction(repo, at, 'apply', snapshot.sourceRoot, result.status, JSON.stringify(result));
+      this.decisions.set(repo, 'apply');
+      return;
+    }
+
+    if (velocity.phase === 'stalling' && this.recurseEnabled && this.deps.recurse && this.deps.openRecurseThread) {
+      const channelId = this.deps.channelId;
+      const feature = snapshot.goal.slice(0, 500);
+      const envelope = this.envelope(channelId, feature);
+      const result = await this.deps.recurse.start(
+        { feature, source: this.recurseSource, repo, username: 'disco', channelId, envelope },
+        (name, header, spec) => this.deps.openRecurseThread!(channelId, name, header, spec),
+      );
+      this.saveAction(repo, at, 'recurse', snapshot.sourceRoot, result.status, JSON.stringify(result));
+      this.decisions.set(repo, 'recurse');
+      return;
+    }
+
+    this.decisions.set(repo, 'observing');
+  }
+
+  private envelope(channelId: string, text: string): Envelope {
+    return {
+      id: `disco:autoimprove:${randomUUID()}`,
+      bot: this.deps.botName,
+      guildId: null,
+      channelId,
+      parentChannelId: channelId,
+      threadId: null,
+      userId: 'background',
+      userName: 'disco',
+      text,
+      attachments: [],
+      hops: 0,
+    };
+  }
+
+  async stop(): Promise<void> {
+    if (this.firstTimer) clearTimeout(this.firstTimer);
+    if (this.intervalTimer) clearInterval(this.intervalTimer);
+    this.firstTimer = null;
+    this.intervalTimer = null;
+    await this.inFlight;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  status(repoInput?: string) {
+    const repo = repoInput ?? this.repos[0] ?? this.deps.improve.resolveRepo();
+    const snapshots = this.recentSnapshots(repo);
+    const velocity = this.velocity(snapshots);
+    const lastSnapshot = snapshots.at(-1) ?? null;
+    const lastAction = this.latestAction(repo);
+    return {
+      enabled: this.enabled,
+      autoApply: this.autoApply,
+      phase: this.decisions.get(repo) ?? 'idle',
+      velocity: { ...velocity, window: this.velocityWindowTicks },
+      lastSnapshot,
+      abstraction: this.storedAbstraction(repo),
+      lastAction,
+      actionsToday: this.actionsToday(repo, this.now()),
+      decision: this.decisions.get(repo) ?? 'idle',
+    };
+  }
+}

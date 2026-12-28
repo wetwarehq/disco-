@@ -21,6 +21,7 @@ Usage:
   disco image "prompt" [--style S]
   disco video "prompt" [--style S] [--out FILE]
   disco recurse "feature" --source antigravity|prime-intellect|agora [--repo owner/repo]
+  disco improve status|loss [--repo owner/repo]
   disco improve ["goal"] [--repo owner/repo] [--mode introspect|apply] [--path PREFIX] [--dialect D]
   disco wallet pay URL --channel ID
   disco wallet invest TICKER --usd USD --channel ID
@@ -85,6 +86,7 @@ repo=
 improve_mode=
 improve_path=
 improve_dialect=
+improve_op=
 target=
 topic=
 event_name=
@@ -380,6 +382,9 @@ case "$command" in
   ask|research|investigate|explain|check|confirm|analyse|image|video|recurse) expected_count=1 ;;
   improve)
     [ "$positional_count" -le 1 ] || { usage >&2; exit 2; }
+    case "${positional_one-}" in
+      status|loss) improve_op=$positional_one ;;
+    esac
     expected_count=$positional_count
     ;;
   rubric|comment|build) expected_count=2 ;;
@@ -584,7 +589,11 @@ case "$command" in
     [ -z "$repo" ] || append_arg repo "$repo"
     ;;
   improve)
-    [ -z "${positional_one-}" ] || append_arg goal "$positional_one"
+    if [ -n "$improve_op" ]; then
+      append_arg op "$improve_op"
+    else
+      [ -z "${positional_one-}" ] || append_arg goal "$positional_one"
+    fi
     [ -z "$repo" ] || append_arg repo "$repo"
     [ -z "$improve_mode" ] || append_arg mode "$improve_mode"
     [ -z "$improve_path" ] || append_arg path "$improve_path"

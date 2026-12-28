@@ -5,6 +5,7 @@ import type { Envelope } from '../src/envelope.js';
 import { parseFleet, type FleetConfig } from '../src/fleet/config.js';
 import { createHttpServer, type AnswerResult, type HttpDeps } from '../src/http/server.js';
 import type { HookDeps } from '../src/http/hook.js';
+import type { BackgroundRsiService } from '../src/tools/background-rsi.js';
 import type { Route } from '../src/router/rules.js';
 import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { ImageInput, ImageResult } from '../src/tools/image.js';
@@ -115,6 +116,60 @@ afterEach(async () => {
 });
 
 describe('POST /hook', () => {
+  it('returns background improve status/loss and rejects invalid operations', async () => {
+    const state = {
+      enabled: true,
+      autoApply: true,
+      phase: 'growing',
+      velocity: { phase: 'growing', rootChanges: 1, window: 6 },
+      lastSnapshot: {
+        repo: 'org/repo',
+        at: 1,
+        sourceRoot: 'source',
+        dahRoot: 'dah',
+        loss: 0.125,
+        real: 2,
+        spurious: 1,
+        cycles: 0,
+        files: 3,
+        lines: 100,
+      },
+      abstraction: { generation: 1, symbolScopedFiles: ['src/app.ts'] },
+      lastAction: null,
+      actionsToday: 0,
+      decision: 'apply',
+    } as const satisfies ReturnType<BackgroundRsiService['status']>;
+    const status = vi.fn((_repo?: string) => state);
+    const { url } = await listen({ hook: { rsi: { status } } });
+
+    const full = await postHook(
+      url,
+      { cmd: 'improve', args: { op: 'status', repo: 'org/repo' } },
+      { accept: 'application/json' },
+    );
+    expect(full.status).toBe(200);
+    expect(await full.json()).toMatchObject({ lastSnapshot: state.lastSnapshot });
+    expect(status).toHaveBeenCalledWith('org/repo');
+
+    const loss = await postHook(
+      url,
+      { cmd: 'improve', args: { op: 'loss' } },
+      { accept: 'application/json' },
+    );
+    expect(loss.status).toBe(200);
+    expect(await loss.json()).toMatchObject({
+      repo: 'org/repo',
+      loss: 0.125,
+      abstraction: state.abstraction,
+    });
+
+    await jsonError(
+      await postHook(url, { cmd: 'improve', args: { op: 'apply' } }),
+      400,
+      'op must be status or loss',
+    );
+  });
+
   it('asks for approval of a wallet payment in the given channel', async () => {
     const terms = { url: 'https://shop.example/a', network: 'eip155:8453', asset: '0x', payTo: '0x', amount: 15000, maxTimeoutSeconds: 300 };
     const requestPayment = vi.fn(async () => ({

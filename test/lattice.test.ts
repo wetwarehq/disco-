@@ -13,6 +13,8 @@ import { projectLatticeToDah } from '../src/lattice/dah.js';
 import { latticeTools } from '../src/lattice/introspect.js';
 import { lowerRepository } from '../src/lattice/lower.js';
 import { printMlir, printModuleSummary } from '../src/lattice/printer.js';
+import { fileOps, walkOps } from '../src/lattice/ir.js';
+import { runCegarLoop } from '../src/rsi/cegar.js';
 
 describe('EffectLattice algebraic laws', () => {
   const samples = [
@@ -41,6 +43,21 @@ describe('EffectLattice algebraic laws', () => {
 });
 
 describe('MLIR source lattice lowering, analysis, DAH projection, and introspection', () => {
+  it('marks call truncation per TypeScript symbol at the 40-call cap', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'disco-lattice-call-cap-'));
+    try {
+      await mkdir(join(dir, 'src'), { recursive: true });
+      const calls = Array.from({ length: 40 }, (_, index) => `  target${index}();`).join('\n');
+      await writeFile(join(dir, 'src/calls.ts'), `export function capped() {\n${calls}\n}\nexport function belowCap() {\n  alpha();\n  beta();\n}\n`);
+      const module = await lowerRepository(dir, { name: 'test/call-cap' });
+      const symbols = fileOps(module).flatMap((file) => [...walkOps(file)]).filter((op) => op.dialect === 'sym');
+      expect(symbols.find((op) => op.symName === 'capped')?.attrs.callsTruncated).toBe(true);
+      expect(symbols.find((op) => op.symName === 'belowCap')?.attrs.callsTruncated).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('lowers multi-language repos, detects cycles & taint, projects git/1 DAH, and runs introspection tools safely', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'disco-lattice-test-'));
     try {
@@ -130,7 +147,14 @@ deploy_all() {
 
       const dah1 = projectLatticeToDah(module, analysis);
       const dah2 = projectLatticeToDah(module, analysis);
+      const withAbstraction = projectLatticeToDah(module, analysis, undefined, {
+        generation: 1,
+        loss: 0.1,
+        refinedFiles: ['src/a.ts'],
+      });
       expect(dah1.rootHex).toBe(dah2.rootHex);
+      expect(projectLatticeToDah(module, analysis).rootHex).toBe(dah1.rootHex);
+      expect(withAbstraction.rootHex).not.toBe(dah1.rootHex);
       expect(dah1.rootHex).toMatch(/^[0-9a-f]{64}$/);
       expect(dah1.graph.vertices.length).toBeGreaterThan(5);
 
@@ -157,6 +181,8 @@ deploy_all() {
       const tools = Object.fromEntries(
         latticeTools(module, analysis, dah1.rootHex).map((tool) => [tool.name, tool]),
       );
+      expect(tools).not.toHaveProperty('lattice_abstraction_loss');
+      expect(tools).not.toHaveProperty('lattice_refinements');
       const summaryOut = await tools.lattice_summary!.execute({});
       expect(summaryOut).toContain(dah1.rootHex.slice(0, 16));
       const queryOut = await tools.lattice_query!.execute({ dialect: 'sym', op_name: 'func' });
@@ -170,6 +196,13 @@ deploy_all() {
       const mlirOut = await tools.lattice_print_mlir!.execute({ file: 'README.md' });
       expect(mlirOut).not.toContain('</turn-context>');
       expect(mlirOut).toContain('&lt;/turn-context');
+
+      const cegar = await runCegarLoop({ module, maxRounds: 1 });
+      const refinedTools = Object.fromEntries(
+        latticeTools(module, cegar.analysis, dah1.rootHex, cegar).map((tool) => [tool.name, tool]),
+      );
+      expect(refinedTools).toHaveProperty('lattice_abstraction_loss');
+      expect(refinedTools).toHaveProperty('lattice_refinements');
 
       // Break the cycle and verify diffLattice + DAH root change
       await writeFile(

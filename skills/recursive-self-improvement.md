@@ -10,8 +10,10 @@ Represent and introspect all repository source code as an MLIR-style multi-diale
    - `lattice_dataflow` for fixpoint taint/secret-isolation findings, complexity hotspots, and unused exports.
    - `lattice_query`, `lattice_symbol`, and `lattice_print_mlir` for targeted symbol and IR inspection.
    - Verify concrete lines with `read_file` and `grep` before proposing any edit.
-3. **Plan**: Propose minimal, verifiable improvements that strictly improve or preserve lattice invariants:
+3. **Refine**: Run symbol-scoped CEGAR for coarse intra-file taint findings, measure abstraction loss, and use bounded FCA attribute exploration to derive deterministic implications. Unknown or unsupported files remain coarse.
+4. **Plan**: Propose minimal, verifiable improvements that strictly improve or preserve lattice invariants:
    - Zero new dependency cycles (`newCycles == 0`).
    - Zero new high-severity taint/secret-isolation regressions (`newTaintFindings == 0`).
    - Zero new runtime npm dependencies.
-4. **Verify**: Re-lower the modified tree after editing, inspect `lattice_diff` and the new `git/1` DAH root, run tests/typecheck, and record one concise lesson in `skills/improve.md`.
+5. **Apply**: The daemon snapshots repositories in the background. It only auto-applies on growing velocity when loss, busy, cooldown, daily-cap, and source-root deduplication gates permit it; stalling may trigger the configured recurse workflow.
+6. **Verify**: Re-lower the modified tree after editing, inspect `lattice_diff` and the new `git/1` DAH root, run tests/typecheck, and record one concise lesson in `skills/improve.md`. Use `disco improve status` or `disco improve loss` to inspect the daemon.

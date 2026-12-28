@@ -37,6 +37,7 @@ export function projectLatticeToDah(
   module: ModuleOp,
   analysis: LatticeAnalysis,
   digest: Digest = blake3,
+  abstraction?: { generation: number; loss: number; refinedFiles: string[] },
 ): LatticeDahProjection {
   const vertices: Vertex[] = [];
   const edges: Edge[] = [];
@@ -100,6 +101,7 @@ export function projectLatticeToDah(
         ops: module.stats.ops,
         cycles: analysis.cycles,
         taintFindings: analysis.taintFindings.map((f) => `${f.file}:${f.rule}`).sort(),
+        ...(abstraction ? { abstraction } : {}),
       }),
       digest,
     ),

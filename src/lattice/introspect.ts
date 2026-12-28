@@ -1,6 +1,7 @@
 import { untrusted, type LoopTool } from '../agent/loop.js';
 import { fileOps, fullOpName, walkOps, type ModuleOp } from './ir.js';
 import type { LatticeAnalysis } from './analysis.js';
+import type { CegarResult } from '../rsi/cegar.js';
 import { printMlir, printModuleSummary } from './printer.js';
 
 const MAX_TOOL_OUTPUT = 16_000;
@@ -20,8 +21,9 @@ export function latticeTools(
   module: ModuleOp,
   analysis: LatticeAnalysis,
   dahRootHex: string,
+  cegar?: CegarResult,
 ): LoopTool[] {
-  return [
+  const tools: LoopTool[] = [
     {
       name: 'lattice_summary',
       description:
@@ -283,4 +285,35 @@ export function latticeTools(
       },
     },
   ];
+  if (cegar) {
+    tools.push(
+      {
+        name: 'lattice_abstraction_loss',
+        description: 'Return bounded abstraction-loss metrics and the real and spurious coexistence findings.',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+        async execute() {
+          return untrusted(JSON.stringify({
+            loss: cegar.loss,
+            real: cegar.real,
+            spurious: cegar.spurious,
+          }, null, 2), MAX_TOOL_OUTPUT);
+        },
+      },
+      {
+        name: 'lattice_refinements',
+        description: 'Return symbol-scoped abstraction refinements, suppressed findings, FCA implications, and trace root.',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+        async execute() {
+          return untrusted(JSON.stringify({
+            generation: cegar.abstraction.generation,
+            symbolScopedFiles: cegar.abstraction.symbolScopedFiles,
+            suppressed: analysis.refinement.suppressed,
+            implications: cegar.implications,
+            traceRoot: cegar.traceRoot,
+          }, null, 2), MAX_TOOL_OUTPUT);
+        },
+      },
+    );
+  }
+  return tools;
 }

@@ -6,10 +6,17 @@ import { chunk } from '../discord/chunk.js';
 import type { Envelope } from '../envelope.js';
 import { isGitHubRepo } from '../fleet/config.js';
 import { analyzeModule, diffLattice, type LatticeAnalysis, type LatticeDiff } from '../lattice/analysis.js';
+import {
+  type AbstractionConfig,
+  COARSE_ABSTRACTION,
+  type AbstractionLoss,
+  normalizeAbstraction,
+} from '../lattice/abstraction.js';
 import { projectLatticeToDah } from '../lattice/dah.js';
 import { latticeTools } from '../lattice/introspect.js';
 import type { ModuleOp } from '../lattice/ir.js';
 import { lowerRepository } from '../lattice/lower.js';
+import { runCegarLoop, type CegarResult } from '../rsi/cegar.js';
 import { printMlir, printModuleSummary } from '../lattice/printer.js';
 import type { BuildReservation, BuildStartResult, GitHubBuilds } from './build.js';
 import {
@@ -53,7 +60,9 @@ export interface ImproveDeps {
   defaultRepo?: string;
   maxFiles?: number;
   maxFileBytes?: number;
+  maxRefinementRounds?: number;
   workDir?: string;
+  checkout?: typeof withRepoCheckout;
   fetchFn?: typeof fetch;
   builds: Pick<GitHubBuilds, 'start' | 'preflight' | 'reserve' | 'releaseReservation' | 'allowedRepos'>;
   check?: (prUrl: string) => Promise<ParsedTextResult>;
@@ -70,6 +79,7 @@ export interface ImproveRequest {
   channelId: string;
   envelope: Envelope;
   tempMode?: boolean;
+  background?: boolean;
 }
 
 export interface ImproveIntrospectResult {
@@ -82,6 +92,22 @@ export interface ImproveIntrospectResult {
   stats: ModuleOp['stats'];
   cycles: number;
   taintFindings: number;
+}
+
+export interface ImproveSnapshot {
+  repo: string;
+  sourceRoot: string;
+  dahRoot: string;
+  stats: ModuleOp['stats'];
+  cycles: number;
+  coarseFindings: number;
+  real: number;
+  spurious: number;
+  loss: AbstractionLoss;
+  abstraction: AbstractionConfig;
+  implications: string[];
+  traceRoot: string;
+  goal: string;
 }
 
 export type ImproveResult =
@@ -251,10 +277,12 @@ async function directLesson(
 export class ImproveService {
   private readonly fetchFn: typeof fetch;
   private readonly defaultRepo: string;
+  private readonly checkout: typeof withRepoCheckout;
 
   constructor(private readonly deps: ImproveDeps) {
     this.fetchFn = deps.fetchFn ?? fetch;
     this.defaultRepo = deps.defaultRepo ?? DEFAULT_IMPROVE_REPO;
+    this.checkout = deps.checkout ?? withRepoCheckout;
   }
 
   resolveRepo(repo?: string): string {
@@ -312,16 +340,93 @@ export class ImproveService {
     }
   }
 
-  private async loadLattice(tree: string, repo: string, pathPrefix?: string) {
+  private async loadLattice(
+    tree: string,
+    repo: string,
+    pathPrefix?: string,
+    abstraction: AbstractionConfig = COARSE_ABSTRACTION,
+    maxRefinementRounds?: number,
+  ) {
     const module = await lowerRepository(tree, {
       name: repo,
       ...(pathPrefix ? { pathPrefix } : {}),
       ...(this.deps.maxFiles ? { maxFiles: this.deps.maxFiles } : {}),
       ...(this.deps.maxFileBytes ? { maxFileBytes: this.deps.maxFileBytes } : {}),
     });
-    const analysis = analyzeModule(module);
-    const dah = projectLatticeToDah(module, analysis);
-    return { module, analysis, dah };
+    const analysis = analyzeModule(module, COARSE_ABSTRACTION);
+    const normalized = normalizeAbstraction(abstraction, module.files.map((file) => file.path));
+    const cegar = await runCegarLoop({
+      module,
+      abstraction: normalized,
+      ...((maxRefinementRounds ?? this.deps.maxRefinementRounds) !== undefined
+        ? { maxRounds: maxRefinementRounds ?? this.deps.maxRefinementRounds }
+        : {}),
+    });
+    const dah = projectLatticeToDah(module, cegar.analysis, undefined, {
+      generation: cegar.abstraction.generation,
+      loss: cegar.loss.loss,
+      refinedFiles: cegar.abstraction.symbolScopedFiles,
+    });
+    const coarseDah = projectLatticeToDah(module, analysis);
+    return { module, analysis, cegar, dah, coarseDah };
+  }
+
+  async snapshot(
+    repoInput?: string,
+    abstraction: AbstractionConfig = COARSE_ABSTRACTION,
+    maxRefinementRounds?: number,
+  ): Promise<ImproveSnapshot> {
+    const repo = this.resolveRepo(repoInput);
+    const check = this.preflight(repo, 'introspect');
+    if (check) throw new Error(`improve snapshot unavailable: ${check.status}`);
+    const [owner, name] = repo.split('/') as [string, string];
+    const workDir = this.deps.workDir ?? join(tmpdir(), 'disco-improve');
+    return await this.checkout(
+      { owner, name },
+      {
+        workDir,
+        ...(this.deps.githubToken ? { token: this.deps.githubToken } : {}),
+      },
+      async (tree) => {
+        const loaded = await this.loadLattice(tree, repo, undefined, abstraction, maxRefinementRounds);
+        const { module, analysis, cegar } = loaded;
+        const realKeys = new Set(cegar.real.map((finding) => `${finding.file}::${finding.rule}`));
+        const spuriousKeys = new Set(cegar.spurious.map((finding) => `${finding.file}::${finding.rule}`));
+        const realHigh = cegar.analysis.taintFindings.find((finding) =>
+          finding.severity === 'high' &&
+          !spuriousKeys.has(`${finding.file}::${finding.rule}`) &&
+          ((finding.rule !== 'untrusted-to-exec' && finding.rule !== 'secret-near-exec') ||
+            realKeys.has(`${finding.file}::${finding.rule}`)),
+        );
+        let goal: string;
+        if (realHigh) {
+          goal = `Remove the real ${realHigh.rule} risk in ${realHigh.file} without changing behavior.`;
+        } else if (analysis.cycles[0]) {
+          goal = `Break the dependency cycle ${analysis.cycles[0].join(' -> ')} without changing behavior.`;
+        } else if (cegar.analysis.hotspots[0]) {
+          goal = `Reduce complexity in ${cegar.analysis.hotspots[0].file} without changing behavior.`;
+        } else {
+          goal = 'Complete a full lattice audit without changing behavior.';
+        }
+        return {
+          repo,
+          sourceRoot: loaded.coarseDah.rootHex,
+          dahRoot: loaded.dah.rootHex,
+          stats: module.stats,
+          cycles: analysis.cycles.length,
+          coarseFindings: analysis.taintFindings.length,
+          real: cegar.real.length,
+          spurious: cegar.spurious.length,
+          loss: cegar.loss,
+          abstraction: cegar.abstraction,
+          implications: cegar.implications.slice(0, 8).map((implication) =>
+            `${implication.premise.join(', ')} -> ${implication.conclusion.join(', ')}`,
+          ),
+          traceRoot: cegar.traceRoot,
+          goal,
+        };
+      },
+    );
   }
 
   private async runIntrospect(
@@ -332,14 +437,15 @@ export class ImproveService {
   ): Promise<ImproveIntrospectResult> {
     const [owner, name] = repo.split('/') as [string, string];
     const workDir = this.deps.workDir ?? join(tmpdir(), 'disco-improve');
-    return await withRepoCheckout(
+    return await this.checkout(
       { owner, name },
       {
         workDir,
         ...(this.deps.githubToken ? { token: this.deps.githubToken } : {}),
       },
       async (tree, gitContext) => {
-        const { module, analysis, dah } = await this.loadLattice(tree, repo, pathPrefix);
+        const { module, cegar, dah } = await this.loadLattice(tree, repo, pathPrefix);
+        const analysis = cegar.analysis;
         const mlir = printMlir(module, {
           ...(pathPrefix ? { file: pathPrefix } : {}),
           ...(dialect ? { dialect } : {}),
@@ -357,7 +463,7 @@ export class ImproveService {
             LESSONS: untrusted(lessons, 3_000),
           });
           const tools = [
-            ...latticeTools(module, analysis, dah.rootHex),
+            ...latticeTools(module, analysis, dah.rootHex, cegar),
             ...repoTools(tree, gitContext),
           ];
           try {
@@ -365,7 +471,7 @@ export class ImproveService {
               apiKey: this.deps.apiKey,
               model: this.deps.researchModel,
               instructions,
-              input: `Introspect ${repo} (git/1 DAH root ${dah.rootHex.slice(0, 16)}) for goal: ${goal}`,
+              input: `Introspect ${repo} (git/1 DAH root ${dah.rootHex.slice(0, 16)}) for goal: ${goal}\nAbstraction loss: ${cegar.loss.loss} (real ${cegar.loss.real}, spurious ${cegar.loss.spurious}).`,
               tools,
               maxSteps: 12,
               maxCostUsd: 0.35,
@@ -408,7 +514,7 @@ export class ImproveService {
   ): Promise<ImproveResult> {
     const [owner, name] = repo.split('/') as [string, string];
     const workDir = this.deps.workDir ?? join(tmpdir(), 'disco-improve');
-    const planned = await withRepoCheckout(
+    const planned = await this.checkout(
       { owner, name },
       {
         workDir,
@@ -430,14 +536,14 @@ export class ImproveService {
           LESSONS: untrusted(lessons, 3_000),
         });
         const tools = [
-          ...latticeTools(before.module, before.analysis, before.dah.rootHex),
+          ...latticeTools(before.module, before.cegar.analysis, before.dah.rootHex, before.cegar),
           ...repoTools(tree, gitContext),
         ];
         const loopResult = await runAgentLoop({
           apiKey: this.deps.apiKey!,
           model: this.deps.researchModel,
           instructions,
-          input: `Plan a minimal recursive self-improvement on ${repo} (git/1 DAH root ${before.dah.rootHex.slice(0, 16)}) for goal: ${goal}`,
+          input: `Plan a minimal recursive self-improvement on ${repo} (git/1 DAH root ${before.dah.rootHex.slice(0, 16)}) for goal: ${goal}\nAbstraction loss: ${before.cegar.loss.loss} (real ${before.cegar.loss.real}, spurious ${before.cegar.loss.spurious}).`,
           tools,
           maxSteps: 14,
           maxCostUsd: 0.45,
@@ -458,7 +564,7 @@ export class ImproveService {
     }
 
     const threadName = `improve-${slugify(goal)}`;
-    const header = `**/improve:** ${goal.slice(0, 120)} on ${repo} (lattice \`${planned.before.dah.rootHex.slice(0, 12)}\`)`;
+    const header = `${request.background ? '**autoimprove:**' : '**/improve:**'} ${goal.slice(0, 120)} on ${repo} (lattice \`${planned.before.dah.rootHex.slice(0, 12)}\`)`;
     const thread = await openThread(threadName, header, planned.spec, planned.mlir);
 
     let buildSummary = '';
@@ -499,8 +605,8 @@ export class ImproveService {
             );
           }
           diffMarkdown = formatLatticeDiffMarkdown(
-            planned.before.dah.rootHex,
-            preLessonAfter.dah.rootHex,
+            planned.before.coarseDah.rootHex,
+            preLessonAfter.coarseDah.rootHex,
             preLessonDiff,
           );
           let lesson = '';
@@ -526,8 +632,8 @@ export class ImproveService {
               finalAfter.analysis,
             );
             diffMarkdown = formatLatticeDiffMarkdown(
-              planned.before.dah.rootHex,
-              finalAfter.dah.rootHex,
+              planned.before.coarseDah.rootHex,
+              finalAfter.coarseDah.rootHex,
               finalDiff,
             );
           }
