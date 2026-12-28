@@ -159,15 +159,15 @@ describe('rollImages', () => {
   it('rejects generic anime LLM styles and replaces them with specific named studio/director references', async () => {
     const { fetchFn } = stubFetch([
       response('rainy overpass'),
-      response('["anime style", "modern anime", "expressive cel shading", "Satoshi Kon Madhouse thriller"]'),
+      response('["rainy anime", "modern anime", "expressive cel shading", "Studio Trigger expressive cel shading"]'),
     ]);
     const prompts = await rollImages({ text: 'rainy overpass', count: 3, style: 'anime' }, opts(fetchFn));
     expect(prompts).toHaveLength(3);
-    expect(prompts[0]).toContain('Satoshi Kon Madhouse thriller');
+    expect(prompts[0]).toContain('Studio Trigger expressive cel shading');
     expect(prompts[1]).toContain(FALLBACK_STYLES[0]);
     expect(prompts[2]).toContain(FALLBACK_STYLES[1]);
     for (const prompt of prompts) {
-      expect(prompt).not.toMatch(/\b(?:anime style|modern anime|expressive cel shading)\b/i);
+      expect(prompt).not.toMatch(/\b(?:rainy anime|modern anime)\b/i);
     }
   });
 });

@@ -158,6 +158,7 @@ describe('Scene Generation Glossaries invariants', () => {
     for (const generic of [
       'anime style',
       'modern anime',
+      'rainy anime',
       '2D anime',
       'cinematic anime lighting',
       'expressive cel shading',
@@ -165,6 +166,14 @@ describe('Scene Generation Glossaries invariants', () => {
       'stylized anime aesthetic',
     ]) {
       expect(isGenericAnimeStyleRef(generic)).toBe(true);
+    }
+
+    for (const specific of [
+      'Studio Trigger expressive cel shading',
+      'Satoshi Kon Madhouse sharp psychological realism',
+      '1990s OVA cel anime grain',
+    ]) {
+      expect(isGenericAnimeStyleRef(specific)).toBe(false);
     }
   });
 });

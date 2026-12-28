@@ -243,20 +243,17 @@ export const CHARACTER_POSTURE_GLOSSARY: readonly CategoricalEntry[] = [
   { id: 'poised-still', label: 'poised upright stillness', promptCue: 'erect poised stillness against the wind' },
 ] as const;
 
-const GENERIC_ANIME_PHRASE_RE =
-  /^(?:(?:modern|classic|cinematic|expressive|vibrant|detailed|stylized|stylised|2d|japanese|dynamic)\s+)*(?:anime(?:\s+(?:art|style|aesthetic|lighting|shading|look|illustration|visuals?|keyframe))?|cel\s+shading|manga\s+style)$/i;
+const NAMED_ANIME_REF_RE =
+  /\b(?:otomo|akira|satoshi\s+kon|madhouse|watanabe|bebop|anno|gainax|khara|yuasa|science\s+saru|imaishi|trigger|shinkai|comix\s+wave|yamada|kyoani|kyoto\s+animation|ghibli|miyazaki|takahata|mappa|ufotable|bones|wit\s+studio|production\s+i\.g|shaft|sunrise|toei|cloverworks|a-1\s+pictures|pierrot|evangelion|ghost\s+in\s+the\s+shell|paprika|mononoke|frieren|cowboy\s+bebop|studio\s+[a-z0-9]+|80s|90s|19[789]\d|20[012]\d|ova)\b/i;
+
+const GENERIC_ANIME_TERM_RE = /\b(?:anime|cel\s+shading|cel-shaded|manga)\b/i;
 
 /** Return true when an anime style phrase is generic filler lacking a specific studio, director, work, or era reference. */
 export function isGenericAnimeStyleRef(phrase: string): boolean {
   const trimmed = phrase.trim().replace(/[.,;:!?]+$/g, '');
   if (!trimmed) return true;
-  if (GENERIC_ANIME_PHRASE_RE.test(trimmed)) return true;
-  const lower = trimmed.toLowerCase();
-  if (
-    /\b(?:expressive cel shading|cinematic anime lighting|generic anime|standard anime|anime art style)\b/.test(lower)
-  ) {
-    return true;
-  }
+  if (NAMED_ANIME_REF_RE.test(trimmed)) return false;
+  if (GENERIC_ANIME_TERM_RE.test(trimmed)) return true;
   return false;
 }
 
