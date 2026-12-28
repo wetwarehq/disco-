@@ -344,7 +344,7 @@ case "$command" in
   ask|research|explain|check|confirm|analyse|image|video|recurse) expected_count=1 ;;
   improve)
     [ "$positional_count" -le 1 ] || { usage >&2; exit 2; }
-    expected_count=-1
+    expected_count=$positional_count
     ;;
   rubric|comment|build) expected_count=2 ;;
   rubrics) expected_count=0 ;;
