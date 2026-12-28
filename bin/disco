@@ -707,6 +707,10 @@ case "$command" in
     ;;
 esac
 
+if [ "$command" = video ] || [ -n "$out" ]; then
+  command -v node >/dev/null 2>&1 || { printf '%s\n' 'disco: saving media needs Node.js' >&2; exit 1; }
+fi
+
 request_body="{\"cmd\":$(json_str "$command"),\"args\":{${args_json}}"
 [ -z "$channel" ] || request_body="${request_body},\"channel\":$(json_str "$channel")"
 request_body="${request_body}}"
