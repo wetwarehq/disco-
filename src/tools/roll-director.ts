@@ -235,6 +235,7 @@ export function formatShotDirectorCues(
     includeCharacter ? c.characterPosture?.label : undefined,
     c.lighting?.label,
     c.palette?.label,
+    q.contrastBias?.regime,
   ].filter(Boolean);
   return cues.join(', ');
 }

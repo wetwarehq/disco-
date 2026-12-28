@@ -100,7 +100,8 @@ describe('Scene Generation Glossaries & Sobol Director', () => {
       expect(cuesWithCast).toContain(s.categorical.characterSilhouette!.label);
       expect(cuesWithCast).toContain(s.categorical.characterExpression!.label);
       expect(cuesWithCast).toContain(s.categorical.characterPosture!.label);
-      expect(cuesWithCast.length).toBeLessThanOrEqual(260);
+      expect(cuesWithCast).toContain(s.quantitative.contrastBias!.regime);
+      expect(cuesWithCast.length).toBeLessThanOrEqual(290);
       expect(cuesWithCast).not.toMatch(/\b(?:expressive cel shading|cinematic anime lighting)\b/i);
 
       const cuesObjectOnly = formatShotDirectorCues(s, { style: 'anime', medium: 'image' });
