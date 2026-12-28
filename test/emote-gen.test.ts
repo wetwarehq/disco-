@@ -25,6 +25,8 @@ describe('normalizeEmojiSlug', () => {
     expect(normalizeEmojiSlug('disco-ball')).toEqual({ name: 'disco_ball', concept: 'disco ball' });
     expect(normalizeEmojiSlug(':happy_cat:')).toEqual({ name: 'happy_cat', concept: 'happy cat' });
     expect(normalizeEmojiSlug('wetwareButterfly')).toEqual({ name: 'wetwareButterfly', concept: 'wetware Butterfly' });
+    expect(normalizeEmojiSlug('_a')).toEqual({ name: '_a', concept: 'a' });
+    expect(normalizeEmojiSlug('a_')).toEqual({ name: 'a_', concept: 'a' });
     expect(() => normalizeEmojiSlug('a')).toThrow(/2–32/);
   });
 });

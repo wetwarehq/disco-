@@ -59,8 +59,8 @@ export function validateEmojiName(raw: string): string {
 }
 
 export function normalizeEmojiSlug(raw: string): { name: string; concept: string } {
-  const cleaned = raw.trim().replace(/^:+|:+$/g, '');
-  const normalized = cleaned.replace(/[\s-]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+  const cleaned = raw.trim().replace(/^:+|:+$/g, '').replace(/^[\s-]+|[\s-]+$/g, '');
+  const normalized = cleaned.replace(/[\s-]+/g, '_');
   const name = validateEmojiName(normalized);
   const concept = name
     .replace(/_+/g, ' ')
