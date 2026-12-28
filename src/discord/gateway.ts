@@ -1772,7 +1772,7 @@ export class BotClient {
     const discordMentions: Record<string, { name: string; username?: string }> = {};
     if (people && interaction.guild) {
       const mentionIds = [...new Set([...people.matchAll(/<@!?(\d{17,22})>/g)].map((m) => m[1]!))];
-      for (const id of mentionIds.slice(0, 12)) {
+      for (const id of mentionIds) {
         try {
           const member = await interaction.guild.members.fetch(id);
           discordMentions[id] = {

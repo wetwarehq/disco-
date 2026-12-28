@@ -23,7 +23,6 @@ const EMAIL_RE = /^[^\s@/:]+@[^\s@/:]+\.[^\s@/:]+$/;
 const INLINE_EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const URL_RE = /https?:\/\/[^\s<>()]+/gi;
 const DISCORD_MENTION_RE = /^<@!?(\d{17,22})>$/;
-const MAX_PEOPLE = 12;
 const MAX_CONTEXT_URLS = 3;
 const SCRAPE_CONCURRENCY = 4;
 const API_TIMEOUT_MS = 10_000;
@@ -360,7 +359,6 @@ export function parsePeopleInput(
     if (seen.has(key)) continue;
     seen.add(key);
     parsed.push(person);
-    if (parsed.length >= MAX_PEOPLE) break;
   }
   return parsed;
 }
