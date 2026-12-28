@@ -125,6 +125,7 @@ describe('COMMANDS', () => {
         choices: [
           { name: 'Antigravity', value: 'antigravity' },
           { name: 'Prime Intellect', value: 'prime-intellect' },
+          { name: 'Agora (verifiers + lattice RSI)', value: 'agora' },
         ],
       },
     ]);
