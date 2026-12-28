@@ -19,7 +19,7 @@
     },
     "github": {
       "eventsChannelId": "000000000000000000",
-      "repos": ["wetwareorg/helix"]
+      "repos": ["wetwareorg/helix", "wetwarehq/disco-"]
     },
     "improve": {
       "enabled": true,
