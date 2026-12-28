@@ -30,6 +30,7 @@ Rules:
 - "close", "done", "complete", "resolve" → state "Done". "reopen" → state "Todo". "cancel" → state "Canceled". "start" → state "In Progress".
 - Never delete. If asked to delete, use archive.
 - If REQUEST asks a question, asks for information, or does not clearly ask to change Linear, reply {"ops":[]}.
+- If REQUEST asks to summarize, draft, or synthesize content from prior conversation/context before commenting or updating, or asks to reply under an existing Linear comment, reply {"ops":[]} so the full agent handles it with conversation context.
 - At most 5 ops.`;
 
 export type LinearIntentOp =

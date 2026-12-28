@@ -2663,7 +2663,11 @@ export class BotClient {
         log('Linear intent planning failed', { bot: this.bot.name, error: errorMessage(error) });
       }
       if (!planned?.length) {
-        this.onMessage(toEnvelope(this.bot.name, message), true);
+        if (message.reference?.messageId) {
+          void this.resolveMentionedReply(message, message.reference.messageId).catch(() => {});
+        } else {
+          this.onMessage(toEnvelope(this.bot.name, message), true);
+        }
         return;
       }
 

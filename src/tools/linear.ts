@@ -302,12 +302,14 @@ export class LinearClient {
     return { identifier, url };
   }
 
-  async comment(identifier: string, body: string): Promise<{ url: string }> {
+  async comment(identifier: string, body: string, parent?: string): Promise<{ url: string }> {
     const issueData = await request(this.fetchFn, this.apiKey, FIND_ISSUE, { id: identifier });
     const issueId = stringField(record(issueData.issue)?.id);
     if (!issueId) throw new Error('Linear issue not found');
 
-    const data = await request(this.fetchFn, this.apiKey, CREATE_COMMENT, { input: { issueId, body } });
+    const parentId = parent ? await this.resolveCommentId(parent) : undefined;
+    const input: Record<string, unknown> = { issueId, body, ...(parentId ? { parentId } : {}) };
+    const data = await request(this.fetchFn, this.apiKey, CREATE_COMMENT, { input });
     const result = record(data.commentCreate);
     if (result?.success !== true) throw new Error('Linear comment creation failed');
     const url = stringField(record(result.comment)?.url);
@@ -526,7 +528,7 @@ export class LinearClient {
     return { identifier: resultIdentifier, url, summary };
   }
 
-  async editComment(ref: string, body: string): Promise<{ url: string }> {
+  private async resolveCommentId(ref: string): Promise<string> {
     const reference = ref.trim();
     let url: URL | null = null;
     if (reference.startsWith('http://') || reference.startsWith('https://')) {
@@ -548,6 +550,11 @@ export class LinearClient {
     const comment = record(data.comment);
     const commentId = stringField(comment?.id);
     if (!commentId) throw new LinearResolveError(`No Linear comment "${ref}". Options: (none)`);
+    return commentId;
+  }
+
+  async editComment(ref: string, body: string): Promise<{ url: string }> {
+    const commentId = await this.resolveCommentId(ref);
     const updated = await request(this.fetchFn, this.apiKey, UPDATE_COMMENT, {
       id: commentId,
       input: { body },
