@@ -21,7 +21,10 @@ const opts = (fetchFn: Fetch) => ({ apiKey: 'test-key', model: '~google/gemini-h
 
 describe('rollImages', () => {
   it('sends description text and image parts with low temperature', async () => {
-    const { calls, fetchFn } = stubFetch([response('"a girl with a koi umbrella in rain"'), response('["rainy anime"]')]);
+    const { calls, fetchFn } = stubFetch([
+      response('"a girl with a koi umbrella in rain"'),
+      response('["Makoto Shinkai rainy anime"]'),
+    ]);
     const prompts = await rollImages(
       { text: 'a girl with a koi umbrella in rain', imageUrl: 'https://example.test/koi.png', count: 1 },
       opts(fetchFn),
@@ -35,7 +38,7 @@ describe('rollImages', () => {
       { type: 'text', text: 'a girl with a koi umbrella in rain' },
       { type: 'image_url', image_url: { url: 'https://example.test/koi.png' } },
     ]);
-    expect(prompts[0]).toBe('a girl with a koi umbrella in rain, rainy anime --niji --ar 2:3');
+    expect(prompts[0]).toBe('a girl with a koi umbrella in rain, Makoto Shinkai rainy anime --niji --ar 2:3');
   });
 
   it('caps long descriptions at a word boundary', async () => {
