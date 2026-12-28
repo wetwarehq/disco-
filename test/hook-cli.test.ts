@@ -30,7 +30,7 @@ async function listen() {
         base64: Buffer.from(label).toString('base64'),
       }));
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ set: '0123456789abcdef', options }));
+      res.end(JSON.stringify({ set: '0123456789abcdef', options, echo: 'failed' }));
       return;
     }
     if (body.cmd === 'image') {
@@ -212,6 +212,7 @@ describe.skipIf(!available)('bin/disco', () => {
     const video = await runCli(url, tempDir, ['video', 'kite', '--out', join(tempDir, 'clip.mp4')]);
     expect(video.code, video.stderr).toBe(0);
     expect(video.stdout).toContain('set 0123456789abcdef');
+    expect(video.stderr).toContain('Discord echo failed');
     expect(readFileSync(join(tempDir, 'clip.mp4'), 'utf8')).toBe('one');
     expect(readFileSync(join(tempDir, 'clip-2.mp4'), 'utf8')).toBe('two');
 

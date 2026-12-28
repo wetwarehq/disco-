@@ -779,6 +779,7 @@ if (taken) {
   console.error(`disco: ${taken.file} exists`);
   process.exit(1);
 }
+if (response.echo === 'failed') console.error('disco: Discord echo failed');
 console.log(`set ${response.set}`);
 files.forEach(({ option, file }, index) => {
   fs.writeFileSync(file, Buffer.from(option.base64, 'base64'));
