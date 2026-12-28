@@ -646,4 +646,56 @@ describe('/events slash command & /hook events', () => {
     expect(body.events).toHaveLength(1);
     expect(body.output).toContain('Disco Salon');
   });
+
+  it('fills missing planner startAt from explicit time parameter on create', async () => {
+    const now = new Date('2026-12-28T05:00:00.000Z');
+    let createdPayload: Record<string, unknown> | undefined;
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('openrouter.ai')) {
+        return jsonResponse({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  action: 'create',
+                  name: 'Random Singles Networking Event',
+                }),
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes('/v1/calendars/events/list')) {
+        return jsonResponse({ entries: [], has_more: false });
+      }
+      if (url.includes('/v1/events/create')) {
+        createdPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return jsonResponse({ id: 'evt-now-2' });
+      }
+      if (url.includes('/v1/events/get')) {
+        return jsonResponse({
+          id: 'evt-now-2',
+          name: 'Random Singles Networking Event',
+          start_at: String(createdPayload?.start_at ?? ''),
+          url: 'https://lu.ma/singles-now',
+        });
+      }
+      return jsonResponse({}, 404);
+    };
+    const luma = new LumaClient('test-key', { fetchFn, defaultTimezone: 'Australia/Sydney' });
+    const res = await runEventsCommand(
+      {
+        context: 'Create random singles networking event',
+        location: 'El Jannah Bankstown',
+        time: 'now',
+        scrape: false,
+      },
+      { luma, fetchFn, openrouterApiKey: 'or-key', model: 'test/model', now: () => now },
+    );
+    expect(res.action).toBe('create');
+    expect(createdPayload?.start_at).toBe('2026-12-28T05:00:00.000Z');
+    expect(createdPayload?.geo_address_json).toEqual({ type: 'manual', address: 'El Jannah Bankstown' });
+    expect(res.output).toContain('https://lu.ma/singles-now');
+  });
 });

@@ -813,7 +813,7 @@ function asEmailArray(value: unknown): string[] | undefined {
   return emails.length > 0 ? [...new Set(emails)] : undefined;
 }
 
-export function parseEventActionPlan(raw: string): EventActionPlan | null {
+export function parseEventActionPlan(raw: string, defaultStartAt?: string): EventActionPlan | null {
   const trimmed = raw.trim();
   const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
   let parsed: unknown;
@@ -867,7 +867,7 @@ export function parseEventActionPlan(raw: string): EventActionPlan | null {
     }
     case 'create': {
       const name = asOptionalString(parsed.name);
-      const startAt = asOptionalString(parsed.startAt);
+      const startAt = asOptionalString(parsed.startAt) ?? defaultStartAt;
       if (!name || !startAt) return null;
       const visibility = asOptionalString(parsed.visibility);
       const validVis =
@@ -1229,7 +1229,7 @@ export async function runEventsCommand(
           emptyResponseMessage: 'Event planner returned an empty response.',
         },
       );
-      plan = parseEventActionPlan(reply);
+      plan = parseEventActionPlan(reply, time);
     } catch {
       plan = null;
     }
