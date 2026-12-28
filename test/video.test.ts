@@ -115,6 +115,7 @@ describe('makeVideo producer', () => {
     const producerBody = JSON.parse(String(calls[0]!.init?.body));
     const producerContent = producerBody.messages[1].content;
     expect(producerContent[0].text).toContain('Reference anchors: keep the same character: character');
+    expect(producerContent[0].text).not.toContain('Style:');
     expect(producerContent[1]).toMatchObject({ type: 'image_url', image_url: { url: 'data:image/png;base64,aW1n' } });
     const videoBody = JSON.parse(String(calls[2]!.init?.body));
     expect(videoBody.frame_images).toEqual([{
@@ -142,6 +143,7 @@ describe('makeVideo producer', () => {
     expect(producerBody.messages[1].content[0].text).toBe(
       'Bring the referenced scene to life.\n\nReference anchors: same setting: A quiet red bridge over a river',
     );
+    expect(producerBody.messages[1].content[0].text).not.toContain('Style:');
     expect(result.references).toMatchObject({ count: 1, mode: 'text' });
   });
 
@@ -255,11 +257,15 @@ describe('makeVideo OpenRouter provider', () => {
       new Response(Buffer.from('openrouter-mp4')),
     ]);
     const result = await makeVideo(
-      { text: 'a fox with an impossible reflection' },
+      { text: 'a fox with an impossible reflection', style: 'pseudoreal' },
       opts(fetchFn, { resolution: '720p', pollIntervalMs: 0 }),
     );
+    const producerBody = JSON.parse(String(calls[0]!.init?.body));
     const submitBody = JSON.parse(String(calls[1]!.init?.body));
 
+    expect(producerBody.messages[1].content).toBe(
+      'a fox with an impossible reflection\n\nStyle: pseudoreal.',
+    );
     expect(calls[1]!.url).toBe('https://openrouter.ai/api/v1/videos');
     expect(submitBody).toMatchObject({
       model: 'alibaba/happywan',

@@ -183,7 +183,8 @@ async function produce(
 ): Promise<VideoJob> {
   const images = lattice?.imageAssets(4) ?? [];
   const text = input.text.trim() || (images.length ? 'Animate the reference.' : 'Bring the referenced scene to life.');
-  const userText = lattice ? `${text}\n\nReference anchors: ${lattice.cues()}` : text;
+  let userText = lattice ? `${text}\n\nReference anchors: ${lattice.cues()}` : text;
+  if (isVideoStyle(input.style)) userText += `\n\nStyle: ${input.style}.`;
   const userContent = lattice
     ? [
         { type: 'text', text: userText },
