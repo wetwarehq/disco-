@@ -52,6 +52,25 @@ function formatSymbol(name: string): string {
   return /^[A-Za-z_][A-Za-z0-9_$.]*$/.test(name) ? `@${name}` : `@"${escapeMlirString(name)}"`;
 }
 
+function opMatchesFilter(
+  op: Operation,
+  filter?: { dialect?: string; symbol?: string },
+): boolean {
+  if (!filter?.dialect && !filter?.symbol) return true;
+  const selfMatches =
+    (!filter.dialect || op.dialect === filter.dialect) &&
+    (!filter.symbol || op.symName === filter.symbol);
+  if (selfMatches) return true;
+  for (const region of op.regions) {
+    for (const block of region.blocks) {
+      for (const child of block.ops) {
+        if (opMatchesFilter(child, filter)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 function printOp(op: Operation, indent: number, lines: string[], filter?: { dialect?: string; symbol?: string }): void {
   const pad = '  '.repeat(indent);
   const resultsPrefix =
@@ -84,8 +103,7 @@ function printOp(op: Operation, indent: number, lines: string[], filter?: { dial
       }
       const childIndent = showLabel ? indent + 2 : indent + 1;
       for (const child of block.ops) {
-        if (filter?.dialect && child.dialect !== filter.dialect && child.regions.length === 0) continue;
-        if (filter?.symbol && child.symName !== filter.symbol && child.regions.length === 0) continue;
+        if (!opMatchesFilter(child, filter)) continue;
         printOp(child, childIndent, lines, filter);
       }
     }
@@ -95,39 +113,43 @@ function printOp(op: Operation, indent: number, lines: string[], filter?: { dial
 
 export function printMlir(module: ModuleOp, options: PrintMlirOptions = {}): string {
   const maxBytes = Math.max(256, options.maxBytes ?? DEFAULT_MAX_BYTES);
+  const filter = {
+    ...(options.dialect ? { dialect: options.dialect } : {}),
+    ...(options.symbol ? { symbol: options.symbol } : {}),
+  };
   const topBlock = module.root.regions[0]?.blocks[0];
   const children = (topBlock?.ops ?? []).filter((fileOp) => {
     if (options.file && fileOp.loc.file !== options.file && !fileOp.loc.file.startsWith(options.file)) {
       return false;
     }
-    if (options.symbol) {
-      const sym = options.symbol;
-      const fileOpsBlock = fileOp.regions[0]?.blocks[0]?.ops ?? [];
-      return fileOpsBlock.some((child) => child.symName === sym);
-    }
-    return true;
+    return opMatchesFilter(fileOp, filter);
   });
 
-  const filteredRoot: Operation = {
+  const emptyRoot: Operation = {
     ...module.root,
-    regions: [{ blocks: [{ label: 'bb0', args: [], ops: children }] }],
+    regions: [{ blocks: [{ label: 'bb0', args: [], ops: [] }] }],
   };
+  const shellLines: string[] = [];
+  printOp(emptyRoot, 0, shellLines);
+  const openLine = shellLines[0] ?? 'builtin.module {';
+  const closeLine = shellLines[shellLines.length - 1] ?? '}';
+  const truncLine = `  // [mlir truncated at ${maxBytes} bytes]`;
+  const reserveBytes = Buffer.byteLength(`\n${truncLine}\n${closeLine}`, 'utf8');
 
-  const lines: string[] = [];
-  printOp(filteredRoot, 0, lines, {
-    ...(options.dialect ? { dialect: options.dialect } : {}),
-    ...(options.symbol ? { symbol: options.symbol } : {}),
-  });
-
-  let out = '';
-  for (const line of lines) {
-    const sep = out ? '\n' : '';
-    if (Buffer.byteLength(out, 'utf8') + Buffer.byteLength(sep + line, 'utf8') > maxBytes) {
-      return `${out}\n// [mlir truncated at ${maxBytes} bytes]`;
+  let body = openLine;
+  let truncated = false;
+  for (const child of children) {
+    const childLines: string[] = [];
+    printOp(child, 1, childLines, filter);
+    const blockText = `\n${childLines.join('\n')}`;
+    if (Buffer.byteLength(body, 'utf8') + Buffer.byteLength(blockText, 'utf8') + reserveBytes > maxBytes) {
+      truncated = true;
+      break;
     }
-    out += sep + line;
+    body += blockText;
   }
-  return out;
+
+  return truncated ? `${body}\n${truncLine}\n${closeLine}` : `${body}\n${closeLine}`;
 }
 
 export function printModuleSummary(module: ModuleOp): string {
