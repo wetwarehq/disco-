@@ -18,8 +18,9 @@ Usage:
     [--title T] [--description D] [--project P] [--cycle N] [--due D] [--estimate N] [--parent ID]
     [--team K] [--label L] [--comment REF] [--text T]
   disco build owner/repo "task"
-  disco image "prompt" [--style S]
+  disco image "prompt" [--style S] [--out FILE]
   disco video "prompt" [--style S] [--out FILE]
+  disco choose SET 1-4|none
   disco recurse "feature" --source antigravity|prime-intellect|agora [--repo owner/repo]
   disco improve ["goal"] [--repo owner/repo] [--mode introspect|apply] [--path PREFIX] [--dialect D]
   disco wallet pay URL --channel ID
@@ -241,7 +242,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --out)
-      [ "$command" = video ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --out requires a file for video' >&2; exit 2; }
+      { [ "$command" = image ] || [ "$command" = video ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --out requires a file for image or video' >&2; exit 2; }
       out=$2
       shift 2
       ;;
@@ -382,7 +383,7 @@ case "$command" in
     [ "$positional_count" -le 1 ] || { usage >&2; exit 2; }
     expected_count=$positional_count
     ;;
-  rubric|comment|build) expected_count=2 ;;
+  rubric|comment|build|choose) expected_count=2 ;;
   rubrics) expected_count=0 ;;
   news)
     [ "$positional_count" -le 1 ] || { usage >&2; exit 2; }
@@ -657,6 +658,10 @@ case "$command" in
     [ -z "$emote_url" ] || append_arg url "$emote_url"
     [ -z "$emote_message" ] || append_arg message "$emote_message"
     ;;
+  choose)
+    append_arg set "$positional_one"
+    append_arg option "$positional_two"
+    ;;
   image|video)
     append_arg prompt "$positional_one"
     [ -z "$style" ] || append_arg style "$style"
@@ -699,7 +704,7 @@ request_body="${request_body}}"
 
 accept=text/plain
 if [ "$json" -eq 1 ] || [ -n "$md" ]; then accept=application/json; fi
-if [ "$command" = video ]; then accept=application/octet-stream; fi
+if [ "$command" = video ] || [ -n "$out" ]; then accept=application/json; fi
 
 response_file=$(mktemp "${TMPDIR:-/tmp}/disco-response.XXXXXX")
 headers_file=$(mktemp "${TMPDIR:-/tmp}/disco-headers.XXXXXX")
@@ -741,35 +746,32 @@ if awk '
   printf '%s\n' 'disco: Discord echo failed' >&2
 fi
 
-if [ "$command" = video ]; then
-  if [ -n "$out" ]; then
-    saved_path=$out
-  else
-    saved_path=$(
-      awk '
-        tolower($1) == "content-disposition:" {
-          line = $0
-          sub(/^[^:]*:[ \t]*/, "", line)
-          sub(/^.*filename="/, "", line)
-          sub(/".*$/, "", line)
-          filename = line
-        }
-        END { print filename }
-      ' "$headers_file"
-    )
-    case "$saved_path" in
-      ''|*/*|*[!A-Za-z0-9._-]*)
-        printf '%s\n' 'disco: invalid filename from server' >&2
-        exit 1
-        ;;
-    esac
-    if [ -z "$out" ] && [ -e "$saved_path" ]; then
-      printf 'disco: %s exists\n' "$saved_path" >&2
-      exit 1
-    fi
-  fi
-  mv "$response_file" "$saved_path"
-  printf '%s\n' "$saved_path"
+if [ "$command" = video ] || [ -n "$out" ]; then
+  node - "$response_file" "$out" <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const response = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+if (!/^[a-f0-9]{16}$/.test(response.set) || !Array.isArray(response.options)) {
+  console.error('disco: invalid options from server');
+  process.exit(1);
+}
+const out = process.argv[3];
+const target = path.parse(out || `disco-video-${response.set}.mp4`);
+const files = response.options.map((option, index) => ({
+  option,
+  file: path.join(target.dir, index === 0 ? target.base : `${target.name}-${index + 1}${target.ext}`),
+}));
+const taken = files.slice(out ? 1 : 0).find(({ file }) => fs.existsSync(file));
+if (taken) {
+  console.error(`disco: ${taken.file} exists`);
+  process.exit(1);
+}
+console.log(`set ${response.set}`);
+files.forEach(({ option, file }, index) => {
+  fs.writeFileSync(file, Buffer.from(option.base64, 'base64'));
+  console.log(`${index + 1}. ${option.label}: ${file}`);
+});
+NODE
 elif [ -n "$md" ]; then
   node - "$response_file" "$md" "$json" <<'NODE'
 const fs = require('node:fs');

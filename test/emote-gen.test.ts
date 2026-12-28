@@ -7,13 +7,13 @@ import { MAX_EMOJI_IMAGE_BYTES, normalizeEmojiSlug } from '../src/discord/emote.
 import { BotClient } from '../src/discord/gateway.js';
 import {
   DEFAULT_RECRAFT_MODEL,
-  generateEmoji,
+  generateEmojis,
   pickLatestFastRecraftModel,
   resetRecraftModelCacheForTest,
   resizeEmojiBytes,
   resizePngInNode,
   resolveLatestRecraftModel,
-  tulipEmojiPrompt,
+  tulipEmojiPrompts,
 } from '../src/tools/emote-gen.js';
 
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
@@ -93,12 +93,15 @@ describe('resolveLatestRecraftModel', () => {
   });
 });
 
-describe('tulipEmojiPrompt & generateEmoji', () => {
+describe('tulipEmojiPrompts & generateEmojis', () => {
   it('falls back to a deterministic emoji prompt if tulip chat fails', async () => {
     const fetchFn = vi.fn(async () => new Response('bad', { status: 500 })) as unknown as typeof fetch;
-    const prompt = await tulipEmojiPrompt('disco_ball', 'disco ball', { apiKey: 'k', fetchFn });
-    expect(prompt).toContain('disco ball');
-    expect(prompt).toContain('Discord custom emoji');
+    const drafts = await tulipEmojiPrompts('disco_ball', 'disco ball', { apiKey: 'k', fetchFn, count: 4 });
+    expect(new Set(drafts.map((draft) => draft.prompt)).size).toBe(4);
+    for (const { prompt } of drafts) {
+      expect(prompt).toContain('disco ball');
+      expect(prompt).toContain('Discord custom emoji');
+    }
   });
 
   it('runs tulip -> recraft/latest -> resize and reports stages', async () => {
@@ -124,7 +127,18 @@ describe('tulipEmojiPrompt & generateEmoji', () => {
       if (url.endsWith('/chat/completions')) {
         return new Response(
           JSON.stringify({
-            choices: [{ message: { content: 'sparkling chrome disco ball sticker icon, bold vector, solid white background' } }],
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    options: [
+                      { label: 'chrome', prompt: 'sparkling chrome disco ball sticker icon' },
+                      { label: 'gold', prompt: 'sparkling gold disco ball sticker icon' },
+                    ],
+                  }),
+                },
+              },
+            ],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
@@ -138,10 +152,11 @@ describe('tulipEmojiPrompt & generateEmoji', () => {
       throw new Error(`unexpected url ${url}`);
     }) as unknown as typeof fetch;
 
-    const result = await generateEmoji(
+    const result = await generateEmojis(
       { slug: 'disco-ball', onStage: (s) => stages.push(s) },
       {
         apiKey: 'test-key',
+        count: 2,
         fetchFn,
         resizeFn: async (bytes, contentType) => ({ bytes, contentType }),
       },
@@ -150,9 +165,11 @@ describe('tulipEmojiPrompt & generateEmoji', () => {
     expect(stages).toEqual(['tulip', 'imagen']);
     expect(result.name).toBe('disco_ball');
     expect(result.model).toBe('recraft/recraft-v4.2-flash');
-    expect(result.prompt).toContain('sparkling chrome disco ball');
-    expect(result.contentType).toBe('image/png');
-    expect(result.bytes.equals(PNG_HEADER)).toBe(true);
+    expect(result.options.map((option) => option.label).sort()).toEqual(['chrome', 'gold']);
+    for (const option of result.options) {
+      expect(option.contentType).toBe('image/png');
+      expect(option.bytes.equals(PNG_HEADER)).toBe(true);
+    }
     const imageReq = requests.find((r) => r.url.endsWith('/images'));
     expect(imageReq?.body).toMatchObject({
       model: 'recraft/recraft-v4.2-flash',
@@ -229,17 +246,15 @@ describe('tulipEmojiPrompt & generateEmoji', () => {
 });
 
 describe('/emote name:<slug> slash command', () => {
-  it('generates and creates a guild emoji via /emote name:<slug>', async () => {
+  it('shows options for /emote name:<slug> and creates only the picked emoji, once', async () => {
     const generateEmote = vi.fn(async (input: { slug: string; onStage?: (s: 'tulip' | 'imagen') => void }) => {
       input.onStage?.('tulip');
       input.onStage?.('imagen');
       return {
         name: 'disco_ball',
         concept: 'disco ball',
-        prompt: 'sparkling disco ball icon',
         model: 'recraft/recraft-v4.1-flash-v2',
-        bytes: PNG_HEADER,
-        contentType: 'image/png',
+        options: ['chrome', 'gold'].map((label) => ({ label, prompt: label, bytes: PNG_HEADER, contentType: 'image/png' })),
       };
     });
     const bot = new BotClient(
@@ -289,9 +304,14 @@ describe('/emote name:<slug> slash command', () => {
     vi.spyOn(bot.client.guilds, 'fetch').mockResolvedValue({
       emojis: { create: createEmoji },
     } as never);
+    vi.spyOn(bot.client.channels, 'fetch').mockResolvedValue({
+      guildId: '222222222222222222',
+      isDMBased: () => false,
+      isVoiceBased: () => false,
+    } as never);
 
     const deferReply = vi.fn(async () => {});
-    const editReply = vi.fn(async () => {});
+    const editReply = vi.fn(async (_payload: { components?: { toJSON(): { components: { custom_id: string }[] } }[] }) => {});
     const interaction = {
       isModalSubmit: () => false,
       isButton: () => false,
@@ -301,7 +321,7 @@ describe('/emote name:<slug> slash command', () => {
       channelId: '444444444444444444',
       user: { id: '999', username: 'mc' },
       memberPermissions: { has: (p: bigint) => p === PermissionFlagsBits.CreateGuildExpressions },
-      appPermissions: { has: (p: bigint) => p === PermissionFlagsBits.CreateGuildExpressions },
+      appPermissions: { has: () => true },
       options: {
         getSubcommand: () => null,
         getString: (name: string) => (name === 'name' ? 'disco-ball' : null),
@@ -312,14 +332,44 @@ describe('/emote name:<slug> slash command', () => {
     } as unknown as ChatInputCommandInteraction;
 
     bot.client.emit(Events.InteractionCreate, interaction);
-    await vi.waitFor(() => expect(createEmoji).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(editReply.mock.calls.at(-1)?.[0].components).toHaveLength(1));
+    expect(createEmoji).not.toHaveBeenCalled();
+    const ids = editReply.mock.calls.at(-1)![0].components![0]!.toJSON().components.map((button) => button.custom_id);
+    expect(ids).toHaveLength(3);
+
+    const press = (customId: string, userId: string) => {
+      const button = {
+        isModalSubmit: () => false,
+        isButton: () => true,
+        customId,
+        guildId: '222222222222222222',
+        user: { id: userId, username: 'mc' },
+        memberPermissions: { has: () => true },
+        deferUpdate: vi.fn(async () => {}),
+        editReply: vi.fn(async () => {}),
+        followUp: vi.fn(async (_payload: { content: string }) => {}),
+        reply: vi.fn(async (_payload: { content: string }) => {}),
+      };
+      bot.client.emit(Events.InteractionCreate, button as never);
+      return button;
+    };
+    const stranger = press(ids[0]!, '111');
+    await vi.waitFor(() => expect(stranger.reply).toHaveBeenCalledTimes(1));
+
+    createEmoji.mockRejectedValueOnce(new Error('no emoji slots'));
+    const failed = press(ids[1]!, '999');
+    await vi.waitFor(() => expect(failed.followUp.mock.calls[0]?.[0].content).toContain('no emoji slots'));
+
+    await new Promise((resolve) => setImmediate(resolve));
+    const picked = press(ids[1]!, '999');
+    press(ids[1]!, '999');
     await vi.waitFor(() =>
-      expect(editReply).toHaveBeenCalledWith(
-        expect.objectContaining({
-          content: expect.stringContaining('<:disco_ball:555555555555555555>'),
-        }),
-      ),
+      expect(picked.followUp.mock.calls[0]?.[0].content).toContain('<:disco_ball:555555555555555555>'),
     );
+    expect(createEmoji).toHaveBeenCalledTimes(2);
+    expect(picked.editReply).toHaveBeenCalledWith({ components: [] });
+    const again = press(ids[0]!, '999');
+    await vi.waitFor(() => expect(again.reply.mock.calls[0]?.[0].content).toContain('already picked'));
     expect(deferReply).toHaveBeenCalledTimes(1);
     expect(generateEmote).toHaveBeenCalledWith(expect.objectContaining({ slug: 'disco-ball' }));
   });

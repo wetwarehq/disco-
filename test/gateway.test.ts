@@ -26,7 +26,7 @@ import {
 } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
-import type { VideoResult } from '../src/tools/video.js';
+import type { VideoOptionsResult, VideoResult } from '../src/tools/video.js';
 import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 import { LinearResolveError } from '../src/tools/linear.js';
 import { parseLinearWritePlan, type LinearIntentOp } from '../src/tools/linear-intent.js';
@@ -2609,8 +2609,17 @@ describe('media permissions', () => {
     expect(image).not.toHaveBeenCalled();
   });
 
-  it('posts an image prompt as text without a file', async () => {
-    const image = vi.fn(async () => ({ style: 'anime' as const, prompt: 'a blue bird --niji --ar 16:9' }));
+  it('posts image options with a button for each', async () => {
+    const image = vi.fn(async () => ({
+      style: 'anime' as const,
+      model: 'recraft/test',
+      options: ['near', 'far'].map((label) => ({
+        label,
+        prompt: `${label} blue bird --niji --ar 16:9`,
+        bytes: Buffer.from(label),
+        contentType: 'image/webp',
+      })),
+    }));
     client = new BotClient(
       { name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] },
       () => {},
@@ -2623,10 +2632,12 @@ describe('media permissions', () => {
     Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-user' } });
     const send = vi.fn().mockResolvedValue(undefined);
     const permissions = {
-      has: vi.fn((permission: bigint) => permission !== PermissionFlagsBits.AttachFiles),
+      has: vi.fn((_permission: bigint) => true),
     };
     const channel = {
+      guildId: 'guild-1',
       isDMBased: () => false,
+      isVoiceBased: () => false,
       isThread: () => false,
       isSendable: () => true,
       permissionsFor: vi.fn(() => permissions),
@@ -2652,13 +2663,12 @@ describe('media permissions', () => {
     );
 
     expect(image).toHaveBeenCalledWith({ text: 'a blue bird' });
-    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.SendMessages);
-    expect(permissions.has).not.toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
-    expect(send).toHaveBeenCalledWith({
-      content: 'Midjourney prompt (anime):\n```\na blue bird --niji --ar 16:9\n```',
-      allowedMentions: { parse: [] },
-    });
-    expect(send.mock.calls[0]?.[0]).not.toHaveProperty('files');
+    expect(permissions.has).toHaveBeenCalledWith(PermissionFlagsBits.AttachFiles);
+    const payload = send.mock.calls[0]![0];
+    expect(payload.content).toBe('Image (anime) — pick one:\n**1.** near\n**2.** far');
+    expect(payload.files.map((file: { name: string }) => file.name)).toEqual(['option-1.webp', 'option-2.webp']);
+    const labels = payload.components[0].toJSON().components.map((button: { label: string }) => button.label);
+    expect(labels).toEqual(['1', '2', 'None']);
   });
 
   it('allows media work in DMs without guild permission checks', async () => {
@@ -2891,7 +2901,7 @@ describe('deliverAs', () => {
   });
 });
 
-describe('deliverVideo', () => {
+describe('deliverVideos', () => {
   let client: BotClient | undefined;
 
   afterEach(async () => {
@@ -2900,7 +2910,7 @@ describe('deliverVideo', () => {
     vi.restoreAllMocks();
   });
 
-  it('sets the channel Activity to the published video before sending launch controls', async () => {
+  it('publishes clips that are too large as one page before sending launch controls', async () => {
     const events: string[] = [];
     const publishVideo = vi.fn(async () => {
       events.push('publish');
@@ -2931,17 +2941,23 @@ describe('deliverVideo', () => {
       events.push('launch');
     });
     const deliverVideo = (
-      client as unknown as { deliverVideo: (channelId: string, result: VideoResult) => Promise<void> }
-    ).deliverVideo.bind(client);
-    const result: VideoResult = {
+      client as unknown as {
+        deliverVideos: (channelId: string, result: VideoOptionsResult, owner: object) => Promise<void>;
+      }
+    ).deliverVideos.bind(client);
+    const result: VideoOptionsResult = {
       style: 'photoreal',
-      prompt: 'A blue kite crosses a sunset.',
       model: 'openart/muse-video-2',
       duration: 4,
-      bytes: Buffer.alloc(10 * 1024 * 1024 + 1),
+      options: ['kite escapes', 'kite returns'].map((label) => ({
+        label,
+        prompt: label,
+        bytes: Buffer.alloc(10 * 1024 * 1024 + 1),
+      })),
     };
 
-    await deliverVideo('channel-1', result);
+    await deliverVideo('channel-1', result, { request: 'kite', requesterId: '1', guildId: null, persist: false });
+    expect(publishVideo).toHaveBeenCalledTimes(1);
 
     expect(setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
     expect(events).toEqual(['publish', `set:channel-1:${app.id}`, 'message', 'launch']);

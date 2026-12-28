@@ -2,6 +2,10 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Fetch } from '../context/github.js';
+import { createLimiter } from '../taste/options.js';
+
+/** Parallel submits race to refresh the CLI's shared login, and the losers fail as signed out. */
+const submitLimit = createLimiter(1);
 
 export interface OpenArtRunResult {
   code: number | null;
@@ -201,7 +205,7 @@ export async function generateOpenArtAsset(
   if (generation.resolution) args.push('--resolution', generation.resolution);
   args.push('--async', '--json', '--no-input', '--quiet');
 
-  const submit = await runChecked(opts, args, 'generation');
+  const submit = await submitLimit(() => runChecked(opts, args, 'generation'));
   const id = historyId(submit.stdout);
   if (!id) throw new Error('OpenArt submit did not return a history id');
 

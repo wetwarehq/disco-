@@ -44,7 +44,9 @@ import {
   type EventsCommandResult,
 } from '../tools/events.js';
 import type { ResearchOptions } from '../tools/research.js';
-import type { VideoInput, VideoResult } from '../tools/video.js';
+import type { VideoInput, VideoOptionsResult } from '../tools/video.js';
+import { HOOK_REQUESTER, type OptionSet, type TasteService } from '../taste/index.js';
+import type { OptionMedium } from '../taste/options.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import { WalletError } from '../tools/wallet/policy.js';
 import { formatUsdc } from '../tools/wallet/payments.js';
@@ -74,7 +76,8 @@ type HookRecurseThread = (
   spec: string,
 ) => Promise<RecurseThread>;
 type HookImage = (input: ImageInput) => Promise<ImageResult>;
-type HookVideo = (input: VideoInput) => Promise<VideoResult>;
+type HookVideo = (input: VideoInput) => Promise<VideoOptionsResult>;
+type HookOption = { label: string; prompt: string; bytes: Buffer; contentType: string };
 type HookResearch = (subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>;
 type HookRubric = (name: string, target: string) => Promise<RubricResult | null>;
 type HookFile = { attachment: Buffer; name: string };
@@ -108,6 +111,8 @@ export interface HookDeps {
     | null;
   image: HookImage | null;
   video: HookVideo | null;
+  taste?: TasteService | null;
+  postOptions?: ((channelId: string, set: OptionSet, options: HookOption[]) => Promise<void>) | null;
   canNotify: ((channelId: string) => Promise<boolean>) | null;
   rubric: HookRubric | null;
   listRubrics: (() => Promise<RubricDef[]>) | null;
@@ -271,6 +276,59 @@ function echoText(deps: HookDeps, channelId: string, content: string): Promise<v
 function echoFile(deps: HookDeps, channelId: string, content: string, file: HookFile): Promise<void> {
   if (!deps.notifyFile) throw new Error('Discord file notification unavailable');
   return deps.notifyFile(channelId, content, file);
+}
+
+function reserveOptions(cmd: OptionMedium, deps: HookDeps): TasteService {
+  if (!deps.taste) toolUnavailable(cmd);
+  if (!deps.taste.reserve(HOOK_REQUESTER, deps.taste.count(cmd))) {
+    throw new HttpError(429, 'daily render limit reached');
+  }
+  return deps.taste;
+}
+
+/** Option 1 also fills the top-level fields, which older clients read. */
+function optionsOutcome(
+  deps: HookDeps,
+  taste: TasteService,
+  medium: 'image' | 'video',
+  request: string,
+  result: { style: string; model: string },
+  options: HookOption[],
+  fields: Record<string, unknown>,
+): HookOutcome {
+  const set = taste.open({
+    medium,
+    request,
+    requesterId: HOOK_REQUESTER,
+    guildId: null,
+    persist: true,
+    model: result.model,
+    style: result.style,
+    options: options.map(({ label, prompt }) => ({ label, prompt })),
+  });
+  return {
+    status: 200,
+    fields: {
+      ...fields,
+      prompt: options[0]!.prompt,
+      set: set.id,
+      options: options.map((option, index) => ({
+        option: index + 1,
+        label: option.label,
+        prompt: option.prompt,
+        mime: option.contentType,
+        base64: option.bytes.toString('base64'),
+      })),
+    },
+    primary: [
+      `set ${set.id}`,
+      ...options.map((option, index) => `${index + 1}. ${option.label}\n${option.prompt}`),
+    ].join('\n'),
+    echo: (channelId) => {
+      if (!deps.postOptions) throw new Error('Discord notification unavailable');
+      return deps.postOptions(channelId, set, options);
+    },
+  };
 }
 
 async function runCommand(
@@ -829,6 +887,7 @@ async function runCommand(
     const prompt = requiredString(args, 'prompt', 8000);
     const style = parseImageStyle(optionalString(args, 'style', 32));
     if (!deps.image) toolUnavailable(cmd);
+    const taste = reserveOptions(cmd, deps);
     let result: ImageResult;
     try {
       const input: ImageInput = { text: prompt, ...(style ? { style } : {}) };
@@ -836,47 +895,55 @@ async function runCommand(
     } catch (error) {
       return toolFailed(cmd, error);
     }
-    const copypasta = `Midjourney prompt (${result.style}):\n\`\`\`\n${result.prompt}\n\`\`\``;
-    return {
-      status: 200,
-      fields: { prompt: result.prompt, style: result.style },
-      primary: result.prompt,
-      ...(channel ? { echo: (channelId: string) => echoText(deps, channelId, copypasta) } : {}),
-    };
+    return optionsOutcome(deps, taste, cmd, prompt, result, result.options, { style: result.style });
   }
 
   if (cmd === 'video') {
     const prompt = requiredString(args, 'prompt', 8000);
     const style = parseStyle(optionalString(args, 'style', 32), 'style');
     if (!deps.video) toolUnavailable(cmd);
-    let result: VideoResult;
+    const taste = reserveOptions(cmd, deps);
+    let result: VideoOptionsResult;
     try {
       const input: VideoInput = { text: prompt, ...(style ? { style } : {}) };
       result = await deps.video(input);
     } catch (error) {
       return toolFailed(cmd, error);
     }
-    const filename = mediaFilename('video', 'mp4');
+    const options = result.options.map((option) => ({ ...option, contentType: 'video/mp4' }));
+    const first = options[0]!;
     return {
-      status: 200,
-      fields: {
-        prompt: result.prompt,
+      ...optionsOutcome(deps, taste, cmd, prompt, result, options, {
         model: result.model,
         duration: result.duration,
-        mime: 'video/mp4',
-        base64: result.bytes.toString('base64'),
-      },
-      primary: `Prompt: ${result.prompt} · Model: ${result.model}`,
-      media: { bytes: result.bytes, mime: 'video/mp4', filename },
-      ...(channel
-        ? {
-            echo: (channelId: string) =>
-              echoFile(deps, channelId, `Prompt: ${result.prompt} · Model: ${result.model}`, {
-                attachment: result.bytes,
-                name: filename,
-              }),
-          }
-        : {}),
+        mime: first.contentType,
+        base64: first.bytes.toString('base64'),
+      }),
+      media: { bytes: first.bytes, mime: first.contentType, filename: mediaFilename('video', 'mp4') },
+    };
+  }
+
+  if (cmd === 'choose') {
+    const id = requiredString(args, 'set', 32).trim();
+    const option = requiredString(args, 'option', 8).trim().toLowerCase();
+    if (!/^([1-4]|none)$/.test(option)) throw new HttpError(400, 'option must be 1-4 or none');
+    if (!deps.taste) toolUnavailable(cmd);
+    const position = option === 'none' ? null : Number(option);
+    const picked = deps.taste.pick(id, HOOK_REQUESTER, position);
+    if (picked.status !== 'ok') {
+      const [status, message] = {
+        missing: [404, 'unknown option set'],
+        forbidden: [403, 'this set was not made through the hook'],
+        picked: [409, 'already picked from this set'],
+        'bad-option': [400, 'this set has no such option'],
+      }[picked.status] as [number, string];
+      throw new HttpError(status, message);
+    }
+    const chosen = picked.set.options.find((entry) => entry.position === position);
+    return {
+      status: 200,
+      fields: { set: id, option: position, ...(chosen ? { prompt: chosen.prompt } : {}) },
+      primary: chosen ? chosen.prompt : 'picked none',
     };
   }
 
@@ -1698,6 +1765,7 @@ export async function handleHookRequest(
       'wallet',
       'image',
       'video',
+      'choose',
     ].includes(cmd)
   ) {
     throw new HttpError(400, 'unknown command');

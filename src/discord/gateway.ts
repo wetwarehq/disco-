@@ -71,7 +71,7 @@ import {
 import { formatDirectorEmbedSummary } from '../tools/roll-director.js';
 import type { ParseResult } from '../tools/parse.js';
 import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } from '../tools/parse-run.js';
-import type { VideoInput, VideoResult, VideoStyle } from '../tools/video.js';
+import type { VideoInput, VideoOptionsResult, VideoResult, VideoStyle } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import type { ExploreThread, PromptBookMedium, Queue } from '../queue/queue.js';
@@ -102,7 +102,9 @@ import {
   type ReactionInfo,
 } from './emote.js';
 import { Telemeter } from './telemetry.js';
-import type { EmoteGenInput, GeneratedEmoji } from '../tools/emote-gen.js';
+import type { EmoteGenInput, GeneratedEmojis } from '../tools/emote-gen.js';
+import { TasteService, type NewOptionSet, type OptionSet } from '../taste/index.js';
+import type { OptionMedium } from '../taste/options.js';
 import { collectReplyChain, type ReplySummarizer } from './reply-chain.js';
 import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
@@ -130,6 +132,36 @@ export async function sendVoiceRollPayload(
 type VideoGuardBlock = { kind: 'user'; retryAfter: number } | { kind: 'fleet' };
 type VideoReply = (content: string, ephemeral?: boolean) => Promise<unknown>;
 type ImageGuardBlock = { retryAfter: number };
+export type OptionFile = { attachment: Buffer; name: string };
+type PublishVideos = (clips: { label: string; bytes: Buffer }[]) => Promise<{ id: string; url: string }>;
+type OptionScope = { guildId: string | null; persist: boolean };
+
+const DAILY_LIMIT_MESSAGE = 'Today’s render limit for this server is used up. Try again after 00:00 UTC.';
+
+export function optionRows(set: OptionSet): ActionRowBuilder<ButtonBuilder>[] {
+  if (set.options.length < 2) return [];
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      ...set.options.map(({ position }) =>
+        new ButtonBuilder().setCustomId(`taste:${set.id}:${position}`).setLabel(String(position)).setStyle(ButtonStyle.Primary),
+      ),
+      new ButtonBuilder().setCustomId(`taste:${set.id}:none`).setLabel('None').setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+}
+
+export function optionSummary(set: OptionSet, heading: string): string {
+  return [`${heading} — pick one:`, ...set.options.map(({ position, label }) => `**${position}.** ${label}`)].join('\n');
+}
+
+function promptBlock(set: OptionSet, position: number): string {
+  const prompt = set.options.find((option) => option.position === position)!.prompt;
+  return `${set.medium === 'image' ? 'Midjourney prompt' : 'Prompt'}:\n\`\`\`\n${prompt.replace(/`/g, 'ˋ')}\n\`\`\``;
+}
+
+export function imageFileName(position: number, contentType: string): string {
+  return `option-${position}.${contentType.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`;
+}
 type RollMessagePayload = {
   content: string;
   allowedMentions: { parse: [] };
@@ -331,6 +363,11 @@ function enabledRollButtons(interaction: ButtonInteraction): ActionRowBuilder<Bu
   });
 }
 
+function isTooLarge(error: unknown): boolean {
+  const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown };
+  return code === 40005 || status === 413;
+}
+
 function videoBlockedMessage(block: VideoGuardBlock): string {
   if (block.kind === 'fleet') return 'Video generation is at capacity — try again shortly.';
   return `Video already running or on cooldown — try again in ${block.retryAfter}s.`;
@@ -497,6 +534,7 @@ export class BotClient {
   private personaWebhookLoads = new Map<string, Promise<Webhook>>();
   private personaWebhookFailures = new Map<string, { until: number; error: string }>();
   private rubricUsers = new Set<string>();
+  private picksInFlight = new Set<string>();
 
   static reserveVideoSlot(): boolean {
     if (BotClient.videosInFlight >= MAX_VIDEOS_IN_FLIGHT) return false;
@@ -514,9 +552,9 @@ export class BotClient {
     private speech: SpeechConfig | null = null,
     private onError: (err: unknown) => void = () => {},
     private appsUrl = 'https://apps.getwetware.xyz',
-    private video: ((input: VideoInput) => Promise<VideoResult>) | null = null,
+    private video: ((input: VideoInput) => Promise<VideoOptionsResult>) | null = null,
     private image: ((input: ImageInput) => Promise<ImageResult>) | null = null,
-    private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
+    private publishVideos: PublishVideos | null = null,
     private setChannelApp: ((channelId: string, appId: string) => Promise<void>) | null = null,
     private linear: {
       client: Pick<LinearClient, 'createIssue' | 'comment'>;
@@ -559,11 +597,12 @@ export class BotClient {
     private replySummarizer: ReplySummarizer | null = null,
     private memory: MemoryService | null = null,
     private luma: LumaClient | null = null,
-    private generateEmote: ((input: EmoteGenInput) => Promise<GeneratedEmoji>) | null = null,
+    private generateEmote: ((input: EmoteGenInput) => Promise<GeneratedEmojis>) | null = null,
     private updates: UpdateLoopService | null = null,
     private investigate: ((subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>) | null = null,
     private improve: Pick<ImproveService, 'run' | 'preflight' | 'resolveRepo'> | null = null,
     private runEvents: ((input: EventsCommandInput) => Promise<EventsCommandResult>) | null = null,
+    private taste: TasteService = new TasteService({ dbPath: ':memory:' }),
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -761,6 +800,10 @@ export class BotClient {
       if (interaction.isButton()) {
         if (interaction.customId.startsWith('roll:')) {
           void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
+          return;
+        }
+        if (interaction.customId.startsWith('taste:')) {
+          void this.handleTasteButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
         if (interaction.customId.startsWith('invest:')) {
@@ -1079,6 +1122,83 @@ export class BotClient {
     await send(rollBeatPayload(result.sessionId, result.beat));
     if (result.closing) {
       await send(rollClosingPayload(result.closing));
+    }
+  }
+
+  private async optionScope(channelId: string): Promise<OptionScope> {
+    const channel = await this.client.channels.fetch(channelId);
+    const guildId = channel && 'guildId' in channel ? (channel.guildId ?? null) : null;
+    const hidden =
+      !channel ||
+      channel.isDMBased() ||
+      channel.isVoiceBased() ||
+      channel.type === ChannelType.PrivateThread;
+    return { guildId, persist: guildId !== null && !hidden };
+  }
+
+  private reserveOptions(medium: OptionMedium, scope: OptionScope, userId: string): boolean {
+    return this.taste.reserve(scope.guildId ?? `dm:${userId}`, this.taste.count(medium));
+  }
+
+  private async handleTasteButton(interaction: ButtonInteraction): Promise<void> {
+    const refuse = (content: string) =>
+      interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    const match = /^taste:([a-f0-9]{16}):([1-4]|none)$/.exec(interaction.customId);
+    if (!match) return void (await refuse('These options have expired.'));
+    const id = match[1]!;
+    const userId = interaction.user.id;
+    const position = match[2] === 'none' ? null : Number(match[2]);
+    const checked = this.taste.check(id, userId, position);
+    if (checked.status !== 'ok') {
+      await refuse(
+        checked.status === 'forbidden'
+          ? 'Only the person who asked for these can pick.'
+          : checked.status === 'picked'
+            ? 'You already picked from this set.'
+            : 'These options have expired.',
+      );
+      return;
+    }
+    const { set, requester } = checked;
+    const makesEmoji = requester && set.medium === 'emote' && position !== null;
+    if (makesEmoji && !interaction.memberPermissions?.has(PermissionFlagsBits.CreateGuildExpressions)) {
+      return void (await refuse('You need the **Create Expressions** permission to create server emojis.'));
+    }
+    const key = `${id}:${userId}`;
+    if (this.picksInFlight.has(key)) return void (await interaction.deferUpdate());
+    this.picksInFlight.add(key);
+    try {
+      await interaction.deferUpdate();
+      let result = position === null ? 'Picked none of them.' : `Picked **${position}**.`;
+      if (makesEmoji) {
+        try {
+          const created = await this.createGuildEmoji(interaction.guildId!, {
+            name: set.emojiName!,
+            image: set.options.find((option) => option.position === position)!.bytes!,
+            reason: `Generated via /emote by ${interaction.user.username}`,
+          });
+          result = `Picked **${position}**. Created emoji ${created.format} (\`:${created.name}:\`, ID \`${created.id}\`).`;
+        } catch (error) {
+          await interaction.followUp({
+            content: `Failed to create \`:${set.emojiName}:\`: ${errorMessage(error)}`,
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+      } else if (requester && position !== null) {
+        result += ` ${promptBlock(set, position)}`;
+      }
+      this.taste.pick(id, userId, position);
+      log('option pick', { bot: this.bot.name, medium: set.medium, set: id, position, requester });
+      if (this.taste.settled(id)) await interaction.editReply({ components: [] });
+      await interaction.followUp({
+        content: requester ? result : 'Pick saved.',
+        ...(requester ? {} : { flags: MessageFlags.Ephemeral }),
+        allowedMentions: { parse: [] },
+      });
+    } finally {
+      this.picksInFlight.delete(key);
     }
   }
 
@@ -1808,6 +1928,14 @@ export class BotClient {
         });
         return;
       }
+      if (!interaction.appPermissions?.has(PermissionFlagsBits.AttachFiles)) {
+        await interaction.reply({
+          content: 'I need the **Attach Files** permission to show emoji options.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
       const rawSlug = interaction.options.getString('name', true);
       let slug: { name: string; concept: string };
       try {
@@ -1820,6 +1948,11 @@ export class BotClient {
         });
         return;
       }
+      const scope = await this.optionScope(interaction.channelId);
+      if (!this.reserveOptions('emote', scope, interaction.user.id)) {
+        await interaction.reply({ content: DAILY_LIMIT_MESSAGE, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        return;
+      }
       await interaction.deferReply();
       try {
         const generated = await this.generateEmote({
@@ -1829,14 +1962,35 @@ export class BotClient {
             void interaction.editReply({ content: label, allowedMentions: { parse: [] } }).catch(() => {});
           },
         });
-        await interaction.editReply({ content: '📤 Uploading', allowedMentions: { parse: [] } }).catch(() => {});
-        const created = await this.createGuildEmoji(interaction.guildId, {
-          name: generated.name,
-          image: generated.bytes,
-          reason: `Generated via /emote by ${interaction.user.username} (${generated.model})`,
+        const { options } = generated;
+        if (options.length === 1) {
+          const created = await this.createGuildEmoji(interaction.guildId, {
+            name: generated.name,
+            image: options[0]!.bytes,
+            reason: `Generated via /emote by ${interaction.user.username} (${generated.model})`,
+          });
+          await interaction.editReply({
+            content: `Only one option rendered, so I created it: ${created.format} (\`:${created.name}:\`, ID \`${created.id}\`).`,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        const set = this.taste.open({
+          medium: 'emote',
+          request: generated.concept,
+          requesterId: interaction.user.id,
+          ...scope,
+          model: generated.model,
+          emojiName: generated.name,
+          options,
         });
         await interaction.editReply({
-          content: `Created emoji ${created.format} (\`:${created.name}:\`, ID \`${created.id}\`) via \`${generated.model}\`.`,
+          content: optionSummary(set, `\`:${generated.name}:\``),
+          files: options.map((option, index) => ({
+            attachment: option.bytes,
+            name: imageFileName(index + 1, option.contentType),
+          })),
+          components: optionRows(set),
           allowedMentions: { parse: [] },
         });
       } catch (error) {
@@ -3474,7 +3628,9 @@ export class BotClient {
       return;
     }
     if (!(await this.canGenerateMedia(channelId, reply))) return;
+    const scope = await this.optionScope(channelId);
     const blocked = await this.runVideoGuard(userId, async () => {
+      if (!this.reserveOptions('video', scope, userId)) return void (await reply(DAILY_LIMIT_MESSAGE, true));
       await acknowledge();
       try {
         const result = await this.video!(input);
@@ -3483,9 +3639,10 @@ export class BotClient {
           style: result.style,
           model: result.model,
           duration: result.duration,
-          bytes: result.bytes.length,
+          options: result.options.length,
+          bytes: result.options.reduce((sum, option) => sum + option.bytes.length, 0),
         });
-        await this.deliverVideo(channelId, result);
+        await this.deliverVideos(channelId, result, { request: input.text, requesterId: userId, ...scope });
       } catch (error) {
         log('video failed', {
           bot: this.bot.name,
@@ -3525,31 +3682,76 @@ export class BotClient {
     return null;
   }
 
-  private async deliverVideo(channelId: string, result: VideoResult): Promise<void> {
-    const summary = `Video prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`;
-    if (result.bytes.length <= MAX_VIDEO_ATTACHMENT_BYTES) {
-      const channel = await this.client.channels.fetch(channelId);
-      if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-      await channel.send({
-        content: summary,
-        files: [{ attachment: result.bytes, name: 'video.mp4' }],
-        allowedMentions: { parse: [] },
-      });
-      return;
+  private async deliverVideos(
+    channelId: string,
+    result: VideoOptionsResult,
+    owner: Pick<NewOptionSet, 'request' | 'requesterId' | 'guildId' | 'persist'>,
+  ): Promise<void> {
+    const set = this.taste.open({
+      medium: 'video',
+      ...owner,
+      model: result.model,
+      style: result.style,
+      options: result.options.map(({ label, prompt }) => ({ label, prompt })),
+    });
+    await this.postVideoOptions(channelId, set, `Video (${result.style}, ${result.model})`, result.options);
+  }
+
+  private async postVideoOptions(
+    channelId: string,
+    set: OptionSet,
+    heading: string,
+    clips: { label: string; bytes: Buffer }[],
+  ): Promise<void> {
+    if (clips.every((clip) => clip.bytes.length <= MAX_VIDEO_ATTACHMENT_BYTES)) {
+      try {
+        await this.postOptions(
+          channelId,
+          set,
+          heading,
+          clips.map((clip, index) => ({ attachment: clip.bytes, name: `option-${index + 1}.mp4` })),
+        );
+        return;
+      } catch (error) {
+        if (!isTooLarge(error) || !this.publishVideos) throw error;
+      }
     }
-    if (!this.publishVideo) {
-      await this.sendChannelMessage(channelId, `${summary}\nVideo was too large to attach; app publishing is disabled.`);
-      return;
-    }
-    try {
-      const app = await this.publishVideo(result.bytes);
-      await this.setChannelApp?.(channelId, app.id);
-      await this.sendChannelMessage(channelId, `${summary}\nVideo: ${app.url}`);
-      await this.sendLaunch(channelId, app);
-    } catch (error) {
-      log('video publish failed', { bot: this.bot.name, error: errorMessage(error) });
-      await this.sendChannelMessage(channelId, `${summary}\nVideo was too large to attach and could not be published.`);
-    }
+    if (!this.publishVideos) throw new Error('the clips were too large to attach; app publishing is disabled');
+    const app = await this.publishVideos(clips);
+    await this.setChannelApp?.(channelId, app.id);
+    await this.postOptions(channelId, set, heading, [], app.url);
+    await this.sendLaunch(channelId, app);
+  }
+
+  private async postOptions(
+    channelId: string,
+    set: OptionSet,
+    heading: string,
+    files: OptionFile[],
+    url?: string,
+  ): Promise<void> {
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
+    const only = set.options.length === 1;
+    const content = only ? `${heading}: only one option rendered. ${promptBlock(set, 1)}` : optionSummary(set, heading);
+    await channel.send({
+      content: url ? `${content}\n${url}` : content,
+      files,
+      components: optionRows(set),
+      allowedMentions: { parse: [] },
+    });
+  }
+
+  /** Posts a set made through the HTTP hook, so critics can pick from it in Discord. */
+  async postHookOptions(channelId: string, set: OptionSet, files: { label: string; bytes: Buffer; contentType: string }[]): Promise<void> {
+    this.taste.setGuild(set.id, (await this.optionScope(channelId)).guildId);
+    if (set.medium === 'video') return this.postVideoOptions(channelId, set, 'Video', files);
+    await this.postOptions(
+      channelId,
+      set,
+      'Image',
+      files.map((file, index) => ({ attachment: file.bytes, name: imageFileName(index + 1, file.contentType) })),
+    );
   }
 
   private async sendChannelMessage(channelId: string, content: string): Promise<void> {
@@ -3692,19 +3894,35 @@ export class BotClient {
       await reply('image needs OPENROUTER_API_KEY', true);
       return;
     }
-    if (!(await this.canGenerateMedia(channelId, reply, false))) return;
+    if (!(await this.canGenerateMedia(channelId, reply))) return;
+    const scope = await this.optionScope(channelId);
     const blocked = await this.runImageGuard(userId, async () => {
+      if (!this.reserveOptions('image', scope, userId)) return void (await reply(DAILY_LIMIT_MESSAGE, true));
       await acknowledge();
       try {
         const result = await this.image!(input);
         log('image', {
           bot: this.bot.name,
           style: result.style,
-          promptLength: result.prompt.length,
+          options: result.options.length,
         });
-        await this.sendChannelMessage(
+        const set = this.taste.open({
+          medium: 'image',
+          request: input.text,
+          requesterId: userId,
+          ...scope,
+          model: result.model,
+          style: result.style,
+          options: result.options.map(({ label, prompt }) => ({ label, prompt })),
+        });
+        await this.postOptions(
           channelId,
-          `Midjourney prompt (${result.style}):\n\`\`\`\n${result.prompt}\n\`\`\``,
+          set,
+          `Image (${result.style})`,
+          result.options.map((option, index) => ({
+            attachment: option.bytes,
+            name: imageFileName(index + 1, option.contentType),
+          })),
         );
       } catch (error) {
         log('image failed', { bot: this.bot.name, style: input.style ?? 'auto', error: errorMessage(error) });
@@ -3731,7 +3949,6 @@ export class BotClient {
   private async canGenerateMedia(
     channelId: string,
     reply: VideoReply,
-    needsAttachments = true,
   ): Promise<boolean> {
     let channel;
     try {
@@ -3749,14 +3966,11 @@ export class BotClient {
         : null;
     if (
       permissions?.has(sendPermission) &&
-      (!needsAttachments || permissions.has(PermissionFlagsBits.AttachFiles))
+      permissions.has(PermissionFlagsBits.AttachFiles)
     ) {
       return true;
     }
-    await reply(
-      needsAttachments ? 'I need Attach Files permission here' : 'I need Send Messages permission here',
-      true,
-    );
+    await reply('I need Attach Files permission here', true);
     return false;
   }
 

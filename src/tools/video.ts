@@ -1,4 +1,5 @@
 import type { VideoModels } from '../fleet/config.js';
+import { parseDrafts, renderDrafts, shuffle, varyByNarrative, type Limiter, type OptionCount, type OptionDraft } from '../taste/options.js';
 import { generateOpenArt, hasOpenArtCredentials, type OpenArtOpts } from './openart.js';
 
 export type VideoStyle = 'photoreal' | 'pseudoreal' | 'anime';
@@ -31,8 +32,20 @@ export interface VideoResult {
   bytes: Buffer;
 }
 
+export interface VideoOption extends OptionDraft {
+  bytes: Buffer;
+}
+
+export interface VideoOptionsResult {
+  style: VideoStyle;
+  model: string;
+  duration: number;
+  options: VideoOption[];
+}
+
 interface ProducerResult {
   style?: unknown;
+  options?: unknown;
   prompt?: unknown;
   duration?: unknown;
   aspect_ratio?: unknown;
@@ -54,6 +67,8 @@ const KLING_SUBMIT_URL = 'https://api-singapore.klingai.com/text-to-video/';
 const KLING_TASKS_URL = 'https://api-singapore.klingai.com/tasks';
 export const VIDEO_PRODUCER_SYSTEM_PROMPT =
   'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (looks like real camera footage, but one impossible event happens in it and the shot treats it as ordinary: real lenses, light, physics and textures; never CGI, 3D render, painterly or game-like), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}';
+const VIDEO_OPTIONS_REPLY =
+  'Every option shares one style, duration and aspect_ratio, and has its own prompt under the same limits. Reply with only JSON: {"style":"...","duration":5,"aspect_ratio":"16:9","options":[{"label":"...","prompt":"..."}]}';
 const VALID_STYLES: readonly VideoStyle[] = ['photoreal', 'pseudoreal', 'anime'];
 const VALID_ASPECT_RATIOS = ['16:9', '9:16', '1:1'] as const;
 
@@ -133,7 +148,13 @@ async function jsonResponse(response: Response, provider: string): Promise<JsonO
   return body;
 }
 
-async function produce(input: VideoInput, opts: VideoOpts): Promise<VideoJob> {
+type Shot = Omit<VideoJob, 'prompt'>;
+
+async function produce(
+  input: VideoInput,
+  opts: VideoOpts,
+  systemPrompt = VIDEO_PRODUCER_SYSTEM_PROMPT,
+): Promise<{ shot: Shot; result: ProducerResult }> {
   const userText = isVideoStyle(input.style) ? `${input.text}\n\nStyle: ${input.style}.` : input.text;
   const temperature = isVideoStyle(input.style) ? VIDEO_PRODUCER_TEMPERATURE[input.style] : undefined;
   const response = await (opts.fetchFn ?? fetch)(OPENROUTER_CHAT_URL, {
@@ -143,7 +164,7 @@ async function produce(input: VideoInput, opts: VideoOpts): Promise<VideoJob> {
       model: opts.models.producer.replace(/^openrouter\//, ''),
       ...(temperature !== undefined ? { temperature } : {}),
       messages: [
-        { role: 'system', content: VIDEO_PRODUCER_SYSTEM_PROMPT },
+        { role: 'system', content: systemPrompt },
         { role: 'user', content: userText },
       ],
     }),
@@ -164,12 +185,11 @@ async function produce(input: VideoInput, opts: VideoOpts): Promise<VideoJob> {
     (VALID_ASPECT_RATIOS as readonly string[]).includes(result.aspect_ratio)
       ? result.aspect_ratio
       : '16:9';
-  return {
-    style,
-    prompt: limitPrompt(result.prompt),
-    duration: clampDuration(result.duration),
-    aspectRatio,
-  };
+  const duration =
+    opts.duration !== undefined && Number.isFinite(opts.duration)
+      ? Math.trunc(opts.duration)
+      : clampDuration(result.duration);
+  return { shot: { style, duration, aspectRatio }, result };
 }
 
 function isOpenRouterVideoUrl(value: string): boolean {
@@ -340,47 +360,44 @@ async function klingVideo(job: VideoJob, opts: VideoOpts, model: string): Promis
   }
 }
 
-export async function makeVideo(input: VideoInput, opts: VideoOpts): Promise<VideoResult> {
+async function renderClip(job: VideoJob, model: string, opts: VideoOpts): Promise<Buffer> {
+  if (model.startsWith('openart/')) {
+    if (!hasOpenArtCredentials(opts)) throw new Error('OpenArt credentials unavailable');
+    return generateOpenArt(
+      {
+        media: 'video',
+        model,
+        prompt: job.prompt,
+        duration: job.duration,
+        aspectRatio: job.aspectRatio,
+        ...(model.toLowerCase().includes('kling') ? { resolution: '1080p' } : {}),
+      },
+      opts,
+    );
+  }
+  if (model.startsWith('kling/')) return klingVideo(job, opts, model);
+  if (model.startsWith('openrouter/')) return openRouterVideo(job, model, opts);
+  throw new Error(`unsupported video provider for "${model}"`);
+}
+
+function modelsFor(style: VideoStyle, opts: VideoOpts): string[] {
+  const configured = opts.models[style];
+  return Array.isArray(configured) ? configured : [configured];
+}
+
+function checkInput(input: VideoInput, opts: VideoOpts): void {
   if (!opts.apiKey) throw new Error('video needs OPENROUTER_API_KEY');
   if (!input.text.trim()) throw new Error('video prompt is required');
-  const job = await produce(input, opts);
-  if (opts.duration !== undefined && Number.isFinite(opts.duration)) job.duration = Math.trunc(opts.duration);
-  const configured = opts.models[job.style];
-  const models = Array.isArray(configured) ? configured : [configured];
+}
+
+export async function makeVideo(input: VideoInput, opts: VideoOpts): Promise<VideoResult> {
+  checkInput(input, opts);
+  const { shot, result } = await produce(input, opts);
+  const job: VideoJob = { ...shot, prompt: limitPrompt(result.prompt) };
   let lastError: unknown;
-  for (const model of models) {
+  for (const model of modelsFor(job.style, opts)) {
     try {
-      let bytes: Buffer;
-      if (model.startsWith('openart/')) {
-        if (!hasOpenArtCredentials(opts)) {
-          lastError = new Error('OpenArt credentials unavailable');
-          logVideoProvider('video provider failed', job.style, model, lastError);
-          continue;
-        }
-        const openArtModel = model.slice('openart/'.length);
-        bytes = await generateOpenArt(
-          {
-            media: 'video',
-            model,
-            prompt: job.prompt,
-            duration: job.duration,
-            aspectRatio: job.aspectRatio,
-            ...(openArtModel.toLowerCase().includes('kling') ? { resolution: '1080p' } : {}),
-          },
-          opts,
-        );
-      } else if (model.startsWith('kling/')) {
-        if (!opts.klingApiKey) {
-          lastError = new Error('anime video needs KLING_API_KEY');
-          logVideoProvider('video provider failed', job.style, model, lastError);
-          continue;
-        }
-        bytes = await klingVideo(job, opts, model);
-      } else if (model.startsWith('openrouter/')) {
-        bytes = await openRouterVideo(job, model, opts);
-      } else {
-        throw new Error(`unsupported video provider for "${model}"`);
-      }
+      const bytes = await renderClip(job, model, opts);
       return { style: job.style, prompt: job.prompt, model, duration: job.duration, bytes };
     } catch (error) {
       lastError = error;
@@ -388,6 +405,42 @@ export async function makeVideo(input: VideoInput, opts: VideoOpts): Promise<Vid
       if (opts.signal?.aborted) throw error;
     }
   }
+  throw lastError instanceof Error ? lastError : new Error('video has no available provider');
+}
+
+/** Clips that each tell a different story. One model makes the whole set, so a pick never compares models. */
+export async function makeVideos(
+  input: VideoInput,
+  opts: VideoOpts & { count: OptionCount; limit: Limiter },
+): Promise<VideoOptionsResult> {
+  checkInput(input, opts);
+  const { shot, result } = await produce(
+    input,
+    opts,
+    `${VIDEO_PRODUCER_SYSTEM_PROMPT}\n\nInstead of one video, ${varyByNarrative(opts.count)} ${VIDEO_OPTIONS_REPLY}`,
+  );
+  const drafts = shuffle(parseDrafts(result.options, opts.count, limitPrompt));
+  let single: VideoOptionsResult | undefined;
+  let lastError: unknown;
+  for (const model of modelsFor(shot.style, opts)) {
+    try {
+      const options = await renderDrafts(drafts, async (draft): Promise<VideoOption> => {
+        try {
+          return { ...draft, bytes: await opts.limit(() => renderClip({ ...shot, prompt: draft.prompt }, model, opts)) };
+        } catch (error) {
+          logVideoProvider('video option failed', shot.style, model, error);
+          throw error;
+        }
+      });
+      const set = { style: shot.style, model, duration: shot.duration, options };
+      if (options.length > 1) return set;
+      single ??= set;
+    } catch (error) {
+      lastError = error;
+    }
+    if (opts.signal?.aborted) throw lastError ?? abortError(opts.signal);
+  }
+  if (single) return single;
   throw lastError instanceof Error ? lastError : new Error('video has no available provider');
 }
 

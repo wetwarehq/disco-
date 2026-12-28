@@ -6,7 +6,8 @@ import type { Fetch } from '../src/context/github.js';
 import type { VideoModels } from '../src/fleet/config.js';
 import type { OpenArtRun, OpenArtRunResult } from '../src/tools/openart.js';
 import { generateOpenArt, hasOpenArtCredentials } from '../src/tools/openart.js';
-import { makeVideo, type VideoOpts } from '../src/tools/video.js';
+import { createLimiter } from '../src/taste/options.js';
+import { makeVideo, makeVideos, type VideoOpts } from '../src/tools/video.js';
 
 const models: VideoModels = {
   producer: 'openrouter/~anthropic/claude-opus-latest',
@@ -503,5 +504,67 @@ describe('makeVideo Kling provider', () => {
     const producerBody = JSON.parse(String(calls[0]!.init?.body));
     expect(producerBody).not.toHaveProperty('temperature');
     expect(producerBody.messages[1].content).toBe('paper crane\n\nStyle: anime.');
+  });
+});
+
+describe('makeVideos', () => {
+  const stories = ['escapes', 'returns', 'burns', 'multiplies'];
+  function clipFetch(works: (model: string, prompt: string) => boolean) {
+    const submitted: { model: string; prompt: string }[] = [];
+    let producer = '';
+    let active = 0;
+    let peak = 0;
+    const fetchFn: Fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/chat/completions')) {
+        producer = JSON.parse(String(init?.body)).messages[0].content;
+        const options = stories.map((label) => ({ label, prompt: `kite ${label}` }));
+        return producerResponse(JSON.stringify({ style: 'photoreal', duration: 5, options }));
+      }
+      if (init?.method === 'POST') {
+        const { model, prompt } = JSON.parse(String(init.body));
+        submitted.push({ model, prompt });
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        if (!works(model, prompt)) {
+          active -= 1;
+          return jsonResponse({ error: 'nope' }, 500);
+        }
+        return jsonResponse({ status: 'completed', unsigned_urls: ['https://openrouter.ai/api/v1/videos/1/content'] });
+      }
+      active -= 1;
+      return new Response('clip');
+    };
+    return { fetchFn, submitted, peak: () => peak, producer: () => producer };
+  }
+  const run = (fetchFn: Fetch, max = 4) =>
+    makeVideos(
+      { text: 'a kite' },
+      {
+        ...opts(fetchFn, { models: { ...models, photoreal: ['openrouter/a', 'openrouter/b'] } }),
+        count: 4,
+        limit: createLimiter(max),
+      },
+    );
+
+  it('asks for different stories and renders them within the clip limit', async () => {
+    const stub = clipFetch(() => true);
+    const result = await run(stub.fetchFn, 2);
+    expect(stub.producer()).toContain('Each one tells a different story');
+    expect(result.options.map((option) => option.label).sort()).toEqual([...stories].sort());
+    expect(stub.peak()).toBe(2);
+    expect(new Set(stub.submitted.map((clip) => clip.model))).toEqual(new Set(['a']));
+  });
+
+  it('moves the whole set to the next model when fewer than 2 clips render', async () => {
+    const stub = clipFetch((model, prompt) => model === 'b' || prompt.endsWith('burns'));
+    const result = await run(stub.fetchFn);
+    expect(result.model).toBe('openrouter/b');
+    expect(result.options).toHaveLength(4);
+  });
+
+  it('returns a single clip when no model manages 2', async () => {
+    const stub = clipFetch((model, prompt) => model === 'a' && prompt.endsWith('burns'));
+    await expect(run(stub.fetchFn)).resolves.toMatchObject({ model: 'openrouter/a', options: [{ label: 'burns' }] });
   });
 });

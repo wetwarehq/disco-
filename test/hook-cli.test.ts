@@ -23,6 +23,16 @@ async function listen() {
       authorization: req.headers.authorization,
       accept: req.headers.accept,
     });
+    if (body.cmd === 'video') {
+      const options = ['one', 'two'].map((label, index) => ({
+        option: index + 1,
+        label,
+        base64: Buffer.from(label).toString('base64'),
+      }));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ set: '0123456789abcdef', options }));
+      return;
+    }
     if (body.cmd === 'image') {
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.end('Midjourney prompt (anime): a blue bird --niji --ar 16:9');
@@ -175,9 +185,23 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(requests[2]?.accept).toBe('text/plain');
     expect(requests[2]?.body).toMatchObject({ cmd: 'image', args: { prompt: 'blue bird', style: 'anime' } });
 
-    const outRejected = await runCli(url, tempDir, ['image', 'blue bird', '--out', join(tempDir, 'image.png')]);
+    const outRejected = await runCli(url, tempDir, ['ask', 'blue bird', '--out', join(tempDir, 'image.png')]);
     expect(outRejected.code).toBe(2);
-    expect(outRejected.stderr).toContain('--out requires a file for video');
+    expect(outRejected.stderr).toContain('--out requires a file for image or video');
+  });
+
+  it('saves every video option and sends the pick', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-options-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const video = await runCli(url, tempDir, ['video', 'kite', '--out', join(tempDir, 'clip.mp4')]);
+    expect(video.code, video.stderr).toBe(0);
+    expect(video.stdout).toContain('set 0123456789abcdef');
+    expect(readFileSync(join(tempDir, 'clip.mp4'), 'utf8')).toBe('one');
+    expect(readFileSync(join(tempDir, 'clip-2.mp4'), 'utf8')).toBe('two');
+
+    expect((await runCli(url, tempDir, ['choose', '0123456789abcdef', '2'])).code).toBe(0);
+    expect(requests[1]?.body).toEqual({ cmd: 'choose', args: { set: '0123456789abcdef', option: '2' } });
   });
 
   it('sends rubric names and targets as JSON arguments', async () => {
