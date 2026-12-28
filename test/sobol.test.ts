@@ -73,6 +73,17 @@ describe('SobolSequence', () => {
     expect(seen.size).toBe(16);
   });
 
+  it('matches Joe-Kuo new-joe-kuo-6.21201 initial direction numbers in dimensions 29-32', () => {
+    const seq = new SobolSequence({ dimensions: 32, scramble: false });
+    // Gray-code index i=1 uses v[0] (= m_1/2), i=3 uses v[1] (= m_2/4), i=7 uses v[2] (= m_3/8),
+    // i=15 uses v[3] (= m_4/16), i=31 uses v[4] (= m_5/32), i=63 uses v[5] (= m_6/64), i=127 uses v[6] (= m_7/128).
+    // Check index 63 (gray = 32 = 1 << 5 -> v[5] = m_6 / 64) and index 127 (gray = 64 = 1 << 6 -> v[6] = m_7 / 128).
+    const p63 = seq.at(63);
+    const p127 = seq.at(127);
+    expect([p63[28], p63[29], p63[30], p63[31]]).toEqual([19 / 64, 29 / 64, 1 / 64, 59 / 64]);
+    expect([p127[28], p127[29], p127[30], p127[31]]).toEqual([59 / 128, 41 / 128, 55 / 128, 17 / 128]);
+  });
+
   it('validates dimension and index bounds', () => {
     expect(() => new SobolSequence({ dimensions: 0 })).toThrow(RangeError);
     expect(() => new SobolSequence({ dimensions: SOBOL_MAX_DIMENSIONS + 1 })).toThrow(RangeError);
