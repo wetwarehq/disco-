@@ -531,7 +531,7 @@ export function shotPromptsFor(
         return `2D anime animation cut, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, dynamic sakuga camera motion, expressive cel shading, cinematic anime lighting`;
       }
       if (style === 'pseudoreal') {
-        return `stylised pseudoreal CGI film shot, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, fluid camera tracking, painterly 3D lighting, atmospheric depth`;
+        return `photoreal live-action film shot of an impossible event, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, surreal event unfolding with real physics, natural camera movement, 35mm film look, motivated practical lighting, no CGI`;
       }
       return `cinematic live-action film shot, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, natural camera movement, 35mm film look, motivated lighting, realistic motion`;
     }
@@ -539,7 +539,7 @@ export function shotPromptsFor(
       return `anime keyframe still, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, expressive cel shading, cinematic anime lighting, crisp linework ${midjourneyFlags('anime', '16:9', mjDials)}`;
     }
     if (style === 'pseudoreal') {
-      return `stylised pseudoreal film frame, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, painterly 3D CG lighting, tactile textures, atmospheric depth ${midjourneyFlags('pseudoreal', '16:9', mjDials)}`;
+      return `photoreal film still of an impossible event, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, surreal event captured as documentary fact, 35mm film grain, motivated practical lighting, tactile real textures ${midjourneyFlags('pseudoreal', '16:9', mjDials)}`;
     }
     return `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field ${midjourneyFlags('photoreal', '239:100', mjDials)}`;
   });

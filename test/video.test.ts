@@ -76,7 +76,7 @@ describe('makeVideo producer', () => {
 
     expect(producerBody.model).toBe('~anthropic/claude-opus-latest');
     expect(producerBody.messages[0].content).toBe(
-      'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (stylised CG, game-like or painterly, between real and cartoon), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}. When reference images or anchors are given, keep those characters, objects and environments recognisably the same, describe them concretely, and never mention references or images.',
+      'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (looks like real camera footage, but one impossible event happens in it and the shot treats it as ordinary: real lenses, light, physics and textures; never CGI, 3D render, painterly or game-like), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}. When reference images or anchors are given, keep those characters, objects and environments recognisably the same, describe them concretely, and never mention references or images.',
     );
     expect(videoBody).toEqual({
       model: 'meta/muse-video-2',
@@ -220,7 +220,7 @@ describe('makeVideo producer', () => {
 
   it('accepts a duration override for provider-specific smoke checks', async () => {
     const { calls, fetchFn } = stubFetch([
-      producerResponse('{"style":"pseudoreal","prompt":"A child runs through a garden.","duration":6,"aspect_ratio":"1:1"}'),
+      producerResponse('{"style":"pseudoreal","prompt":"A child runs through a garden as the rain falls upward, filmed as ordinary footage.","duration":6,"aspect_ratio":"1:1"}'),
       jsonResponse({
         status: 'completed',
         unsigned_urls: ['https://openrouter.ai/api/v1/videos/v3/content'],
@@ -240,7 +240,9 @@ describe('makeVideo producer', () => {
 describe('makeVideo OpenRouter provider', () => {
   it('submits, polls, and downloads only from an OpenRouter video URL', async () => {
     const { calls, fetchFn } = stubFetch([
-      producerResponse('{"style":"pseudoreal","prompt":"A painted fox leaps over a stream.","duration":5,"aspect_ratio":"9:16"}'),
+      producerResponse(
+        '{"style":"pseudoreal","prompt":"A fox leaps over a stream while its reflection walks the opposite direction, filmed as ordinary wildlife footage.","duration":5,"aspect_ratio":"9:16"}',
+      ),
       jsonResponse({
         id: 'video-1',
         polling_url: 'https://openrouter.ai/api/v1/videos/video-1',
@@ -253,7 +255,7 @@ describe('makeVideo OpenRouter provider', () => {
       new Response(Buffer.from('openrouter-mp4')),
     ]);
     const result = await makeVideo(
-      { text: 'a painted fox' },
+      { text: 'a fox with an impossible reflection' },
       opts(fetchFn, { resolution: '720p', pollIntervalMs: 0 }),
     );
     const submitBody = JSON.parse(String(calls[1]!.init?.body));
@@ -261,7 +263,7 @@ describe('makeVideo OpenRouter provider', () => {
     expect(calls[1]!.url).toBe('https://openrouter.ai/api/v1/videos');
     expect(submitBody).toMatchObject({
       model: 'alibaba/happywan',
-      prompt: 'A painted fox leaps over a stream.',
+      prompt: 'A fox leaps over a stream while its reflection walks the opposite direction, filmed as ordinary wildlife footage.',
       duration: 5,
       resolution: '720p',
       aspect_ratio: '9:16',

@@ -24,10 +24,25 @@ function producerUserMessage(fetchFn: ReturnType<typeof mockFetch>): string | un
 describe('Midjourney image prompts', () => {
   it.each([
     ['photoreal', '16:9', '--ar 16:9 --raw'],
-    ['pseudoreal', '3:2', '--ar 3:2'],
+    ['pseudoreal', '3:2', '--ar 3:2 --raw'],
     ['anime', '9:16', '--niji --ar 9:16'],
   ] as const)('uses %s flags', (style, aspectRatio, expected) => {
     expect(midjourneyFlags(style, aspectRatio)).toBe(expected);
+  });
+
+  it('defines pseudoreal as a photoreal image with an ordinary impossible event', async () => {
+    const fetchFn = mockFetch(producerResponse({ style: 'pseudoreal', prompt: 'a floating apple', aspect_ratio: '3:2' }));
+    await makeImage({ text: 'a floating apple', style: 'pseudoreal' }, {
+      apiKey: 'test-key',
+      producerModel: 'producer',
+      fetchFn,
+    });
+    const body = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)) as {
+      messages: { content: string }[];
+    };
+    expect(body.messages[0]?.content).toContain(
+      'pseudoreal (looks like a real photograph or film still, but captures one impossible event as if it were ordinary: real lenses, light, physics and textures; never CGI, 3D render, painterly or game-like)',
+    );
   });
 
   it('lets an explicit input style override the producer style', async () => {
@@ -121,7 +136,7 @@ describe('Midjourney image prompts', () => {
 
     expect(result).toEqual({
       style: 'pseudoreal',
-      prompt: 'a ˋglassˋ fox under moonlight --ar 9:16',
+      prompt: 'a ˋglassˋ fox under moonlight --ar 9:16 --raw',
     });
     expect(producerUserMessage(fetchFn)).toBe('vertical fox');
     expect(fetchFn).toHaveBeenCalledTimes(1);

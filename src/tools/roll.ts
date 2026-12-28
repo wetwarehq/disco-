@@ -120,7 +120,7 @@ async function stylesFor(
     style === 'photoreal'
       ? 'photorealistic cinema and film photography styles'
       : style === 'pseudoreal'
-        ? 'pseudoreal stylised 3D CG, painterly film, or game-cinematic styles'
+        ? 'photoreal cinema styles in which a surreal, impossible event is captured as real camera footage (no CGI, 3D or painterly looks)'
         : 'modern anime art styles';
   const targetPrompt = medium === 'video' ? 'a text-to-video prompt' : 'a Midjourney prompt';
   try {

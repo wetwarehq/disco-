@@ -119,12 +119,20 @@ describe('rollImages', () => {
     const photoreal = await rollImages({ text: 'rain', count: 1, style: 'photoreal', medium: 'image' }, opts(photoFetch));
     expect(photoreal).toEqual(['neon alley rain, 35mm anamorphic film still --ar 239:100 --raw']);
 
-    const { fetchFn: pseudoFetch } = stubFetch([
+    const { calls: pseudoCalls, fetchFn: pseudoFetch } = stubFetch([
       response('floating shrine'),
-      response('["painterly 3D film still"]'),
+      response('["in-camera practical effects, real objects behaving impossibly"]'),
     ]);
     const pseudoreal = await rollImages({ text: 'shrine', count: 1, style: 'pseudoreal', medium: 'image' }, opts(pseudoFetch));
-    expect(pseudoreal).toEqual(['floating shrine, painterly 3D film still --ar 16:9']);
+    expect(pseudoreal).toEqual([
+      'floating shrine, in-camera practical effects, real objects behaving impossibly --ar 16:9 --raw',
+    ]);
+    const styleRequest = JSON.parse(String(pseudoCalls[1]?.init?.body)) as {
+      messages: { content: string }[];
+    };
+    expect(styleRequest.messages[0]?.content).toContain(
+      'photoreal cinema styles in which a surreal, impossible event is captured as real camera footage (no CGI, 3D or painterly looks)',
+    );
 
     const { fetchFn: videoFetch } = stubFetch([
       response('train crossing viaduct'),

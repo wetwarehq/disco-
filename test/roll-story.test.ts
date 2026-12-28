@@ -1090,8 +1090,14 @@ describe('roll story sessions', () => {
     expect(animeImage).toContain('--niji --ar 16:9');
 
     const pseudorealImage = shotPromptsFor(state, 1, undefined, 'pseudoreal', 'image')[0]!;
-    expect(pseudorealImage).toContain('stylised pseudoreal film frame');
-    expect(pseudorealImage).toContain('--ar 16:9');
+    expect(pseudorealImage).toContain('photoreal film still of an impossible event');
+    expect(pseudorealImage).toContain('surreal event captured as documentary fact');
+    expect(pseudorealImage).toContain('--ar 16:9 --raw');
+
+    const pseudorealVideo = shotPromptsFor(state, 1, undefined, 'pseudoreal', 'video')[0]!;
+    expect(pseudorealVideo).toContain('photoreal live-action film shot of an impossible event');
+    expect(pseudorealVideo).toContain('surreal event unfolding with real physics');
+    expect(pseudorealVideo).toContain('no CGI');
 
     const photorealVideo = shotPromptsFor(state, 1, undefined, 'photoreal', 'video')[0]!;
     expect(photorealVideo).toContain('cinematic live-action film shot');

@@ -4,7 +4,7 @@ import { midjourneyFlags, stripMidjourneyFlags } from '../src/tools/midjourney.j
 describe('Midjourney parameters', () => {
   it.each([
     ['photoreal', '16:9', '--ar 16:9 --raw'],
-    ['pseudoreal', '3:2', '--ar 3:2'],
+    ['pseudoreal', '3:2', '--ar 3:2 --raw'],
     ['anime', '9:16', '--niji --ar 9:16'],
   ] as const)('formats %s flags', (style, aspectRatio, expected) => {
     expect(midjourneyFlags(style, aspectRatio)).toBe(expected);
