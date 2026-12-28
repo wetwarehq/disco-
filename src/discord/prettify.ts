@@ -227,17 +227,19 @@ function renderListTable(header: string[], rows: string[][]): string {
   }
   const renderedRows = rows
     .map((row) => {
-      const parts = row.flatMap((cell, i) => {
-        if (!cell) return [];
-        if (i === 0) {
-          return [
-            fenceMath(cell) !== cell ? inlineCode(cell) : `**${cell.replace(/\*/g, '\\*')}**`,
-          ];
-        }
-        const heading = header[i];
-        return [inlineCode(heading ? `${heading}: ${cell}` : cell)];
-      });
-      return parts.length ? `- ${parts.join(' · ')}` : '';
+      const renderParts = (inlineLabel: boolean) =>
+        row.flatMap((cell, i) => {
+          if (!cell) return [];
+          if (i === 0) {
+            return [inlineLabel ? inlineCode(cell) : `**${cell.replace(/\*/g, '\\*')}**`];
+          }
+          const heading = header[i];
+          return [inlineCode(heading ? `${heading}: ${cell}` : cell)];
+        });
+      const parts = renderParts(false);
+      if (!parts.length) return '';
+      const line = `- ${parts.join(' · ')}`;
+      return row[0] && fenceMath(line) !== line ? `- ${renderParts(true).join(' · ')}` : line;
     })
     .filter(Boolean)
     .join('\n');

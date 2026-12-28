@@ -139,6 +139,7 @@ describe('prettify tables', () => {
       '| k | v |\n|---|---|\n| [Price $5](https://x.y) | 1 |',
       '- **[Price $5](https://x.y)** · `v: 1`',
     );
+    expectTable('| k | v |\n|---|---|\n| $$ | pid=$$ |', '- `$$` · `v: pid=$$`');
     expectTable('| a | b |\n|---|---|\n|  |  |', '- `a` · `b`');
     expectTable(
       '| a | b |\n|---|---|\n| one | |\n| | |\n| two | three | extra |',
