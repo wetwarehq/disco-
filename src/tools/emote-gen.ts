@@ -316,17 +316,18 @@ export function resizePngInNode(bytes: Buffer, targetSize = EMOJI_SIZE_PX): Buff
       for (let sy = y0; sy < y1; sy++) {
         for (let sx = x0; sx < x1; sx++) {
           const idx = (sy * width + sx) * 4;
-          r += rgba[idx]!;
-          g += rgba[idx + 1]!;
-          b += rgba[idx + 2]!;
-          a += rgba[idx + 3]!;
+          const pa = rgba[idx + 3]!;
+          r += rgba[idx]! * pa;
+          g += rgba[idx + 1]! * pa;
+          b += rgba[idx + 2]! * pa;
+          a += pa;
           count++;
         }
       }
       const dst = rowOff + 1 + tx * 4;
-      outRaw[dst] = Math.round(r / count);
-      outRaw[dst + 1] = Math.round(g / count);
-      outRaw[dst + 2] = Math.round(b / count);
+      outRaw[dst] = a > 0 ? Math.round(r / a) : 0;
+      outRaw[dst + 1] = a > 0 ? Math.round(g / a) : 0;
+      outRaw[dst + 2] = a > 0 ? Math.round(b / a) : 0;
       outRaw[dst + 3] = Math.round(a / count);
     }
   }
