@@ -523,7 +523,10 @@ export function shotPromptsFor(
   directorSample?: DirectorSample,
 ): string[] {
   const frame = renderScreenplay(state, undefined, undefined, staging);
-  const cues = directorSample ? `, ${formatShotDirectorCues(directorSample, { style, medium })}` : '';
+  const hasCast = Boolean(staging && Object.keys(staging.cast).length > 0);
+  const cues = directorSample
+    ? `, ${formatShotDirectorCues(directorSample, { style, medium, includeCharacter: hasCast })}`
+    : '';
   const mjDials = directorSample && medium === 'image' ? directorMidjourneyDials(directorSample) : undefined;
   const animeStyleFallback = directorSample ? '' : `, ${STYLE_OVERLAY_GLOSSARY.anime[0]!.promptCue}`;
   return frame.shots.slice(0, Math.max(0, count)).map((shot) => {

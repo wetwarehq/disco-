@@ -211,7 +211,12 @@ export async function rollImages(input: RollInput, opts: RollOpts): Promise<stri
       medium,
       sample
         ? {
-            cues: formatShotDirectorCues(sample, { style, medium, includeStyleRef: false }),
+            cues: formatShotDirectorCues(sample, {
+              style,
+              medium,
+              includeStyleRef: false,
+              includeCharacter: false,
+            }),
             mjDials: medium === 'image' ? directorMidjourneyDials(sample) : undefined,
           }
         : undefined,
