@@ -65,7 +65,7 @@ import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { AutoInvestService, InvestRequest } from '../tools/wallet/autoinvest/index.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
-import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
+import type { AnalyseInput, AnalyseRunOptions, AnalyseStage, PublishedNotebook } from '../tools/analyse.js';
 import {
   parseRollHeading,
   type RollAutopilotUpdate,
@@ -669,7 +669,7 @@ export class BotClient {
     private createPromptBook: ((
       input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle; medium?: PromptBookMedium },
     ) => Promise<{ id: string; url: string }>) | null = null,
-    private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
+    private analyse: ((input: AnalyseInput, opts?: AnalyseRunOptions) => Promise<PublishedNotebook>) | null = null,
     private wallet: WalletService | null = null,
     private replySummarizer: ReplySummarizer | null = null,
     private memory: MemoryService | null = null,
@@ -1077,7 +1077,14 @@ export class BotClient {
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
     if (this.setChannelApp && interaction.channelId) {
       try {
-        await this.setChannelApp(interaction.channelId, id);
+        // Bound the channel bind so launchActivity() still beats Discord's 3s ACK deadline.
+        await Promise.race([
+          this.setChannelApp(interaction.channelId, id),
+          new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 1_500);
+            t.unref?.();
+          }),
+        ]);
       } catch (error) {
         log('channel app bind before launch failed', {
           bot: this.bot.name,
@@ -3685,12 +3692,29 @@ export class BotClient {
         dataName = attachment.name;
         dataContent = await res.text();
       }
-      const notebook = await this.analyse({
-        subject,
-        ...(target ? { target } : {}),
-        ...(dataName ? { dataName } : {}),
-        ...(dataContent ? { dataContent } : {}),
-      });
+      const stageLabels: Record<AnalyseStage, string> = {
+        resolving: 'Resolving target context…',
+        germinating: 'Germinating reactive notebook…',
+        repairing: 'Repairing notebook validation errors…',
+        publishing: 'Publishing notebook Activity…',
+      };
+      const notebook = await this.analyse(
+        {
+          subject,
+          ...(target ? { target } : {}),
+          ...(dataName ? { dataName } : {}),
+          ...(dataContent ? { dataContent } : {}),
+        },
+        {
+          onProgress: async (stage) => {
+            try {
+              await interaction.editReply(stageLabels[stage]);
+            } catch {
+              // Ignore transient progress edit errors.
+            }
+          },
+        },
+      );
       if (this.setChannelApp && interaction.channelId) {
         try {
           await this.setChannelApp(interaction.channelId, notebook.id);
@@ -3705,8 +3729,17 @@ export class BotClient {
       }
       let activities = false;
       try {
-        const application = await this.client.application?.fetch();
-        if (application?.flags.has(ApplicationFlagsBitField.Flags.Embedded)) activities = true;
+        const fetchApp = this.client.application?.fetch();
+        if (fetchApp) {
+          const application = await Promise.race([
+            fetchApp,
+            new Promise<undefined>((resolve) => {
+              const t = setTimeout(() => resolve(undefined), 3_000);
+              t.unref?.();
+            }),
+          ]);
+          if (application?.flags.has(ApplicationFlagsBitField.Flags.Embedded)) activities = true;
+        }
       } catch {
         activities = false;
       }
@@ -3720,7 +3753,15 @@ export class BotClient {
         user: interaction.user.id,
         error: errorMessage(error),
       });
-      await interaction.editReply(`Notebook analysis failed: ${errorMessage(error)}`);
+      try {
+        await interaction.editReply(`Notebook analysis failed: ${errorMessage(error)}`);
+      } catch (replyError) {
+        log('analyse error reply failed', {
+          bot: this.bot.name,
+          user: interaction.user.id,
+          error: errorMessage(replyError),
+        });
+      }
     }
   }
 

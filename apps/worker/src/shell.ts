@@ -29,17 +29,38 @@ function showApp(id: string, context?: { channelId?: string | null; instanceId?:
   status.hidden = true;
 }
 
+const SDK_READY_TIMEOUT_MS = 10_000;
+const CHANNEL_FETCH_TIMEOUT_MS = 8_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function start(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
   if (params.has('frame_id')) {
     try {
       const sdk = new DiscordSDK(window.DISCORD_CLIENT_ID);
-      await sdk.ready();
+      await withTimeout(sdk.ready(), SDK_READY_TIMEOUT_MS, 'Activity SDK timed out.');
       if (!sdk.channelId) {
         showMessage('No app published in this channel yet.');
         return;
       }
-      const response = await fetch(`/api/channels/${encodeURIComponent(sdk.channelId)}`);
+      const response = await fetch(`/api/channels/${encodeURIComponent(sdk.channelId)}`, {
+        signal: AbortSignal.timeout(CHANNEL_FETCH_TIMEOUT_MS),
+      });
       if (!response.ok) {
         showMessage('No app published in this channel yet.');
         return;

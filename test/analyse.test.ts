@@ -13,9 +13,16 @@ import {
   transformTextOp,
   type TextOp,
 } from '../src/notebook/ot.js';
-import { renderNotebookRuntimeJs, writeNotebookBundle } from '../src/notebook/bundle.js';
+import { renderNotebookEvalWorkerJs, renderNotebookRuntimeJs, writeNotebookBundle } from '../src/notebook/bundle.js';
 import type { NotebookSpec } from '../src/notebook/types.js';
-import { germinateNotebook, normalizeNotebookSpec, validateNotebookSpec } from '../src/tools/analyse.js';
+import { appHash, publishApp, setChannelApp } from '../src/apps/publish.js';
+import type { Runtime } from '../src/fleet/config.js';
+import {
+  germinateNotebook,
+  normalizeNotebookSpec,
+  validateNotebookSpec,
+  type AnalyseStage,
+} from '../src/tools/analyse.js';
 import { handle, type Env, type R2Like } from '../apps/worker/src/handler.js';
 
 function sampleNotebook(): NotebookSpec {
@@ -179,13 +186,20 @@ describe('Static Activity notebook bundle & germination', () => {
       writeNotebookBundle(dir, sampleNotebook());
       const html = readFileSync(join(dir, 'index.html'), 'utf8');
       const runtime = readFileSync(join(dir, 'runtime.js'), 'utf8');
+      const evalWorker = readFileSync(join(dir, 'eval-worker.js'), 'utf8');
       const specJson = JSON.parse(readFileSync(join(dir, 'notebook.json'), 'utf8')) as NotebookSpec;
       expect(html).toContain('./runtime.js');
       expect(html).not.toMatch(/https?:\/\/(cdn|unpkg|jsdelivr|esm\.sh)/i);
       expect(runtime).toContain('/api/notebooks/');
+      expect(runtime).toContain('./eval-worker.js');
+      expect(runtime).toContain('CELL_TIMEOUT_MS');
+      expect(runtime).toContain('WS_CONNECT_TIMEOUT_MS');
+      expect(runtime).toContain('MAX_WS_RETRIES');
+      expect(evalWorker).toContain('self.onmessage');
       expect(specJson.title).toBe('Latency Budget Analysis');
-      // Verify runtime JS parses cleanly as valid JavaScript.
+      // Verify runtime and worker JS parse cleanly as valid JavaScript.
       expect(() => new Function(renderNotebookRuntimeJs())).not.toThrow();
+      expect(() => new Function(renderNotebookEvalWorkerJs())).not.toThrow();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -244,6 +258,132 @@ describe('Static Activity notebook bundle & germination', () => {
     );
     expect(spec.cells[0]?.id).toBe('cell_1');
     expect(spec.cells[1]?.id).toBe('cell_1_2');
+  });
+
+  it('caps reasoning, sets json response_format, and falls back on primary model timeout', async () => {
+    const goodSpec = sampleNotebook();
+    const stages: AnalyseStage[] = [];
+    const seenBodies: Record<string, unknown>[] = [];
+    const fetchFn = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenBodies.push(parsed);
+      if (parsed.model === '~x-ai/grok-latest') {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(goodSpec) } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const res = await germinateNotebook(
+      { subject: 'Analyse latency' },
+      {
+        apiKey: 'test-key',
+        model: 'openrouter/~x-ai/grok-latest',
+        fallbackModel: 'openrouter/~google/gemini-helium-latest',
+        onProgress: (stage) => {
+          stages.push(stage);
+        },
+        fetchFn: fetchFn as typeof fetch,
+      },
+    );
+
+    expect(res.spec.title).toBe('Latency Budget Analysis');
+    expect(stages).toEqual(['germinating']);
+    expect(seenBodies).toHaveLength(2);
+    expect(seenBodies[0]).toMatchObject({
+      model: '~x-ai/grok-latest',
+      reasoning: { effort: 'low', exclude: true },
+      response_format: { type: 'json_object' },
+      max_tokens: 8000,
+    });
+    expect(seenBodies[1]?.model).toBe('~google/gemini-helium-latest');
+  });
+
+  it('retries without response_format when OpenRouter returns 400', async () => {
+    const goodSpec = sampleNotebook();
+    const seenBodies: Record<string, unknown>[] = [];
+    const fetchFn = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenBodies.push(parsed);
+      if (seenBodies.length === 1) {
+        return new Response('bad request', { status: 400 });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(goodSpec) } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const res = await germinateNotebook(
+      { subject: 'Analyse latency' },
+      { apiKey: 'test-key', model: 'anthropic/claude-sonnet-4.5', fetchFn: fetchFn as typeof fetch },
+    );
+
+    expect(res.spec.title).toBe('Latency Budget Analysis');
+    expect(seenBodies).toHaveLength(2);
+    expect(seenBodies[0]?.response_format).toEqual({ type: 'json_object' });
+    expect(seenBodies[1]?.response_format).toBeUndefined();
+  });
+
+  it('passes AbortSignal timeout on publishApp and setChannelApp fetches', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'disco-pub-'));
+    try {
+      writeNotebookBundle(dir, sampleNotebook());
+      const hash = appHash(dir)!;
+      const signals: (AbortSignal | null | undefined)[] = [];
+      const fetchFn = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+        signals.push(init?.signal);
+        return new Response('ok', { status: 200 });
+      });
+      const rt = {
+        appsUrl: 'https://apps.getwetware.xyz',
+        appsToken: 'tok',
+      } as unknown as Runtime;
+
+      const published = await publishApp(rt, 'notebook', dir, hash, fetchFn as typeof fetch, 5000);
+      expect(published.files).toBe(4);
+      await setChannelApp(rt, '12345', published.id, fetchFn as typeof fetch, 5000);
+      expect(signals).toHaveLength(5);
+      for (const s of signals) expect(s).toBeInstanceOf(AbortSignal);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('eval-worker.js runs cells, sanitizes outputs, and blocks worker globals', () => {
+    const posted: unknown[] = [];
+    const fakeSelf: { onmessage?: (ev: { data: unknown }) => void; postMessage: (m: unknown) => void } = {
+      postMessage: (m) => posted.push(m),
+    };
+    const runner = new Function('self', renderNotebookEvalWorkerJs()) as (s: typeof fakeSelf) => void;
+    runner(fakeSelf);
+    expect(typeof fakeSelf.onmessage).toBe('function');
+
+    fakeSelf.onmessage!({
+      data: {
+        runId: 1,
+        order: ['sec'],
+        skipIds: [],
+        controls: {},
+        cells: [
+          {
+            id: 'sec',
+            kind: 'code',
+            source: '',
+            rewritten:
+              'const leaked = [typeof postMessage, typeof fetch, typeof importScripts, typeof self]; return { __value: leaked, __exports: {} };',
+          },
+        ],
+      },
+    });
+
+    const cellDone = posted.find((m) => (m as { type?: string }).type === 'cell_done') as {
+      result?: { value?: unknown; error?: string };
+    };
+    expect(cellDone?.result?.error).toBeUndefined();
+    expect(cellDone?.result?.value).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
   });
 });
 
