@@ -218,11 +218,14 @@ function inlineCode(value: string): string {
 }
 
 function renderListTable(header: string[], rows: string[][]): string {
-  if (rows.length === 0) {
+  const renderHeader = () => {
     const cells = header.filter(Boolean).map(inlineCode);
     return cells.length ? `- ${cells.join(' · ')}` : '';
+  };
+  if (rows.length === 0) {
+    return renderHeader();
   }
-  return rows
+  const renderedRows = rows
     .map((row) => {
       const parts = row.flatMap((cell, i) => {
         if (!cell) return [];
@@ -234,6 +237,7 @@ function renderListTable(header: string[], rows: string[][]): string {
     })
     .filter(Boolean)
     .join('\n');
+  return renderedRows || renderHeader();
 }
 
 function isTableInterrupt(line: string): boolean {

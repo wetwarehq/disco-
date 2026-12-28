@@ -134,6 +134,7 @@ describe('prettify tables', () => {
 
   it('quotes cell backticks and skips empty cells and rows while keeping extra cells', () => {
     expectTable('| k | v |\n|---|---|\n| x | a`b |', '- **x** · ``v: a`b``');
+    expectTable('| a | b |\n|---|---|\n|  |  |', '- `a` · `b`');
     expectTable(
       '| a | b |\n|---|---|\n| one | |\n| | |\n| two | three | extra |',
       '- **one**\n- **two** · `b: three` · `extra`',
