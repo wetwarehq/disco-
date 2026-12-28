@@ -228,6 +228,16 @@ function renderCodeblockTable(header: string[], aligns: TableAlign[], rows: stri
   return [formatRow(header), divider, ...rows.map(formatRow)].join('\n');
 }
 
+function isTableInterrupt(line: string): boolean {
+  return (
+    /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
+    /^[ \t]{0,3}(?:`{3,}|~{3,})/.test(line) ||
+    /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line) ||
+    /^[ \t]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/.test(line) ||
+    /^[ \t]{0,3}>/.test(line)
+  );
+}
+
 /** Renders Markdown tables inside monospaced code blocks so columns align in Discord. */
 function fenceTables(text: string): string {
   const lines = text.split('\n');
@@ -260,8 +270,8 @@ function fenceTables(text: string): string {
     while (j < lines.length) {
       const stripped = stripQuote(lines[j]!);
       if (stripped === null || !stripped.trim()) break;
-      const cells = splitTableRow(stripped);
-      if (!cells) break;
+      if (isTableInterrupt(stripped)) break;
+      const cells = splitTableRow(stripped) ?? [stripped.trim()];
       rows.push(cells);
       j++;
     }

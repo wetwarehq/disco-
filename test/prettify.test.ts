@@ -129,6 +129,18 @@ describe('prettify tables', () => {
     const fenced = '```md\n| a | b |\n|---|---|\n| 1 | 2 |\n```';
     expect(prettify(fenced)).toBe(fenced);
   });
+
+  it('stops tables before adjacent headings containing pipes and keeps single-cell rows inside', () => {
+    const withHeading = '| a | b |\n|---|---|\n| 1 | 2 |\n## Next | Section | Extra';
+    expect(prettify(withHeading)).toBe(
+      `${block('', 'a   | b\n----+----\n1   | 2')}\n## Next | Section | Extra`,
+    );
+
+    const withSingleCell = '| a | b |\n|---|---|\nsolo\n| c | d |';
+    expect(prettify(withSingleCell)).toBe(
+      block('', ['a    | b', '-----+----', 'solo |', 'c    | d'].join('\n')),
+    );
+  });
 });
 
 it.each([
