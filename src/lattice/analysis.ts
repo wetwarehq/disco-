@@ -367,7 +367,10 @@ export function diffLattice(
   const cycleKey = (c: string[]) => c.join('|');
   const beforeCycleKeys = new Set(beforeAnalysis.cycles.map(cycleKey));
   const afterCycleKeys = new Set(afterAnalysis.cycles.map(cycleKey));
-  const newCycles = afterAnalysis.cycles.filter((c) => !beforeCycleKeys.has(cycleKey(c)));
+  const beforeCycleSets = beforeAnalysis.cycles.map((c) => new Set(c));
+  const newCycles = afterAnalysis.cycles.filter(
+    (c) => !beforeCycleKeys.has(cycleKey(c)) && !beforeCycleSets.some((prev) => c.every((file) => prev.has(file))),
+  );
   const resolvedCycles = beforeAnalysis.cycles.filter((c) => !afterCycleKeys.has(cycleKey(c)));
 
   const findingKey = (f: TaintFinding) => `${f.file}::${f.rule}`;
