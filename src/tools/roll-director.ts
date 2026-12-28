@@ -205,6 +205,21 @@ export function formatShotDirectorCues(sample: DirectorSample): string {
   return cues.join(', ');
 }
 
+/** Concise zero-SI summary of non-latent Director cues for Discord's `Director 🎛️` embed field. */
+export function formatDirectorEmbedSummary(sample: DirectorSample): string {
+  const c = sample.categorical;
+  const q = sample.quantitative;
+  return [
+    c.framing?.label,
+    c.lighting?.label,
+    c.palette?.label,
+    c.tone?.label,
+    q.lens?.regime,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /** Compact audit record for tulip trace `'director'` events (0 Reader bits, replayable). */
 export function directorTraceSummary(sample: DirectorSample): Record<string, unknown> {
   return {

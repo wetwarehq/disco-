@@ -43,10 +43,19 @@ const SEED_URLS = {
     'https://github.com/PrimeIntellect-ai/verifiers',
     'https://github.com/PrimeIntellect-ai/prime-rl',
   ],
+  agora: ['https://github.com/PrimeIntellect-ai/verifiers'],
 } as const;
-const SOURCE_NAMES = { antigravity: 'Antigravity', 'prime-intellect': 'Prime Intellect' } as const;
+const SOURCE_NAMES = {
+  antigravity: 'Antigravity',
+  'prime-intellect': 'Prime Intellect',
+  agora: 'Agora (PrimeIntellect/verifiers)',
+} as const;
 
 export type RecurseSource = keyof typeof SEED_URLS;
+
+export function isRecurseSource(source: string): source is RecurseSource {
+  return Object.hasOwn(SEED_URLS, source);
+}
 
 export interface RecurseThread {
   channelId: string;
@@ -607,7 +616,7 @@ export class RecurseService {
   private async startExclusive(request: RecurseRequest, openThread: RecurseThreadOpener): Promise<RecurseResult> {
     const feature = request.feature.trim();
     if (!feature || feature.length > 500) return { status: 'invalid', error: 'feature must be 1–500 characters' };
-    if (!Object.hasOwn(SEED_URLS, request.source)) return { status: 'invalid', error: 'invalid source' };
+    if (!isRecurseSource(request.source)) return { status: 'invalid', error: 'invalid source' };
     const source = request.source;
     const repo = request.repo?.trim() || DEFAULT_REPO;
     const preflight = this.preflight(repo);
@@ -841,3 +850,4 @@ export class RecurseService {
 }
 
 export { DEFAULT_REPO, SEED_URLS, slugify };
+export { runLatticeRsi } from '../rsi/index.js';

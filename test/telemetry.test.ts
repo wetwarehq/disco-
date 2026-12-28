@@ -2,10 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { BotClient } from '../src/discord/gateway.js';
 import {
   formatTelemetry,
+  isThinkingStep,
+  rollThinking,
+  SCIFI_EMOJI,
   stepForTask,
   stepFromOutput,
+  THINKING_SHEET,
   Telemeter,
   type EditableMessage,
+  withThinkingReroll,
 } from '../src/discord/telemetry.js';
 
 describe('telemetry helpers', () => {
@@ -15,7 +20,78 @@ describe('telemetry helpers', () => {
     expect(formatTelemetry(stepForTask('simulation'))).toBe('🌀 Simulating');
     expect(formatTelemetry(stepForTask('representation'))).toBe('🎨 Rendering');
     expect(formatTelemetry(stepForTask('planning'))).toBe('📐 Planning');
-    expect(formatTelemetry(stepForTask('conversation'))).toBe('🧠 Thinking');
+    const thinkingStep = stepForTask('conversation');
+    expect(THINKING_SHEET).toContain(thinkingStep.verb);
+    expect(SCIFI_EMOJI).toContain(thinkingStep.emoji);
+  });
+
+  it('rolls a verb and emoji independently', () => {
+    expect(rollThinking(() => 0)).toEqual({ emoji: SCIFI_EMOJI[0], verb: THINKING_SHEET[0] });
+
+    const randomValues = [0, 0.999999];
+    const step = rollThinking(() => randomValues.shift()!);
+    expect(step).toEqual({ emoji: SCIFI_EMOJI[SCIFI_EMOJI.length - 1], verb: THINKING_SHEET[0] });
+    expect(formatTelemetry(step)).toBe(`${SCIFI_EMOJI[SCIFI_EMOJI.length - 1]} ${THINKING_SHEET[0]}`);
+
+    expect(rollThinking(() => 1)).toEqual({
+      emoji: SCIFI_EMOJI[SCIFI_EMOJI.length - 1],
+      verb: THINKING_SHEET[THINKING_SHEET.length - 1],
+    });
+  });
+
+  it('keeps thinkingsheet verbs and sci-fi emoji unique and formats entries', () => {
+    expect(new Set(THINKING_SHEET).size).toBe(THINKING_SHEET.length);
+    expect(THINKING_SHEET.every((verb) => verb.endsWith('ing'))).toBe(true);
+    expect(new Set(SCIFI_EMOJI).size).toBe(SCIFI_EMOJI.length);
+    for (const verb of THINKING_SHEET) {
+      expect(formatTelemetry({ emoji: SCIFI_EMOJI[0]!, verb })).toBe(`${SCIFI_EMOJI[0]} ${verb}`);
+    }
+    for (const emoji of SCIFI_EMOJI) {
+      expect(formatTelemetry({ emoji, verb: THINKING_SHEET[0]! })).toBe(`${emoji} ${THINKING_SHEET[0]}`);
+    }
+  });
+
+  it('recognizes only matched thinkingsheet and sci-fi emoji pairs as thinking steps', () => {
+    expect(isThinkingStep(rollThinking())).toBe(true);
+    expect(isThinkingStep({ emoji: '🧠', verb: 'Thinking' })).toBe(false);
+    expect(isThinkingStep({ emoji: '🧪', verb: 'Testing' })).toBe(false);
+  });
+
+  it('rerolls only during thinking steps and stops when requested', () => {
+    vi.useFakeTimers();
+    try {
+      const onStatus = vi.fn();
+      const reroll = withThinkingReroll(onStatus);
+
+      reroll.onStatus(rollThinking());
+      onStatus.mockClear();
+      vi.advanceTimersByTime(5000);
+      expect(onStatus).toHaveBeenCalledTimes(1);
+      expect(isThinkingStep(onStatus.mock.calls[0]![0])).toBe(true);
+      onStatus.mockClear();
+      vi.advanceTimersByTime(5000);
+      expect(onStatus).toHaveBeenCalledTimes(1);
+      expect(isThinkingStep(onStatus.mock.calls[0]![0])).toBe(true);
+
+      reroll.onStatus({ emoji: '🧪', verb: 'Testing' });
+      onStatus.mockClear();
+      vi.advanceTimersByTime(15000);
+      expect(onStatus).not.toHaveBeenCalled();
+
+      reroll.onStatus(rollThinking());
+      onStatus.mockClear();
+      vi.advanceTimersByTime(5000);
+      expect(onStatus).toHaveBeenCalledTimes(1);
+      expect(isThinkingStep(onStatus.mock.calls[0]![0])).toBe(true);
+
+      reroll.stop();
+      reroll.stop();
+      onStatus.mockClear();
+      vi.advanceTimersByTime(15000);
+      expect(onStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('infers gerund steps from harness output chunks', () => {

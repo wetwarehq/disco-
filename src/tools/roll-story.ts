@@ -81,6 +81,7 @@ export interface RollBeat {
   control?: string;
   unit?: string;
   options: WaterOption[];
+  director?: DirectorSample;
 }
 
 export interface RollClosing {
@@ -1252,6 +1253,7 @@ export class RollStoryService {
       totalBits,
       ...(hinge ? { control: hinge.control, unit: hinge.unit } : {}),
       options,
+      director: directorSample,
     };
     session.currentBeat = beat;
     session.controls = state.controls;

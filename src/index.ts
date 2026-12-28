@@ -11,7 +11,13 @@ import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { formatGuildEmojisContext, parseEmoteDirectives } from './discord/emote.js';
 import { createReplySummarizer } from './discord/reply-chain.js';
-import { stepForTask, stepFromOutput, type Telemeter, type TelemetryStep } from './discord/telemetry.js';
+import {
+  stepForTask,
+  stepFromOutput,
+  type Telemeter,
+  type TelemetryStep,
+  withThinkingReroll,
+} from './discord/telemetry.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
@@ -45,6 +51,7 @@ import { planLinearWrites } from './tools/linear-intent.js';
 import { LumaClient } from './tools/luma.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
+import { investigate } from './tools/investigate.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 import { parseUrl } from './tools/parse-run.js';
@@ -155,6 +162,14 @@ const researchRunner = rt.openrouterApiKey
         model: researchModel,
         alphaxivApiKey: rt.alphaxivApiKey,
         parse: parseUrl,
+      }, options)
+  : null;
+const investigateRunner = rt.abliterationApiKey
+  ? (subject: string, options?: ResearchOptions) =>
+      investigate(subject, {
+        apiKey: rt.abliterationApiKey!,
+        model: rt.abliterationModel ?? 'arlen-1',
+        alphaxivApiKey: rt.alphaxivApiKey,
       }, options)
   : null;
 const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
@@ -414,13 +429,16 @@ const bots = new Map(
   fleet.bots.map((b) => {
     const roll = rt.openrouterApiKey
       ? async (input: RollInput) => {
-          const prompts = await rollImages(input, {
-            apiKey: rt.openrouterApiKey!,
-            model: (fleet.defaults.models?.conversation ?? 'openrouter/~google/gemini-helium-latest').replace(
-              /^openrouter\//,
-              '',
-            ),
-          });
+          const prompts = await rollImages(
+            { ...input, director: input.director ?? true },
+            {
+              apiKey: rt.openrouterApiKey!,
+              model: (fleet.defaults.models?.conversation ?? 'openrouter/~google/gemini-helium-latest').replace(
+                /^openrouter\//,
+                '',
+              ),
+            },
+          );
           log('roll-images', { bot: b.name, count: prompts.length });
           return prompts;
         }
@@ -431,7 +449,10 @@ const bots = new Map(
       ...(rt.openrouterApiKey
         ? {
             vocabulary: () => runWaterVocabulary({ waterPath: rt.waterPath }),
-            stage: (concept: string, vocabulary: Parameters<typeof requestRollStagings>[1]) =>
+            stage: (
+              concept: string,
+              vocabulary: Parameters<typeof requestRollStagings>[1],
+            ) =>
               requestRollStagings(concept, vocabulary, {
                 apiKey: rt.openrouterApiKey!,
                 model: rollConversationModel,
@@ -445,19 +466,10 @@ const bots = new Map(
               vocabulary: Parameters<typeof repairRollStagingPhysics>[5],
               stagings: Parameters<typeof repairRollStagingPhysics>[6],
             ) =>
-              repairRollStagingPhysics(
-                concept,
-                staging,
-                physics,
-                error,
-                unread,
-                vocabulary,
-                stagings,
-                {
-                  apiKey: rt.openrouterApiKey!,
-                  model: rollConversationModel,
-                },
-              ),
+              repairRollStagingPhysics(concept, staging, physics, error, unread, vocabulary, stagings, {
+                apiKey: rt.openrouterApiKey!,
+                model: rollConversationModel,
+              }),
             stagingModel: rollConversationModel,
           }
         : {}),
@@ -503,6 +515,7 @@ const bots = new Map(
       lumaClient,
       generateEmoteRunner,
       updatesService,
+      investigateRunner,
     );
     return [b.name, bot] as const;
   }),
@@ -541,6 +554,20 @@ async function deliver(job: Job, text: string, from: number, telemeter?: Telemet
 }
 
 async function answer(
+  e: Envelope,
+  r: Route,
+  opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
+): Promise<AnswerResult> {
+  if (!opts.onStatus) return answerInner(e, r, opts);
+  const reroll = withThinkingReroll(opts.onStatus);
+  try {
+    return await answerInner(e, r, { ...opts, onStatus: reroll.onStatus });
+  } finally {
+    reroll.stop();
+  }
+}
+
+async function answerInner(
   e: Envelope,
   r: Route,
   opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
@@ -984,6 +1011,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
     hook: {
       token: rt.hookToken,
       research: researchRunner,
+      investigate: investigateRunner,
       analyze: analyzeRunners,
       analyse: analyseRunner,
       linear: linearClient,

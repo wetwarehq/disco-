@@ -1,6 +1,11 @@
 import type { Fetch } from '../context/github.js';
 import type { ImageStyle } from './image.js';
 import { midjourneyFlags } from './midjourney.js';
+import {
+  formatShotDirectorCues,
+  sampleDirectorBatch,
+  type DirectorSample,
+} from './roll-director.js';
 
 export type RollStyle = ImageStyle;
 export type RollMedium = 'image' | 'video';
@@ -11,6 +16,7 @@ export interface RollInput {
   count: number;
   style?: RollStyle;
   medium?: RollMedium;
+  director?: boolean | { seed?: string; scramble?: boolean };
 }
 
 export interface RollOpts {
@@ -180,12 +186,19 @@ async function stylesFor(
   }
 }
 
-function formatRollPrompt(description: string, stylePhrase: string, style: RollStyle, medium: RollMedium): string {
+function formatRollPrompt(
+  description: string,
+  stylePhrase: string,
+  style: RollStyle,
+  medium: RollMedium,
+  directorSample?: DirectorSample,
+): string {
+  const cue = directorSample ? `, ${formatShotDirectorCues(directorSample)}` : '';
   if (medium === 'video') {
-    return `${description}, ${stylePhrase}, smooth cinematic camera motion`;
+    return `${description}, ${stylePhrase}${cue}, smooth cinematic camera motion`;
   }
   const aspectRatio = style === 'photoreal' ? '239:100' : style === 'anime' ? '2:3' : '16:9';
-  return `${description}, ${stylePhrase} ${midjourneyFlags(style, aspectRatio)}`;
+  return `${description}, ${stylePhrase}${cue} ${midjourneyFlags(style, aspectRatio)}`;
 }
 
 export async function rollImages(input: RollInput, opts: RollOpts): Promise<string[]> {
@@ -197,5 +210,20 @@ export async function rollImages(input: RollInput, opts: RollOpts): Promise<stri
   const medium: RollMedium = input.medium ?? 'image';
   const description = await describe({ ...input, text, imageUrl }, opts);
   const styles = await stylesFor(description, count, style, medium, opts);
-  return styles.slice(0, count).map((stylePhrase) => formatRollPrompt(description, stylePhrase, style, medium));
+  const directorSamples = input.director
+    ? sampleDirectorBatch(
+        {
+          sessionId:
+            typeof input.director === 'object' && input.director.seed
+              ? input.director.seed
+              : `roll:${style}:${medium}:${description}`,
+          sceneIndex: 0,
+          concept: description,
+        },
+        count,
+      ).samples
+    : undefined;
+  return styles
+    .slice(0, count)
+    .map((stylePhrase, index) => formatRollPrompt(description, stylePhrase, style, medium, directorSamples?.[index]));
 }
