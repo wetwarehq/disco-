@@ -208,43 +208,42 @@ function parseTableSeparator(line: string, expectedCols: number): TableAlign[] |
   return aligns;
 }
 
-function inlineCode(value: string): string {
-  let longestRun = 0;
-  for (const match of value.matchAll(/`+/g)) {
-    longestRun = Math.max(longestRun, match[0].length);
-  }
-  const delimiter = '`'.repeat(longestRun + 1);
-  const content = value.startsWith('`') || value.endsWith('`') ? ` ${value} ` : value;
-  return `${delimiter}${content}${delimiter}`;
+function joinNaturalList(values: string[]): string {
+  if (values.length < 2) return values[0] ?? '';
+  if (values.length === 2) return `${values[0]} and ${values[1]}`;
+  return `${values.slice(0, -1).join(', ')}, and ${values.at(-1)}`;
+}
+
+function escapeMathText(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/\$/g, '\\$');
 }
 
 function renderListTable(header: string[], rows: string[][]): string {
-  const renderHeader = () => {
-    const cells = header.filter(Boolean).map(inlineCode);
-    return cells.length ? `- ${cells.join(' · ')}` : '';
+  const renderHeader = (escapeMath = false): string => {
+    const cells = header.filter(Boolean).map((cell) => (escapeMath ? escapeMathText(cell) : cell));
+    if (cells.length === 0) return '';
+    const line = `- Columns: ${joinNaturalList(cells)}`;
+    return !escapeMath && fenceMath(line) !== line ? renderHeader(true) : line;
   };
-  if (rows.length === 0) {
-    return renderHeader();
-  }
-  const renderedRows = rows
-    .map((row) => {
-      const renderParts = (inlineLabel: boolean) =>
-        row.flatMap((cell, i) => {
-          if (!cell) return [];
-          if (i === 0) {
-            return [inlineLabel ? inlineCode(cell) : `**${cell.replace(/\*/g, '\\*')}**`];
-          }
-          const heading = header[i];
-          return [inlineCode(heading ? `${heading}: ${cell}` : cell)];
-        });
-      const parts = renderParts(false);
-      if (!parts.length) return '';
-      const line = `- ${parts.join(' · ')}`;
-      return row[0] && fenceMath(line) !== line ? `- ${renderParts(true).join(' · ')}` : line;
-    })
-    .filter(Boolean)
-    .join('\n');
-  return renderedRows || renderHeader();
+  const renderedRows = rows.flatMap((row) => {
+    const label = row[0] ?? '';
+    const clauses = row.slice(1).flatMap((cell, index) => {
+      if (!cell) return [];
+      const heading = header[index + 1] ?? '';
+      return [heading ? `${heading} is ${cell}` : cell];
+    });
+    if (!label && clauses.length === 0) return [];
+    const render = (escapeMath = false): string => {
+      const renderedLabel = label
+        ? `**${(escapeMath ? escapeMathText(label) : label).replace(/\*/g, '\\*')}**${clauses.length ? ': ' : ''}`
+        : '';
+      const renderedClauses = clauses.map((clause) => (escapeMath ? escapeMathText(clause) : clause));
+      return `- ${renderedLabel}${joinNaturalList(renderedClauses)}`;
+    };
+    const line = render();
+    return [fenceMath(line) !== line ? render(true) : line];
+  });
+  return renderedRows.length ? renderedRows.join('\n') : renderHeader();
 }
 
 function isTableInterrupt(line: string): boolean {
@@ -258,7 +257,7 @@ function isTableInterrupt(line: string): boolean {
   );
 }
 
-/** Renders Markdown tables as bullet lists of inline-code cells. */
+/** Renders Markdown tables as natural-language bullet lists. */
 function listTables(text: string): string {
   const lines = text.split('\n');
   const out: string[] = [];
