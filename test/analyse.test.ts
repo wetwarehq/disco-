@@ -324,7 +324,9 @@ describe('Static Activity notebook bundle & germination', () => {
     expect(res.spec.title).toBe('Latency Budget Analysis');
     expect(seenBodies).toHaveLength(2);
     expect(seenBodies[0]?.response_format).toEqual({ type: 'json_object' });
+    expect(seenBodies[0]?.reasoning).toEqual({ effort: 'low', exclude: true });
     expect(seenBodies[1]?.response_format).toBeUndefined();
+    expect(seenBodies[1]?.reasoning).toBeUndefined();
   });
 
   it('passes AbortSignal timeout on publishApp and setChannelApp fetches', async () => {

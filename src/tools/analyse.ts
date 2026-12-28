@@ -228,7 +228,7 @@ async function resolveContextBlock(input: AnalyseInput, deps: AnalyseDeps, timeo
 
 function isRetryableModelError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  if (/timeout|timed out|abort/i.test(msg)) return true;
+  if (/timeout|timed out|abort|fetch failed|econnreset|etimedout|socket|network/i.test(msg)) return true;
   if (/empty OpenRouter response/i.test(msg)) return true;
   const statusMatch = /OpenRouter (\d{3})/.exec(msg);
   if (statusMatch) {
@@ -257,7 +257,7 @@ export async function germinateNotebook(input: AnalyseInput, deps: AnalyseDeps):
   const invokeModel = async (
     modelId: string,
     messages: { role: string; content: string }[],
-    useJsonFormat: boolean,
+    useHints: boolean,
   ): Promise<string> => {
     const budget = Math.min(perCallTimeout, remaining());
     if (budget <= 0) throw new Error('notebook germination timed out');
@@ -266,16 +266,18 @@ export async function germinateNotebook(input: AnalyseInput, deps: AnalyseDeps):
       messages,
       temperature: 0.2,
       max_tokens: MAX_TOKENS,
-      reasoning: { effort: 'low', exclude: true },
     };
-    if (useJsonFormat) body.response_format = { type: 'json_object' };
+    if (useHints) {
+      body.response_format = { type: 'json_object' };
+      body.reasoning = { effort: 'low', exclude: true };
+    }
     const response = await fetchFn(OPENROUTER_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${deps.apiKey}` },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(budget),
     });
-    if (response.status === 400 && useJsonFormat) {
+    if (response.status === 400 && useHints) {
       return invokeModel(modelId, messages, false);
     }
     if (!response.ok) throw new Error(`OpenRouter ${response.status}`);
