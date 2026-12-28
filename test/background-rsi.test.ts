@@ -118,6 +118,22 @@ describe('BackgroundRsiService', () => {
     }
   });
 
+  it('clamps the recurring timer delay to Node’s maximum', async () => {
+    vi.useFakeTimers();
+    const fixture = await makeService(['a'], { config: { intervalMinutes: Number.MAX_SAFE_INTEGER } });
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      fixture.service.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 2_147_483_647);
+    } finally {
+      await fixture.service.stop();
+      await fixture.close();
+      setIntervalSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('applies on growing velocity and passes the background request flag', async () => {
     const fixture = await makeService(['a', 'b'], { config: { stallTicks: 2 } });
     try {

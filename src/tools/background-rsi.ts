@@ -203,7 +203,10 @@ export class BackgroundRsiService {
     this.firstTimer = setTimeout(() => {
       this.firstTimer = null;
       void this.tick();
-      this.intervalTimer = setInterval(() => void this.tick(), this.intervalMinutes * 60_000);
+      this.intervalTimer = setInterval(
+        () => void this.tick(),
+        Math.min(this.intervalMinutes * 60_000, 2_147_483_647),
+      );
       this.intervalTimer.unref();
     }, 60_000);
     this.firstTimer.unref();

@@ -488,7 +488,14 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.improve.lossThreshold" must be a number between 0 and 1');
   }
-  for (const key of ['intervalMinutes', 'maxRefinementRounds', 'velocityWindowTicks', 'stallTicks'] as const) {
+  const intervalMinutes = improveIntegration?.intervalMinutes;
+  if (
+    intervalMinutes !== undefined &&
+    !(Number.isInteger(intervalMinutes) && intervalMinutes >= 1 && intervalMinutes <= 35_791)
+  ) {
+    throw new Error('fleet: "integrations.improve.intervalMinutes" must be an integer from 1 to 35791');
+  }
+  for (const key of ['maxRefinementRounds', 'velocityWindowTicks', 'stallTicks'] as const) {
     const value = improveIntegration?.[key];
     if (value !== undefined && !(Number.isInteger(value) && value > 0)) {
       throw new Error(`fleet: "integrations.improve.${key}" must be a positive integer`);

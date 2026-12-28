@@ -380,6 +380,9 @@ describe('MLIR prettify and fleet config', () => {
     const invalidIntegrations = [
       { improve: { repos: ['not a repo'] } },
       { improve: { lossThreshold: 1.1 } },
+      { improve: { intervalMinutes: 0 } },
+      { improve: { intervalMinutes: 35_792 } },
+      { improve: { cooldownMinutes: -1 } },
       { improve: { stallTicks: 7, velocityWindowTicks: 6 } },
       { recurse: { source: 'unknown' } },
     ];
