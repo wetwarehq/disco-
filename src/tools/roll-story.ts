@@ -455,13 +455,13 @@ function screenShots(state: WaterRollResult, staging?: RollStageCandidate): Roll
     const ratio = energyStart > 1e-6 ? energyEnd / energyStart : 1;
     const energyLine =
       ratio < 0.25
-        ? 'The motion spends nearly all its force and settles into stillness.'
+        ? 'The exchange drains nearly all the stored mechanical energy from the scene.'
         : ratio < 0.85
-          ? 'The impulse bleeds away into the surface as the momentum ebbs.'
+          ? 'Impact and drag bleed energy out of the system as the exchange unfolds.'
           : 'The motion carries its momentum cleanly through the frame.';
     shots.push({
       title: 'INSERT — AFTERMATH',
-      description: 'insert aftermath stillness',
+      description: 'insert aftermath resonance',
       action: energyLine,
       time: Number.POSITIVE_INFINITY,
       order: 4,
