@@ -470,6 +470,43 @@ describe('OpenArt CLI provider', () => {
     expect(result.references?.mode).toBe('text');
   });
 
+  it('cancels an oversized streamed reference without a content length and falls back to text-only', async () => {
+    const canceled = vi.fn();
+    const oversizedBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10 * 1024 * 1024));
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel: canceled,
+    });
+    const { fetchFn } = stubFetch([
+      producerResponse('{"style":"photoreal","prompt":"Animate a red fox.","duration":5,"aspect_ratio":"16:9"}'),
+      new Response(oversizedBody, { headers: { 'content-type': 'image/png' } }),
+      new Response(Buffer.from('openart-video')),
+    ]);
+    const { calls: openArtCalls, run } = stubRun([
+      { code: 0, stdout: '{"id":"text-video-1"}', stderr: '' },
+      { code: 0, stdout: '{"url":"https://cdn.openart.ai/result.mp4"}', stderr: '' },
+    ]);
+    const result = await makeVideo({
+      text: 'Animate this fox.',
+      references: [{
+        url: 'https://cdn.discordapp.com/attachments/channel/message/fox.png',
+        name: 'character.png',
+        contentType: 'image/png',
+      }],
+    }, opts(fetchFn, {
+      models: { ...models, photoreal: 'openart/muse-video-2' },
+      openartToken: 'openart-test-token',
+      lookupFn: async () => [{ address: '203.0.113.10', family: 4 }],
+      run,
+    }));
+
+    expect(canceled).toHaveBeenCalledOnce();
+    expect(openArtCalls[0]!.args).not.toContain('--image');
+    expect(result.references?.mode).toBe('text');
+  });
+
   it('adds 1080p only for OpenArt Kling models', async () => {
     const { calls, run } = stubRun([
       { code: 0, stdout: '{"id":"kling-video-job"}', stderr: '' },

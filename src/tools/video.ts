@@ -475,7 +475,28 @@ async function materializeOpenArtImage(asset: ReferenceAsset, opts: VideoOpts): 
     if (Number.isFinite(length) && length > 10 * 1024 * 1024) {
       throw new Error('reference image exceeds OpenArt size limit');
     }
-    bytes = Buffer.from(await response.arrayBuffer());
+    const reader = response.body?.getReader();
+    if (!reader) {
+      bytes = Buffer.alloc(0);
+    } else {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > 10 * 1024 * 1024) {
+            await reader.cancel().catch(() => {});
+            throw new Error('reference image exceeds OpenArt size limit');
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      bytes = Buffer.concat(chunks, total);
+    }
   } else {
     throw new Error('reference image has no source');
   }
