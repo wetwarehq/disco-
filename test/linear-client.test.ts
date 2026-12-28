@@ -530,4 +530,22 @@ describe('LinearClient', () => {
     await expect(client.update('WET-198', { addLabels: [] })).rejects.toThrow('nothing to change');
     expect(calls).toHaveLength(0);
   });
+
+  it('replies to an existing comment when parent UUID or URL is provided', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const client = new LinearClient('key', responder([
+      { data: { issue: { id: 'issue-1' } } },
+      { data: { comment: { id: 'parent-comment-1', url: 'https://linear.app/wetwarehq/issue/WET-198#comment-abc123' } } },
+      { data: { commentCreate: { success: true, comment: { url: 'https://linear.app/wetwarehq/issue/WET-198#comment-reply1' } } } },
+    ], calls));
+
+    await expect(
+      client.comment('WET-198', 'Reply body', 'https://linear.app/wetwarehq/issue/WET-198#comment-abc123'),
+    ).resolves.toEqual({ url: 'https://linear.app/wetwarehq/issue/WET-198#comment-reply1' });
+
+    expect(callBody(calls, 1).variables).toEqual({ id: null, hash: 'abc123' });
+    expect(callBody(calls, 2).variables).toEqual({
+      input: { issueId: 'issue-1', body: 'Reply body', parentId: 'parent-comment-1' },
+    });
+  });
 });

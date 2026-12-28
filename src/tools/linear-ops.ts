@@ -124,8 +124,9 @@ export class LinearOps {
     return this.audit(actor, result, ['unarchived']);
   }
 
-  async comment(actor: LinearActor, identifier: string, body: string): Promise<{ url: string }> {
-    return this.client.comment(identifier, `${body}\n\n${signature(actor)}`);
+  async comment(actor: LinearActor, identifier: string, body: string, parent?: string): Promise<{ url: string }> {
+    const signed = `${body}\n\n${signature(actor)}`;
+    return parent ? this.client.comment(identifier, signed, parent) : this.client.comment(identifier, signed);
   }
 
   createIssue(
