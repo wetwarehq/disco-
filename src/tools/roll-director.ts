@@ -222,20 +222,19 @@ export function formatShotDirectorCues(
   const q = sample.quantitative;
   const includeMotion = opts?.medium !== 'image';
   const includeStyleRef = opts?.includeStyleRef ?? true;
-  const includeCharacter = opts?.includeCharacter ?? true;
+  const includeCharacter = opts?.includeCharacter ?? false;
   const cues = [
     includeStyleRef ? c.styleRef?.promptCue : undefined,
-    c.framing?.promptCue,
+    c.framing?.label,
     includeMotion ? c.cameraMove?.promptCue : undefined,
     q.lens?.shotCue ?? q.lens?.regime,
-    c.atmosphere?.promptCue,
-    c.surfaceTexture?.promptCue,
-    includeCharacter ? c.characterSilhouette?.promptCue : undefined,
-    includeCharacter ? c.characterExpression?.promptCue : undefined,
-    includeCharacter ? c.characterPosture?.promptCue : undefined,
-    c.lighting?.promptCue,
-    c.palette?.promptCue,
-    q.contrastBias?.regime,
+    c.atmosphere?.label,
+    c.surfaceTexture?.label,
+    includeCharacter ? c.characterSilhouette?.label : undefined,
+    includeCharacter ? c.characterExpression?.label : undefined,
+    includeCharacter ? c.characterPosture?.label : undefined,
+    c.lighting?.label,
+    c.palette?.label,
   ].filter(Boolean);
   return cues.join(', ');
 }

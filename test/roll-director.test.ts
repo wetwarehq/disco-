@@ -93,14 +93,20 @@ describe('Scene Generation Glossaries & Sobol Director', () => {
       expect(brief).toContain(`surface=${s.categorical.surfaceTexture!.label}`);
       expect(brief).toContain(`character=${s.categorical.characterSilhouette!.label}`);
 
-      const cues = formatShotDirectorCues(s, { style: 'anime', medium: 'image' });
-      expect(cues).toContain(s.categorical.styleRef!.promptCue);
-      expect(cues).toContain(s.categorical.atmosphere!.promptCue);
-      expect(cues).toContain(s.categorical.surfaceTexture!.promptCue);
-      expect(cues).toContain(s.categorical.characterSilhouette!.promptCue);
-      expect(cues).toContain(s.categorical.characterExpression!.promptCue);
-      expect(cues).toContain(s.categorical.characterPosture!.promptCue);
-      expect(cues).not.toMatch(/\b(?:expressive cel shading|cinematic anime lighting)\b/i);
+      const cuesWithCast = formatShotDirectorCues(s, { style: 'anime', medium: 'image', includeCharacter: true });
+      expect(cuesWithCast).toContain(s.categorical.styleRef!.promptCue);
+      expect(cuesWithCast).toContain(s.categorical.atmosphere!.label);
+      expect(cuesWithCast).toContain(s.categorical.surfaceTexture!.label);
+      expect(cuesWithCast).toContain(s.categorical.characterSilhouette!.label);
+      expect(cuesWithCast).toContain(s.categorical.characterExpression!.label);
+      expect(cuesWithCast).toContain(s.categorical.characterPosture!.label);
+      expect(cuesWithCast.length).toBeLessThanOrEqual(240);
+      expect(cuesWithCast).not.toMatch(/\b(?:expressive cel shading|cinematic anime lighting)\b/i);
+
+      const cuesObjectOnly = formatShotDirectorCues(s, { style: 'anime', medium: 'image' });
+      expect(cuesObjectOnly).not.toContain(s.categorical.characterSilhouette!.label);
+      expect(cuesObjectOnly).not.toContain(s.categorical.characterExpression!.label);
+      expect(cuesObjectOnly).not.toContain(s.categorical.characterPosture!.label);
       styleRefs.add(s.categorical.styleRef!.id);
     }
     expect(styleRefs.size).toBeGreaterThanOrEqual(2);
