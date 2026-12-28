@@ -53,6 +53,11 @@ import { generateEmoji, type EmoteGenInput } from './tools/emote-gen.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
+import {
+  executeLinearDirectives,
+  formatLinearTurnContext,
+  parseLinearDirectives,
+} from './tools/linear-directives.js';
 import { planLinearWrites } from './tools/linear-intent.js';
 import { LumaApiError, LumaClient, LumaResolveError } from './tools/luma.js';
 import {
@@ -671,6 +676,8 @@ async function answerInner(
   const roomContext = activeRoom && activeRoom.status === 'active' ? [ensembleTurnContext(activeRoom, padText)] : [];
   const eventsContext =
     eventsRunner && lumaClient && !e.ephemeral ? [formatEventsTurnContext(lumaClient.defaultTimezone)] : [];
+  const linearContext =
+    linearOps && !e.ephemeral ? [formatLinearTurnContext(fleet.defaults.linearTeam)] : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -686,6 +693,7 @@ async function answerInner(
           ...roomContext,
           ...emoteContext,
           ...eventsContext,
+          ...linearContext,
         ],
       });
       emit(stepForTask(r.task));
@@ -762,7 +770,7 @@ async function answerInner(
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const turnContext = [...roomContext, ...emoteContext, ...eventsContext];
+  const turnContext = [...roomContext, ...emoteContext, ...eventsContext, ...linearContext];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
     ...(turnContext.length ? { turnContext } : {}),
@@ -807,6 +815,24 @@ async function answerInner(
     }
   }
   return { text };
+}
+
+async function applyLinearDirectives(
+  text: string,
+  e: Envelope,
+): Promise<{ visible: string; outputs: string[] }> {
+  if (!linearOps || e.ephemeral) return { visible: text, outputs: [] };
+  const parsed = parseLinearDirectives(text);
+  if (parsed.malformed > 0) {
+    log('linear directive malformed', { bot: e.bot, count: parsed.malformed });
+  }
+  if (parsed.directives.length === 0) return { visible: parsed.visible, outputs: [] };
+  const actor = /^\d+$/.test(e.userId) ? { name: e.userName, discordId: e.userId } : { name: e.userName };
+  const outputs = await executeLinearDirectives(linearOps, actor, parsed.directives, {
+    defaultTeamKey: fleet.defaults.linearTeam,
+    log: (msg, extra) => log(msg, { bot: e.bot, ...extra }),
+  });
+  return { visible: parsed.visible, outputs };
 }
 
 async function run(job: Job): Promise<void> {
@@ -861,7 +887,8 @@ async function run(job: Job): Promise<void> {
         }
       }
     }
-    const visible = [eventsParsed.visible, ...eventOutputs].filter(Boolean).join('\n\n');
+    const linearApplied = await applyLinearDirectives(eventsParsed.visible, e);
+    const visible = [linearApplied.visible, ...eventOutputs, ...linearApplied.outputs].filter(Boolean).join('\n\n');
     const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
@@ -1034,7 +1061,12 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
   httpServer = createHttpServer({
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
-    answer,
+    answer: async (e, r) => {
+      const result = await answer(e, r);
+      const linearApplied = await applyLinearDirectives(result.text, e);
+      const text = [linearApplied.visible, ...linearApplied.outputs].filter(Boolean).join('\n\n');
+      return { ...result, text };
+    },
     parse: parseUrl,
     ...(rt.appsToken
       ? {
