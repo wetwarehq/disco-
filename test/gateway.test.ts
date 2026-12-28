@@ -3402,7 +3402,7 @@ describe('deliverVideo', () => {
     expect(onMessage).not.toHaveBeenCalled();
   });
 
-  it('uses HTTPS image and thumbnail URLs from a replied embed', async () => {
+  it('prefers a replied embed image over its thumbnail', async () => {
     const { input } = await runMentionVideo({
       reference: { messageId: 'embed-message' },
       fetchReference: async () => ({
@@ -3417,10 +3417,7 @@ describe('deliverVideo', () => {
       }),
     });
 
-    expect(input.references).toEqual([
-      { url: 'https://cdn.example/image.png', name: 'midjourney-1.png' },
-      { url: 'https://cdn.example/thumbnail.png', name: 'midjourney-2.png' },
-    ]);
+    expect(input.references).toEqual([{ url: 'https://cdn.example/image.png', name: 'midjourney-1.png' }]);
   });
 
   it('deduplicates replied and own attachments with replied images first and a four-reference cap', async () => {

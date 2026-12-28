@@ -821,11 +821,10 @@ export class BotClient {
                 }
                 let embedImageNumber = 0;
                 for (const embed of repliedMessage.embeds) {
-                  for (const url of [embed.image?.url, embed.thumbnail?.url]) {
-                    if (!url) continue;
-                    embedImageNumber += 1;
-                    addReference(url, `midjourney-${embedImageNumber}.png`, undefined, fromMidjourney);
-                  }
+                  const url = embed.image?.url ?? embed.thumbnail?.url;
+                  if (!url) continue;
+                  embedImageNumber += 1;
+                  addReference(url, `midjourney-${embedImageNumber}.png`, undefined, fromMidjourney);
                 }
               } catch {
                 // Reference fetch failures should not block the mention's own attachments.
