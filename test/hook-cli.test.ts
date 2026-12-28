@@ -205,6 +205,34 @@ describe.skipIf(!available)('bin/disco', () => {
     });
   });
 
+  it('skips unsupported files in video reference directories but rejects them as explicit references', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-video-unsupported-ref-'));
+    const refsDir = join(tempDir, 'refs');
+    mkdirSync(refsDir);
+    tempDirs.push(tempDir);
+    const image = join(refsDir, 'a.png');
+    const unsupported = join(refsDir, 'b.bin');
+    writeFileSync(image, Buffer.from('image'));
+    writeFileSync(unsupported, Buffer.from('unsupported'));
+    const { url, requests } = await listen();
+
+    const explicit = await runCli(url, tempDir, ['video', '--ref', unsupported]);
+    expect(explicit.code).toBe(2);
+    expect(requests).toHaveLength(0);
+
+    const packed = await runCli(url, tempDir, [
+      'video',
+      '--ref-dir',
+      refsDir,
+      '--allow-directory-inputs',
+      '--out',
+      join(tempDir, 'video.mp4'),
+    ]);
+    expect(packed.code).toBe(0);
+    const args = requests[0]?.body.args as Record<string, unknown>;
+    expect(args.references).toHaveLength(1);
+  });
+
   it('parses recurse feature, source, and optional repository arguments', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-recurse-'));
     tempDirs.push(tempDir);

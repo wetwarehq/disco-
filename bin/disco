@@ -443,6 +443,11 @@ if [ -n "$ref_dir" ]; then
     [ -f "$reference_file" ] || continue
     reference_name=$(basename "$reference_file")
     case "$reference_name" in .*) continue ;; esac
+    reference_lower=$(printf '%s' "$reference_name" | tr '[:upper:]' '[:lower:]')
+    case "$reference_lower" in
+      *.png|*.jpg|*.jpeg|*.webp|*.gif|*.md|*.txt) ;;
+      *) continue ;;
+    esac
     [ "$reference_count" -lt 8 ] || break
     add_video_reference "$reference_file"
   done
