@@ -258,6 +258,10 @@ export function resizePngInNode(bytes: Buffer, targetSize = EMOJI_SIZE_PX): Buff
     }
   }
 
+  const trnsGray = colorType === 0 && trns && trns.length >= 2 ? trns.readUInt16BE(0) : -1;
+  const trnsR = colorType === 2 && trns && trns.length >= 6 ? trns.readUInt16BE(0) : -1;
+  const trnsG = colorType === 2 && trns && trns.length >= 6 ? trns.readUInt16BE(2) : -1;
+  const trnsB = colorType === 2 && trns && trns.length >= 6 ? trns.readUInt16BE(4) : -1;
   const rgba = new Uint8Array(width * height * 4);
   for (let i = 0, p = 0; i < width * height; i++, p += 4) {
     if (colorType === 6) {
@@ -266,10 +270,13 @@ export function resizePngInNode(bytes: Buffer, targetSize = EMOJI_SIZE_PX): Buff
       rgba[p + 2] = unfiltered[i * 4 + 2]!;
       rgba[p + 3] = unfiltered[i * 4 + 3]!;
     } else if (colorType === 2) {
-      rgba[p] = unfiltered[i * 3]!;
-      rgba[p + 1] = unfiltered[i * 3 + 1]!;
-      rgba[p + 2] = unfiltered[i * 3 + 2]!;
-      rgba[p + 3] = 255;
+      const r = unfiltered[i * 3]!;
+      const g = unfiltered[i * 3 + 1]!;
+      const b = unfiltered[i * 3 + 2]!;
+      rgba[p] = r;
+      rgba[p + 1] = g;
+      rgba[p + 2] = b;
+      rgba[p + 3] = r === trnsR && g === trnsG && b === trnsB ? 0 : 255;
     } else if (colorType === 4) {
       const g = unfiltered[i * 2]!;
       rgba[p] = g;
@@ -281,7 +288,7 @@ export function resizePngInNode(bytes: Buffer, targetSize = EMOJI_SIZE_PX): Buff
       rgba[p] = g;
       rgba[p + 1] = g;
       rgba[p + 2] = g;
-      rgba[p + 3] = 255;
+      rgba[p + 3] = g === trnsGray ? 0 : 255;
     } else {
       const idx = unfiltered[i]!;
       rgba[p] = palette![idx * 3] ?? 0;
