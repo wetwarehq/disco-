@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import type { VideoModels } from '../fleet/config.js';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -513,7 +514,7 @@ async function materializeOpenArtImage(asset: ReferenceAsset, opts: VideoOpts): 
   }
   const refsDir = join(openArtHome(opts), 'refs');
   await mkdir(refsDir, { recursive: true });
-  const path = join(refsDir, `${asset.id}.${ext}`);
+  const path = join(refsDir, `${asset.id}-${randomUUID()}.${ext}`);
   await writeFile(path, bytes, { mode: 0o600 });
   return path;
 }
