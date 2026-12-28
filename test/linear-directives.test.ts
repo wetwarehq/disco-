@@ -156,6 +156,21 @@ describe('parseLinearDirectives', () => {
     expect(parsed.malformed).toBe(0);
     expect(parsed.directives).toEqual([{ op: 'comment', issue: 'WET-198', body: bodyWithCode }]);
   });
+
+  it('ignores linear examples quoted inside a larger outer code fence', () => {
+    const reply = [
+      'Here is an example directive:',
+      '````markdown',
+      '```linear',
+      '{"op":"comment","issue":"WET-198","body":"literal example"}',
+      '```',
+      '````',
+    ].join('\n');
+    const parsed = parseLinearDirectives(reply);
+    expect(parsed.visible).toBe(reply);
+    expect(parsed.directives).toEqual([]);
+    expect(parsed.malformed).toBe(0);
+  });
 });
 
 describe('executeLinearDirectives', () => {

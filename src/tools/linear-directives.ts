@@ -11,7 +11,6 @@ export type LinearDirective =
 
 export const MAX_LINEAR_DIRECTIVES = 5;
 
-const LINEAR_DIRECTIVE_BLOCK = /```linear[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*(?=\r?\n|$)/g;
 const TEAM_KEY = /^[A-Z][A-Z0-9]*$/;
 const ALLOWED_CHANGES = [
   'title',
@@ -182,35 +181,73 @@ export function parseLinearDirectives(text: string): {
   const directives: LinearDirective[] = [];
   let matched = false;
   let malformed = 0;
-  const visible = text.replace(LINEAR_DIRECTIVE_BLOCK, (_block, body: string) => {
-    matched = true;
-    try {
-      const parsed: unknown = JSON.parse(body.trim());
-      const items = Array.isArray(parsed)
-        ? parsed
-        : isRecord(parsed) && Array.isArray(parsed.ops)
-          ? parsed.ops
-          : [parsed];
-      if (items.length === 0) {
-        malformed += 1;
-        return '';
-      }
-      for (const item of items) {
-        if (directives.length >= MAX_LINEAR_DIRECTIVES) break;
-        const directive = parseSingleDirective(item);
-        if (directive) {
-          directives.push(directive);
-        } else {
-          malformed += 1;
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  let outerFence: { char: '`' | '~'; length: number } | null = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (outerFence) {
+      kept.push(line);
+      const closeMatch = new RegExp(`^[ \\t]{0,3}${outerFence.char}{${outerFence.length},}[ \\t]*$`).exec(line);
+      if (closeMatch) outerFence = null;
+      continue;
+    }
+
+    const linearOpen = /^[ \t]{0,3}```linear[ \t]*$/.exec(line);
+    if (linearOpen) {
+      let closeIdx = -1;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (/^[ \t]{0,3}```[ \t]*$/.test(lines[j]!)) {
+          closeIdx = j;
+          break;
         }
       }
-    } catch {
-      malformed += 1;
+      if (closeIdx !== -1) {
+        matched = true;
+        const body = lines.slice(i + 1, closeIdx).join('\n');
+        try {
+          const parsed: unknown = JSON.parse(body.trim());
+          const items = Array.isArray(parsed)
+            ? parsed
+            : isRecord(parsed) && Array.isArray(parsed.ops)
+              ? parsed.ops
+              : [parsed];
+          if (items.length === 0) {
+            malformed += 1;
+          } else {
+            for (const item of items) {
+              if (directives.length >= MAX_LINEAR_DIRECTIVES) break;
+              const directive = parseSingleDirective(item);
+              if (directive) {
+                directives.push(directive);
+              } else {
+                malformed += 1;
+              }
+            }
+          }
+        } catch {
+          malformed += 1;
+        }
+        i = closeIdx;
+        continue;
+      }
     }
-    return '';
-  });
+
+    const fenceOpen = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceOpen) {
+      const marker = fenceOpen[1]!;
+      const char = marker[0] as '`' | '~';
+      // Backtick info strings cannot contain backticks (CommonMark); skip inline code spans on one line.
+      if (char === '~' || !line.slice(fenceOpen[0].length).includes('`')) {
+        outerFence = { char, length: marker.length };
+      }
+    }
+    kept.push(line);
+  }
+
   if (!matched) return { visible: text, directives, malformed };
-  return { visible: visible.replace(/\n{3,}/g, '\n\n').trim(), directives, malformed };
+  return { visible: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(), directives, malformed };
 }
 
 export async function executeLinearDirectives(
