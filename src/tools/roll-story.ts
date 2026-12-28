@@ -1199,10 +1199,14 @@ export class RollStoryService {
         });
       }
     }
-    // Sanitize latent numeric SI values from the narrator-facing trace
+    // Sanitize latent numeric SI values and raw staging physics sentences from the narrator-facing trace
     const trace = session.trace.slice(session.lastChapterIndex).map((event) => {
-      const { value: _latentVal, unit: _latentUnit, ...safe } = event;
-      return safe;
+      const { value: _latentVal, unit: _latentUnit, stagings, ...safe } = event;
+      if (!stagings) return safe;
+      return {
+        ...safe,
+        stagings: stagings.map(({ physics: _latentPhysics, ...safeStaging }) => safeStaging),
+      };
     });
     let chapter: string;
     try {
