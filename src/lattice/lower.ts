@@ -111,7 +111,7 @@ const TS_EFFECT_RULES: EffectRule[] = [
 
 const PY_EFFECT_RULES: EffectRule[] = [
   { name: 'sink', kind: 'process-exec', pattern: /\b(?:subprocess\.(?:run|Popen|call|check_output)|os\.system)\s*\(/ },
-  { name: 'sink', kind: 'dynamic-eval', pattern: /\b(?:eval|exec)\s*\(/ },
+  { name: 'sink', kind: 'dynamic-eval', pattern: /(?<![.\w])(?:eval|exec)\s*\(/ },
   { name: 'secret', kind: 'credential-access', pattern: /\b(?:os\.environ|os\.getenv)\b/ },
   { name: 'sink', kind: 'fs-write', pattern: /\bopen\s*\([^)]*['"][wa]/ },
 ];
