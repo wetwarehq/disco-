@@ -59,7 +59,7 @@ Configure `integrations.github.eventsChannelId` and set `GITHUB_WEBHOOK_SECRET` 
 
 Configure `integrations.luma` (`eventsChannelId`, optional `calendarId` for org keys, optional `defaultTimezone`) and seal `LUMA_API_KEY` (and optional `LUMA_WEBHOOK_SECRET`) to enable `/event` (list, view, create, update, guests, invite, add-guest, guest-status, calendar), `/hook` `event`, and `POST /webhooks/luma`. `LUMA_API_KEY` is host-only and never passed to Pi/agy sandboxes.
 
-`/news` privately returns the latest updates from followed feeds as one reply: a short summary followed by a table. A background loop reads each feed in `integrations.updates.feeds` (`url`, optional `id` and `topics`; `id` defaults to `owner/repo` for GitHub release feeds and the hostname otherwise, and must be unique) every `pollMinutes` (default 30) with conditional requests and per-feed backoff; `/news` only reads what is stored in `DATA_DIR/updates.db`. Without `feeds`, the release feed of every `integrations.github.repos` entry is followed. A feed with `topics` keeps only items whose lattice kernel against them (exact nomenclature overlap plus prose similarity, as in the thread sheaf) reaches `minScore` (default 0.15); kept items are joined into a git/1 DAH. Changing a feed's `topics` or `minScore` re-scores its stored items at the next start. Items expire after `retentionDays` (default 30). Operators can run `disco news`, `disco news poll` and `disco news status`; set `integrations.updates.enabled` to `false` to turn the loop off.
+`/news` privately returns the latest updates from followed feeds as one reply: a short summary (one digest per feed, combined into one) followed by a dated list of linked titles. A background loop reads each feed in `integrations.updates.feeds` (`url`, optional `id` and `topics`; `id` defaults to `owner/repo` for GitHub release feeds and the hostname otherwise, and must be unique) every `pollMinutes` (default 30) with conditional requests and per-feed backoff; `/news` only reads what is stored in `DATA_DIR/updates.db`. Without `feeds`, the release feed of every `integrations.github.repos` entry is followed. A feed with `topics` keeps only items whose lattice kernel against them (exact nomenclature overlap plus prose similarity, as in the thread sheaf) reaches `minScore` (default 0.15); kept items are joined into a git/1 DAH. Changing a feed's `topics` or `minScore` re-scores its stored items at the next start. Items expire after `retentionDays` (default 30). Operators can run `disco news`, `disco news poll` and `disco news status`; set `integrations.updates.enabled` to `false` to turn the loop off.
 
 `deploy/Caddyfile` configures Caddy to terminate TLS and proxy to the local daemon. Open UFW ports 80 and 443 for Caddy.
 
@@ -178,6 +178,37 @@ This prints only the public EVM (`0x...`) and Solana (base58) addresses and seal
 ```json
 "integrations": { "wallet": { "allowedUsers": ["<disco bot ID>", "<your ID>"], "maxPaymentUsd": 50, "maxDailyUsd": 50 } }
 ```
+
+`/wallet invest ticker: usd:` buys a ticker with USDC from Disco's wallet. It finds a route of market hops (USDC → … → ticker) that runs as one transaction: KyberSwap on Base, Polygon, Ethereum and BNB Chain (`chain`: `base`, `polygon`, `ethereum`, `bsc`), Jupiter on Solana (`solana`). It shows the route, the expected amount and the minimum, and buys only after an allowed person presses **Approve and buy**. Only tickers listed in `integrations.wallet.autoinvest.targets` can be bought; with no targets, nothing can. Each run counts towards the same `maxPaymentUsd` and `maxDailyUsd` caps as payments. Nothing is signed if the price moved past the shown minimum, if the route has more than `maxHops` swaps, or if it would lose more than `maxPriceImpactBps`. A swap that was signed but not confirmed is reported as unconfirmed, counts towards the cap, and is never retried.
+
+```json
+"integrations": { "wallet": { "allowedUsers": ["<your ID>"], "autoinvest": {
+  "targets": {
+    "WETH": { "chain": "base", "address": "0x4200000000000000000000000000000000000006", "decimals": 18 },
+    "LINK": { "chain": "polygon", "address": "0x53E0bca35eC356BD5ddDFebbD1Fc0fD03FaBad39", "decimals": 18 },
+    "JUP": { "chain": "solana", "address": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", "decimals": 6,
+             "auto": { "budgetUsd": 5, "everyHours": 24 } }
+  },
+  "channel": "<channel ID for scheduled runs>",
+  "maxHops": 3, "maxSlippageBps": 100, "maxPriceImpactBps": 200,
+  "rpcUrls": { "base": "https://…", "polygon": "https://…", "solana": "https://…" }
+} } }
+```
+
+A target with `auto` is bought on that schedule without asking, within the same caps, and each run is reported in `channel`. `/wallet invest` with no ticker shows the targets, the schedule and recent runs, with a button that pauses or resumes all scheduled buying; an unconfirmed swap pauses its ticker until someone resumes. The ticker field suggests the allowed tickers. `disco wallet invest TICKER --usd USD --channel ID` lets Disco itself propose a purchase with the same buttons. Fund Disco's wallet with USDC and a little of the chain's own coin (ETH, POL, BNB or SOL) for network fees on each chain it buys on. `rpcUrls` is optional; set it if the public endpoints rate-limit.
+
+`/wallet retrieve ticker: [address:]` sells everything Disco holds of a ticker back to USDC by the same kind of route and pays the USDC straight to the main wallet (`MAIN_PAYOUT` in `src/tools/wallet/autoinvest/index.ts`), after an allowed person presses **Approve and sell**. `address` may only be the main wallet or one listed in `integrations.wallet.autoinvest.payoutAddresses`; any other address is refused. It works on the KyberSwap chains, not on Solana yet, and does not count towards the spend caps.
+
+`/wallet balance [chain:]` shows what Disco's wallet holds, and `/wallet receive [chain:]` shows the address to fund. Without `chain` they cover every chain Disco has a key for. Base, Polygon, Ethereum, BNB Chain (`bsc`) and Solana are built in; add any other EVM or Solana-type chain in `fleet.json`:
+
+```json
+"integrations": { "wallet": { "allowedUsers": ["<your ID>"], "chains": {
+  "arbitrum": { "kind": "evm", "rpcUrl": "https://arb1.arbitrum.io/rpc", "coin": "ETH",
+                "tokens": { "USDC": { "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", "decimals": 6 } } }
+} } }
+```
+
+A chain of another family needs an adapter in `src/tools/wallet/chains.ts`. Payments and `/wallet invest` still use only their own chains.
 
 `/wallet connect`, `/wallet status` and `/wallet disconnect` link your own wallet over WalletConnect v2. List the Discord user IDs that may use it in `integrations.wallet.allowedUsers`; nobody can link a wallet while it is empty. Replies are visible only to the person who ran the command. Session keys stay on the host in `${DATA_DIR}/wallet.db` (mode `0600`). Disco asks for one account on Base and message signing only, not permission to send transactions. Portions © 2025 Reown, Inc. All Rights Reserved.
 

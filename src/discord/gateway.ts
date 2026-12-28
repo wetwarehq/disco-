@@ -60,7 +60,8 @@ import type { UpdateLoopService } from '../updates/index.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/wallet/index.js';
 import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
-import type { PaymentRecord } from '../tools/wallet/store.js';
+import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
+import type { AutoInvestService, InvestRequest } from '../tools/wallet/autoinvest/index.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
@@ -96,12 +97,15 @@ import {
   findGuildEmoji,
   formatGuildEmojiTable,
   formatReactionsTable,
+  normalizeEmojiSlug,
   resolveEmoji,
   toEmojiDataUri,
   validateEmojiName,
   type GuildEmojiInfo,
   type ReactionInfo,
 } from './emote.js';
+import { Telemeter } from './telemetry.js';
+import type { EmoteGenInput, GeneratedEmoji } from '../tools/emote-gen.js';
 import { collectReplyChain, type ReplySummarizer } from './reply-chain.js';
 import { fallbackThreadName } from './thread-name.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
@@ -234,6 +238,24 @@ function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
       new ButtonBuilder().setCustomId(`pay:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
     ),
   ];
+}
+
+function investButtons(id: string, approve = 'Approve and buy'): ActionRowBuilder<ButtonBuilder>[] {
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`invest:approve:${id}`).setLabel(approve).setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`invest:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+}
+
+/** A Pause or Resume button under the invest status, when anything is bought on a schedule. */
+function scheduleButtons(autoinvest: AutoInvestService): ActionRowBuilder<ButtonBuilder>[] {
+  if (!autoinvest.scheduled) return [];
+  const button = autoinvest.held
+    ? new ButtonBuilder().setCustomId('invest:resume').setLabel('Resume scheduled buying').setStyle(ButtonStyle.Success)
+    : new ButtonBuilder().setCustomId('invest:pause').setLabel('Pause scheduled buying').setStyle(ButtonStyle.Secondary);
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(button)];
 }
 
 function rollButtons(sessionId: string, beat: RollBeat): ActionRowBuilder<ButtonBuilder>[] {
@@ -645,6 +667,7 @@ export class BotClient {
     private replySummarizer: ReplySummarizer | null = null,
     private memory: MemoryService | null = null,
     private luma: LumaClient | null = null,
+    private generateEmote: ((input: EmoteGenInput) => Promise<GeneratedEmoji>) | null = null,
     private updates: UpdateLoopService | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
@@ -878,6 +901,10 @@ export class BotClient {
           void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
+        if (interaction.customId.startsWith('invest:')) {
+          void this.handleInvestButton(interaction).catch((error) => this.interactionError(interaction, error));
+          return;
+        }
         if (interaction.customId.startsWith('pay:')) {
           void this.handlePaymentButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
@@ -890,6 +917,21 @@ export class BotClient {
       }
       if (interaction.isChatInputCommand()) {
         void this.handleChatInput(interaction).catch((error) => this.interactionError(interaction, error));
+        return;
+      }
+      if (interaction.isAutocomplete()) {
+        if (interaction.commandName !== 'wallet') return;
+        const typed = interaction.options.getFocused().trim().toUpperCase();
+        let tickers: string[] = [];
+        try {
+          this.wallet?.assertAllowed(interaction.user.id);
+          tickers = this.wallet?.autoinvest.tickers() ?? [];
+        } catch {
+          // Strangers get no suggestions.
+        }
+        const choices = tickers.filter((ticker) => ticker.includes(typed)).slice(0, 25);
+        void interaction.respond(choices.map((ticker) => ({ name: ticker, value: ticker }))).catch(() => {});
+        return;
       }
     });
   }
@@ -2100,7 +2142,79 @@ export class BotClient {
   }
 
   private async handleEmoteCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    const sub = interaction.options.getSubcommand(true);
+    const sub = interaction.options.getSubcommand(false);
+    if (!sub) {
+      if (!interaction.guildId) {
+        await interaction.reply({
+          content: 'Server emoji commands only work inside a server.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.CreateGuildExpressions)) {
+        await interaction.reply({
+          content: 'You need the **Create Expressions** permission to create server emojis.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (!interaction.appPermissions?.has(PermissionFlagsBits.CreateGuildExpressions)) {
+        await interaction.reply({
+          content: 'I need the **Create Expressions** permission to create server emojis.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (!this.generateEmote) {
+        await interaction.reply({
+          content: '/emote generation is not configured (OPENROUTER_API_KEY is missing).',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      const rawSlug = interaction.options.getString('name', true);
+      let slug: { name: string; concept: string };
+      try {
+        slug = normalizeEmojiSlug(rawSlug);
+      } catch (error) {
+        await interaction.reply({
+          content: errorMessage(error),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      await interaction.deferReply();
+      try {
+        const generated = await this.generateEmote({
+          slug: rawSlug,
+          onStage: (stage) => {
+            const label = stage === 'tulip' ? '🌷 Drafting' : '🎨 Generating';
+            void interaction.editReply({ content: label, allowedMentions: { parse: [] } }).catch(() => {});
+          },
+        });
+        await interaction.editReply({ content: '📤 Uploading', allowedMentions: { parse: [] } }).catch(() => {});
+        const created = await this.createGuildEmoji(interaction.guildId, {
+          name: generated.name,
+          image: generated.bytes,
+          reason: `Generated via /emote by ${interaction.user.username} (${generated.model})`,
+        });
+        await interaction.editReply({
+          content: `Created emoji ${created.format} (\`:${created.name}:\`, ID \`${created.id}\`) via \`${generated.model}\`.`,
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        await interaction.editReply({
+          content: `Failed to generate \`:${slug.name}:\`: ${errorMessage(error)}`,
+          allowedMentions: { parse: [] },
+        });
+      }
+      return;
+    }
     const guildWrite = sub === 'create' || sub === 'rename' || sub === 'delete';
     const messageOp = sub === 'react' || sub === 'unreact' || sub === 'reactions';
     if (messageOp && interaction.guildId) {
@@ -2278,6 +2392,41 @@ export class BotClient {
         await show(formatPaymentRequest(payment), [], paymentButtons(payment.id));
         return;
       }
+      if (sub === 'invest') {
+        const { autoinvest } = this.wallet;
+        const ticker = interaction.options.getString('ticker');
+        const budgetUsd = interaction.options.getNumber('usd');
+        if (!ticker) {
+          await show(autoinvest.status(), [], scheduleButtons(autoinvest));
+          return;
+        }
+        if (budgetUsd === null) {
+          await show('Add `usd`, the amount of USDC to spend.');
+          return;
+        }
+        const run = await autoinvest.request({ ticker, budgetUsd }, interaction.user.id);
+        await show(autoinvest.formatRequest(run), [], investButtons(run.id));
+        return;
+      }
+      if (sub === 'retrieve') {
+        const { autoinvest } = this.wallet;
+        const run = await autoinvest.requestRetrieve(
+          interaction.options.getString('ticker', true),
+          interaction.user.id,
+          interaction.options.getString('address'),
+        );
+        await show(autoinvest.formatRequest(run), [], investButtons(run.id, 'Approve and sell'));
+        return;
+      }
+      if (sub === 'balance') {
+        await show(await this.wallet.chains.balances(interaction.options.getString('chain')));
+        return;
+      }
+      if (sub === 'receive') {
+        const found = this.wallet.chains.receive(interaction.options.getString('chain'));
+        await show(found.map(({ chain, address }) => `**${chain}**: \`${address}\``).join('\n'));
+        return;
+      }
       if (sub === 'status') {
         const info = await this.wallet.status(interaction.user.id);
         await show(info ? formatWalletInfo(info) : 'No wallet is linked. Run `/wallet connect`.');
@@ -2319,6 +2468,64 @@ export class BotClient {
       allowedMentions: { parse: [] },
     });
     return payment;
+  }
+
+  /** Posts a ticker purchase this bot wants to make; an allowed person must approve it. */
+  async requestInvest(channelId: string, request: InvestRequest): Promise<InvestRecord> {
+    if (!this.wallet || !this.client.user) throw new Error('/wallet is not enabled on this daemon.');
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable() || channel.isDMBased()) throw new Error('Purchases can only be requested in a server channel.');
+    const run = await this.wallet.autoinvest.request(request, this.client.user.id);
+    await channel.send({
+      content: this.wallet.autoinvest.formatRequest(run),
+      components: investButtons(run.id),
+      allowedMentions: { parse: [] },
+    });
+    return run;
+  }
+
+  private async handleInvestButton(interaction: ButtonInteraction): Promise<void> {
+    const match = /^invest:(?:(approve|cancel):([0-9a-f-]{36})|(pause|resume))$/.exec(interaction.customId);
+    if (!this.wallet || !match) return;
+    const [, action, id, toggle] = match as unknown as [string, 'approve' | 'cancel', string, 'pause' | 'resume' | undefined];
+    const { autoinvest } = this.wallet;
+    const refuse = (content: string) =>
+      interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    try {
+      this.wallet.assertAllowed(interaction.user.id);
+    } catch (error) {
+      await refuse(errorMessage(error));
+      return;
+    }
+    if (interaction.guildId === null) {
+      await refuse('Purchases can only be approved in a server channel.');
+      return;
+    }
+    if (toggle) {
+      autoinvest.setPaused(toggle === 'pause', interaction.user.id);
+      await interaction.update({
+        content: autoinvest.status(),
+        components: scheduleButtons(autoinvest),
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (action === 'cancel') {
+      if (autoinvest.cancel(id, interaction.user.id)) {
+        await interaction.update({ content: 'Cancelled.', components: [], allowedMentions: { parse: [] } });
+      } else {
+        await refuse('This can no longer be cancelled.');
+      }
+      return;
+    }
+    await interaction.update({ content: 'Working…', components: [], allowedMentions: { parse: [] } });
+    let content: string;
+    try {
+      content = autoinvest.formatResult(await autoinvest.approve(id, interaction.user.id));
+    } catch (error) {
+      content = errorMessage(error);
+    }
+    await interaction.editReply({ content, allowedMentions: { parse: [] } });
   }
 
   private async handlePaymentButton(interaction: ButtonInteraction): Promise<void> {
@@ -3775,6 +3982,20 @@ export class BotClient {
     if (ch?.isSendable()) await ch.sendTyping();
   }
 
+  createTelemeter(channelId: string, replyToMessageId?: string): Telemeter {
+    return new Telemeter(async (content) => {
+      const ch = await this.client.channels.fetch(channelId);
+      if (!ch?.isSendable()) return null;
+      return ch.send({
+        content,
+        allowedMentions: { parse: [] },
+        ...(replyToMessageId
+          ? { reply: { messageReference: replyToMessageId, failIfNotExists: false } }
+          : {}),
+      });
+    });
+  }
+
   async sendLaunch(
     channelId: string,
     app: { id: string; url: string },
@@ -3827,6 +4048,7 @@ export class BotClient {
     from: number,
     onSent: (n: number) => void,
     personaDisplayName?: string,
+    telemeter?: Telemeter,
   ): Promise<void> {
     const ch = await this.client.channels.fetch(channelId);
     if (!ch?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
@@ -3834,7 +4056,15 @@ export class BotClient {
     const parts = personaDisplayName
       ? chunk(text, DISCORD_LIMIT - prefix.length).map((part) => prefixPersonaChunk(part, personaDisplayName))
       : chunk(text);
-    for (let i = from; i < parts.length; i++) {
+    let start = from;
+    if (start === 0 && telemeter && parts.length > 0) {
+      const replaced = await telemeter.replace(parts[0]!);
+      if (replaced) {
+        onSent(1);
+        start = 1;
+      }
+    }
+    for (let i = start; i < parts.length; i++) {
       await ch.send({ content: parts[i]!, nonce: `${rowid}-${i}`, enforceNonce: true, allowedMentions: { parse: [] } });
       onSent(i + 1);
     }

@@ -203,7 +203,7 @@ describe('UpdateLoopService', () => {
     const report = await svc.news();
     expect(report.items.map((item) => item.title)).toEqual(['v1.1.0 & fixes', 'v1.0.0']);
     expect(report.summary).toBeNull();
-    expect(report.markdown).toContain('| 2026-12-20 | helix | [v1.1.0 & fixes](<https://github.com/wetwareorg/helix/releases/tag/v1.1.0>) |');
+    expect(report.markdown).toContain('- 2026-12-20 · **helix** · [v1.1.0 & fixes](<https://github.com/wetwareorg/helix/releases/tag/v1.1.0>)');
   });
 
   it('keeps only items that match a feed topic and persists across restarts', async () => {
@@ -294,15 +294,15 @@ describe('UpdateLoopService', () => {
     expect(prompt.messages[1]!.content).not.toContain('</turn-context');
     expect(first.summary).toBe('One release shipped. @\u200beveryone');
     expect(second.markdown).toBe(first.markdown);
-    expect(first.markdown.indexOf('One release shipped')).toBeLessThan(first.markdown.indexOf('| Date |'));
+    expect(first.markdown.indexOf('One release shipped')).toBeLessThan(first.markdown.indexOf('- **evil**'));
   });
 
-  it('escapes table-breaking characters in titles', () => {
+  it('escapes markup-breaking characters in titles', () => {
     const markdown = formatNews(
       [{ vid: 'v', feedId: 'a|b', guid: 'g', title: 'x | [y](z) `w`', url: 'https://e.com/<a>', summary: '', publishedAt: 0, fetchedAt: 0, score: 1, shared: [], matched: true }],
       null,
     );
-    expect(markdown.split('\n').at(-1)).toBe('|  | a b | [x y (z) w](<https://e.com/a>) |');
+    expect(markdown.split('\n').at(-1)).toBe('- **a b** · [x y (z) w](<https://e.com/a>)');
   });
 });
 

@@ -1,3 +1,5 @@
+import { AutoInvestService, type AutoInvestConfig } from './autoinvest/index.js';
+import { ChainService, type ChainConfig } from './chains.js';
 import { PaymentService, type PaymentOptions } from './payments.js';
 import { WalletError, assertWalletUser } from './policy.js';
 import { WalletStore } from './store.js';
@@ -41,6 +43,9 @@ export interface WalletServiceOptions {
   allowedUsers?: string[];
   createClient: (storage: WalletStore) => Promise<WalletClient>;
   payments?: PaymentOptions;
+  autoinvest?: AutoInvestConfig;
+  solanaKey?: string;
+  chains?: Record<string, ChainConfig>;
   relayTimeoutMs?: number;
   pairingTtlMs?: number;
 }
@@ -66,6 +71,8 @@ function describeSession(session: WalletSession): WalletInfo | null {
 export class WalletService {
   readonly store: WalletStore;
   readonly payments: PaymentService;
+  readonly autoinvest: AutoInvestService;
+  readonly chains: ChainService;
   private client: Promise<WalletClient> | null = null;
   private pending = new Map<string, symbol>();
   private relayTimeoutMs: number;
@@ -74,6 +81,19 @@ export class WalletService {
   constructor(private opts: WalletServiceOptions) {
     this.store = new WalletStore(opts.dbPath);
     this.payments = new PaymentService(this.store, opts.allowedUsers ?? [], opts.payments);
+    this.autoinvest = new AutoInvestService(this.store, opts.allowedUsers ?? [], {
+      config: opts.autoinvest,
+      evmKey: opts.payments?.evmKey,
+      solanaKey: opts.solanaKey,
+      maxPaymentUsd: opts.payments?.maxPaymentUsd,
+      maxDailyUsd: opts.payments?.maxDailyUsd,
+    });
+    this.chains = new ChainService({
+      chains: opts.chains,
+      rpcUrls: opts.autoinvest?.rpcUrls,
+      evmKey: opts.payments?.evmKey,
+      solanaKey: opts.solanaKey,
+    });
     this.relayTimeoutMs = opts.relayTimeoutMs ?? RELAY_TIMEOUT_MS;
     this.pairingTtlMs = opts.pairingTtlMs ?? PAIRING_TTL_MS;
   }

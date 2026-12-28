@@ -168,6 +168,126 @@ function fenceBlocks(text: string): string {
   return out;
 }
 
+type TableAlign = 'left' | 'center' | 'right';
+
+function splitTableRow(line: string): string[] | null {
+  if (!line.includes('|')) return null;
+  let inner = line.trim();
+  const hasOuterPipe = inner.startsWith('|') || /(?:^|[^\\])\|$/.test(inner);
+  if (inner.startsWith('|')) inner = inner.slice(1);
+  if (/(?:^|[^\\])\|$/.test(inner)) inner = inner.slice(0, -1);
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '\\' && inner[i + 1] === '|') {
+      current += '|';
+      i++;
+    } else if (inner[i] === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += inner[i]!;
+    }
+  }
+  cells.push(current.trim());
+  if (!hasOuterPipe && cells.length < 2) return null;
+  return cells;
+}
+
+function parseTableSeparator(line: string, expectedCols: number): TableAlign[] | null {
+  const cells = splitTableRow(line);
+  if (!cells || cells.length !== expectedCols) return null;
+  const aligns: TableAlign[] = [];
+  for (const cell of cells) {
+    if (!/^:?-+:?$/.test(cell)) return null;
+    if (cell.startsWith(':') && cell.endsWith(':')) aligns.push('center');
+    else if (cell.endsWith(':')) aligns.push('right');
+    else aligns.push('left');
+  }
+  return aligns;
+}
+
+function padCell(value: string, width: number, align: TableAlign): string {
+  const pad = Math.max(0, width - value.length);
+  if (align === 'right') return `${' '.repeat(pad)}${value}`;
+  if (align === 'center') {
+    const left = Math.floor(pad / 2);
+    return `${' '.repeat(left)}${value}${' '.repeat(pad - left)}`;
+  }
+  return `${value}${' '.repeat(pad)}`;
+}
+
+function renderCodeblockTable(header: string[], aligns: TableAlign[], rows: string[][]): string {
+  const colCount = header.length;
+  const widths = header.map((cell, i) =>
+    Math.max(3, cell.length, ...rows.map((row) => (row[i] ?? '').length)),
+  );
+  const formatRow = (cells: string[]) =>
+    Array.from({ length: colCount }, (_, i) => padCell(cells[i] ?? '', widths[i]!, aligns[i]!)).join(' | ').trimEnd();
+  const divider = widths.map((w) => '-'.repeat(w)).join('-+-');
+  return [formatRow(header), divider, ...rows.map(formatRow)].join('\n');
+}
+
+function isTableInterrupt(line: string): boolean {
+  const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
+  return (
+    /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/.test(clean) ||
+    /^[ \t]{0,3}(?:`{3,}|~{3,})/.test(clean) ||
+    /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(clean) ||
+    /^[ \t]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/.test(clean) ||
+    /^[ \t]{0,3}>/.test(clean)
+  );
+}
+
+/** Renders Markdown tables inside monospaced code blocks so columns align in Discord. */
+function fenceTables(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; ) {
+    if (i + 1 >= lines.length) {
+      out.push(lines[i++]!);
+      continue;
+    }
+    const quote = /^([ \t]*(?:> ?)*)/.exec(lines[i]!)?.[1] ?? '';
+    const stripQuote = (line: string): string | null => {
+      if (!quote) return line;
+      return line.startsWith(quote) ? line.slice(quote.length) : null;
+    };
+    const headerLine = stripQuote(lines[i]!);
+    const sepLine = stripQuote(lines[i + 1]!);
+    if (headerLine === null || sepLine === null) {
+      out.push(lines[i++]!);
+      continue;
+    }
+    const header = splitTableRow(headerLine);
+    const aligns = header ? parseTableSeparator(sepLine, header.length) : null;
+    if (!header || !aligns) {
+      out.push(lines[i++]!);
+      continue;
+    }
+    const start = i;
+    const rows: string[][] = [];
+    let j = i + 2;
+    while (j < lines.length) {
+      const stripped = stripQuote(lines[j]!);
+      if (stripped === null || !stripped.trim()) break;
+      if (isTableInterrupt(stripped)) break;
+      const cells = splitTableRow(stripped) ?? [stripped.trim()];
+      rows.push(cells);
+      j++;
+    }
+    const rawSlice = lines.slice(start, j);
+    if (rawSlice.some((line) => line.includes('```'))) {
+      out.push(...rawSlice);
+    } else {
+      const rendered = fence('', renderCodeblockTable(header, aligns, rows));
+      out.push(quote ? rendered.split('\n').map((l) => `${quote}${l}`).join('\n') : rendered);
+    }
+    i = j;
+  }
+  return out.join('\n');
+}
+
 function outsideFences(text: string, format: (part: string) => string): string {
   return text
     .split(new RegExp(`(${FENCED})`))
@@ -176,7 +296,7 @@ function outsideFences(text: string, format: (part: string) => string): string {
 }
 
 function format(text: string): string {
-  return fenceMath(outsideFences(outsideFences(text, fenceDiffs), fenceBlocks));
+  return fenceMath(outsideFences(outsideFences(outsideFences(text, fenceDiffs), fenceTables), fenceBlocks));
 }
 
 /** Puts unfenced DSL source (math, diagrams, data, queries) in code blocks; sends text unchanged if a second pass would change it. */

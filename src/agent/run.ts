@@ -20,11 +20,18 @@ export interface AgentRun {
   prompt: { system: string; user: string };
   signal?: AbortSignal;
   ephemeral?: boolean;
+  onActivity?: (chunk: string) => void;
 }
 
 export type PiRun = AgentRun;
 
-export function spawnCommand(c: Command, label: string, signal: AbortSignal | undefined, timeoutMs: number): Promise<string> {
+export function spawnCommand(
+  c: Command,
+  label: string,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  onActivity?: (chunk: string) => void,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(c.cmd, c.args, { cwd: c.cwd, env: c.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
@@ -37,8 +44,16 @@ export function spawnCommand(c: Command, label: string, signal: AbortSignal | un
     };
     signal?.addEventListener('abort', kill, { once: true });
     if (signal?.aborted) kill();
-    child.stdout.on('data', (d: Buffer) => (out += d.toString()));
-    child.stderr.on('data', (d: Buffer) => (err = (err + d.toString()).slice(-4000)));
+    child.stdout.on('data', (d: Buffer) => {
+      const s = d.toString();
+      out += s;
+      onActivity?.(s);
+    });
+    child.stderr.on('data', (d: Buffer) => {
+      const s = d.toString();
+      err = (err + s).slice(-4000);
+      onActivity?.(s);
+    });
     child.on('error', (e) => {
       cleanup();
       reject(e);

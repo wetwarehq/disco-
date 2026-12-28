@@ -59,5 +59,5 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
 }
 
 export function runPi(rt: Runtime, run: AgentRun, timeoutMs = 30 * 60_000): Promise<string> {
-  return spawnCommand(piCommand(rt, run), 'pi', run.signal, timeoutMs);
+  return spawnCommand(piCommand(rt, run), 'pi', run.signal, timeoutMs, run.onActivity);
 }

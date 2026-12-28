@@ -76,7 +76,7 @@ async function runNews(updates: UpdateLoopService | null, limit: number | null =
   return { reply, deferReply, editReply, followUp, channelSend, text };
 }
 
-const rows = (text: string) => text.split('\n').filter((line) => /^\| \d{4}-\d{2}-\d{2} \|/.test(line));
+const rows = (text: string) => text.split('\n').filter((line) => /^- \d{4}-\d{2}-\d{2} · /.test(line));
 
 async function listenHook(updates: UpdateLoopService | null) {
   const notify = vi.fn(async () => {});
@@ -141,22 +141,22 @@ describe('/news in Discord', () => {
     expect(editReply.mock.calls[0]![0]).toMatchObject({ allowedMentions: { parse: [] } });
   });
 
-  it('3: puts the summary before a Date | Source | Update table with linked titles', async () => {
+  it('3: puts the summary before a dated list with linked titles', async () => {
     const chatFn = (async () =>
       Response.json({ choices: [{ message: { content: 'Four releases shipped this month.' } }] })) as unknown as typeof fetch;
     const { svc } = makeService([{ id: 'helix', url: FEED_URL }], atom(4), { openrouterApiKey: 'key', model: 'test/model', chatFn });
     await svc.tick();
     const { text } = await runNews(svc);
     expect(text.indexOf('Four releases shipped this month.')).toBeGreaterThan(0);
-    expect(text.indexOf('Four releases shipped this month.')).toBeLessThan(text.indexOf('| Date | Source | Update |'));
-    expect(rows(text)[0]).toBe('| 2026-12-04 | helix | [v1.4.0](<https://example.com/releases/4>) |');
+    expect(text.indexOf('Four releases shipped this month.')).toBeLessThan(text.indexOf('- 2026-12-04'));
+    expect(rows(text)[0]).toBe('- 2026-12-04 · **helix** · [v1.4.0](<https://example.com/releases/4>)');
   });
 
-  it('3: shows the table alone when no summary model is configured', async () => {
+  it('3: shows the list alone when no summary model is configured', async () => {
     const { svc } = makeService([{ id: 'helix', url: FEED_URL }], atom(2));
     await svc.tick();
     const { text } = await runNews(svc);
-    expect(text.split('\n').slice(0, 3)).toEqual(['## 🗞️ News', '', '| Date | Source | Update |']);
+    expect(text.split('\n').slice(0, 3)).toEqual(['## 🗞️ News', '', '- 2026-12-02 · **helix** · [v1.2.0](<https://example.com/releases/2>)']);
   });
 
   it('4: limit caps the number of rows', async () => {
@@ -224,6 +224,79 @@ describe('/news in Discord', () => {
     const shown = rows((await runNews(svc)).text);
     expect(shown).toHaveLength(2);
     expect(shown.every((row) => row.includes('Voice replies'))).toBe(true);
+  });
+});
+
+describe('/news summary map-reduce', () => {
+  const twoFeeds = () => {
+    const prompts: { system: string; user: string }[] = [];
+    let failMap = false;
+    const chatFn = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const { messages } = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+      const prompt = { system: messages[0]!.content, user: messages[1]!.content };
+      prompts.push(prompt);
+      const reduce = prompt.user.startsWith('<feed-digests>');
+      if (!reduce && failMap && prompt.user.includes('Beta')) return new Response('nope', { status: 500 });
+      const content = reduce ? 'Overall summary.' : `Digest of ${prompt.user.includes('Alpha') ? 'alpha' : 'beta'}.`;
+      return Response.json({ choices: [{ message: { content } }] });
+    }) as unknown as typeof fetch;
+    const dir = mkdtempSync(join(tmpdir(), 'disco-news-'));
+    dirs.push(dir);
+    const fetchFn = (async (input: string | URL | Request) =>
+      new Response(atom(2, (n) => `${String(input).includes('alpha') ? 'Alpha' : 'Beta'} ${n}`))) as unknown as typeof fetch;
+    const svc = new UpdateLoopService({
+      store: new UpdatesStore(join(dir, 'updates.db')),
+      feeds: resolveFeeds({
+        feeds: [
+          { id: 'alpha', url: 'https://example.com/alpha.atom' },
+          { id: 'beta', url: 'https://example.com/beta.atom' },
+        ],
+      }),
+      fetchFn,
+      now: () => Date.parse('2026-12-28T00:00:00Z'),
+      random: () => 0,
+      openrouterApiKey: 'key',
+      model: 'test/model',
+      chatFn,
+    });
+    services.push(svc);
+    return { svc, prompts, fail: () => (failMap = true) };
+  };
+
+  it('digests each feed on its own, then reduces the digests into one summary', async () => {
+    const { svc, prompts } = twoFeeds();
+    await svc.tick();
+    const report = await svc.news();
+    expect(report.summary).toBe('Overall summary.');
+    const maps = prompts.filter((p) => p.user.startsWith('<feed-items>'));
+    expect(maps).toHaveLength(2);
+    expect(maps.some((p) => p.user.includes('Alpha') && !p.user.includes('Beta'))).toBe(true);
+    expect(maps.some((p) => p.user.includes('Beta') && !p.user.includes('Alpha'))).toBe(true);
+    const reduce = prompts.at(-1)!;
+    expect(reduce.user).toContain('[alpha] Digest of alpha.');
+    expect(reduce.user).toContain('[beta] Digest of beta.');
+    expect(reduce.user).not.toContain('Alpha 1');
+    await svc.news();
+    expect(prompts).toHaveLength(3);
+  });
+
+  it('reuses unchanged feed digests when the selection changes', async () => {
+    const { svc, prompts } = twoFeeds();
+    await svc.tick();
+    await svc.news();
+    // limit 3 drops one beta item, so only beta is digested again before the reduce.
+    await svc.news({ limit: 3 });
+    const extra = prompts.slice(3);
+    expect(extra.filter((p) => p.user.startsWith('<feed-items>'))).toHaveLength(1);
+    expect(extra.filter((p) => p.user.startsWith('<feed-digests>'))).toHaveLength(1);
+  });
+
+  it('falls back to titles for a feed whose digest fails', async () => {
+    const { svc, prompts, fail } = twoFeeds();
+    fail();
+    await svc.tick();
+    expect((await svc.news()).summary).toBe('Overall summary.');
+    expect(prompts.at(-1)!.user).toMatch(/\[beta\] Beta \d; Beta \d/);
   });
 });
 

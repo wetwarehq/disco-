@@ -24,6 +24,7 @@ describe('COMMANDS', () => {
       'explore',
       'wallet',
       'event',
+      'emote',
       'news',
     ]);
     const ask = COMMANDS[0]!;
@@ -133,7 +134,7 @@ describe('COMMANDS', () => {
       { name: 'data', type: ApplicationCommandOptionType.Attachment },
     ]);
     expect(COMMANDS[7]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
-    expect(COMMANDS[8]!.options?.map((option) => option.name)).toEqual(['pay', 'connect', 'status', 'disconnect']);
+    expect(COMMANDS[8]!.options?.map((option) => option.name)).toEqual(['pay', 'invest', 'retrieve', 'balance', 'receive', 'connect', 'status', 'disconnect']);
     expect(COMMANDS[9]!.options?.map((option) => option.name)).toEqual([
       'list', 'view', 'create', 'update', 'guests', 'invite',
     ]);
@@ -150,7 +151,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(11);
+    expect(registrar.create).toHaveBeenCalledTimes(12);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -160,7 +161,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(11);
+    expect(create).toHaveBeenCalledTimes(12);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -187,7 +188,7 @@ describe('registerCommands', () => {
           ['old-stop', { id: 'old-stop', name: 'stop' }],
           ['old-recurse', { id: 'old-recurse', name: 'recurse' }],
           ['old-memory', { id: 'old-memory', name: 'memory' }],
-          ['old-emote', { id: 'old-emote', name: 'emote' }],
+          ['active-emote', { id: 'active-emote', name: 'emote' }],
           ['launch', { id: 'launch', name: 'launch' }],
         ]),
       delete: remove,
@@ -209,9 +210,8 @@ describe('registerCommands', () => {
       ['old-stop'],
       ['old-recurse'],
       ['old-memory'],
-      ['old-emote'],
     ]);
-    expect(create).toHaveBeenCalledTimes(11);
+    expect(create).toHaveBeenCalledTimes(12);
   });
 });
 

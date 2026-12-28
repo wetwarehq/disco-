@@ -19,7 +19,6 @@ const RETIRED_COMMANDS = new Set([
   'stop',
   'recurse',
   'memory',
-  'emote',
 ]);
 
 export const COMMANDS = [
@@ -180,13 +179,51 @@ export const COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName('wallet')
-    .setDescription('Pay x402 links and link your own wallet')
+    .setDescription('Pay x402 links, buy tickers, check balances and link your own wallet')
     .addSubcommand((sub) =>
       sub
         .setName('pay')
         .setDescription("Show an x402 link's price, then pay from Disco's wallet once you approve")
         .addStringOption((option) =>
           option.setName('url').setDescription('https link to pay for').setRequired(true).setMaxLength(1000),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('invest')
+        .setDescription("Buy a ticker with USDC from Disco's wallet once you approve; leave empty for status")
+        .addStringOption((option) =>
+          option.setName('ticker').setDescription('What to buy').setMaxLength(12).setAutocomplete(true),
+        )
+        .addNumberOption((option) =>
+          option.setName('usd').setDescription('USDC to spend').setMinValue(0.01).setMaxValue(100000),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('retrieve')
+        .setDescription("Sell all of a ticker Disco holds for USDC, paid to the main wallet once you approve")
+        .addStringOption((option) =>
+          option.setName('ticker').setDescription('What to sell').setRequired(true).setMaxLength(12).setAutocomplete(true),
+        )
+        .addStringOption((option) =>
+          option.setName('address').setDescription('Another allowed payout wallet; leave empty for the main wallet').setMaxLength(42),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('balance')
+        .setDescription("Show what Disco's wallet holds on each chain")
+        .addStringOption((option) =>
+          option.setName('chain').setDescription('Chain name, e.g. base; leave empty for all').setMaxLength(20),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('receive')
+        .setDescription("Show Disco's address to fund on each chain")
+        .addStringOption((option) =>
+          option.setName('chain').setDescription('Chain name, e.g. base; leave empty for all').setMaxLength(20),
         ),
     )
     .addSubcommand((sub) => sub.setName('connect').setDescription('Link a wallet with a private WalletConnect QR code'))
@@ -326,6 +363,17 @@ export const COMMANDS = [
         .addStringOption((o) =>
           o.setName('message').setDescription('Optional personal invite note (max 200 chars)').setMaxLength(200),
         ),
+    ),
+  new SlashCommandBuilder()
+    .setName('emote')
+    .setDescription('Generate and add a custom server emoji from a name slug')
+    .addStringOption((option) =>
+      option
+        .setName('name')
+        .setDescription('Emoji name slug (2–32 letters, digits, underscores, or hyphens)')
+        .setRequired(true)
+        .setMinLength(2)
+        .setMaxLength(32),
     ),
   new SlashCommandBuilder()
     .setName('news')

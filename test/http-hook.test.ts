@@ -130,6 +130,21 @@ describe('POST /hook', () => {
     expect(requestPayment).toHaveBeenCalledExactlyOnceWith(defaultChannel, terms.url);
   });
 
+  it('asks for approval of a wallet invest run in the given channel', async () => {
+    const terms = { ticker: 'WETH', chain: 'base' as const, token: '0x', decimals: 18, amount: 5_000_000, expectedOut: '1', minOut: '1', maxHops: 3, hops: [] };
+    const requestInvest = vi.fn(async () => ({
+      id: 'r1', terms, requestedBy: '1', status: 'pending' as const, transaction: null, received: null, expiresAt: 0,
+    }));
+    const { url } = await listen({ hook: { requestInvest } });
+    const args = { op: 'invest', ticker: 'WETH', budget_usd: '5', max_hops: '2' };
+    expect((await postHook(url, { cmd: 'wallet', args })).status).toBe(400);
+    expect((await postHook(url, { cmd: 'wallet', args: { ...args, budget_usd: 'lots' }, channel: defaultChannel })).status).toBe(400);
+    const response = await postHook(url, { cmd: 'wallet', args, channel: defaultChannel }, { accept: 'application/json' });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ run: { id: 'r1', status: 'pending' }, output: expect.stringContaining('$5.00 into WETH') });
+    expect(requestInvest).toHaveBeenCalledExactlyOnceWith(defaultChannel, { ticker: 'WETH', budgetUsd: 5, maxHops: 2 });
+  });
+
   it('hides an unset token, rejects other methods, and authenticates with a bearer token', async () => {
     const unconfigured = await listen({ hook: { token: undefined } });
     await jsonError(await fetch(`${unconfigured.url}/hook`), 404, 'not found');
