@@ -46,8 +46,6 @@ export const TIME_GLOSSARY: readonly CategoricalEntry[] = [
   { id: 'NIGHT', label: 'NIGHT', promptCue: 'deep night ambience' },
   { id: 'DAWN', label: 'DAWN', promptCue: 'pale pre-sunrise dawn' },
   { id: 'DUSK', label: 'DUSK', promptCue: 'amber last-light dusk' },
-  { id: 'BLUE_HOUR', label: 'BLUE HOUR', promptCue: 'cobalt twilight blue hour' },
-  { id: 'OVERCAST', label: 'OVERCAST', promptCue: 'heavy overcast diffused sky' },
 ] as const;
 
 export const INTERIOR_GLOSSARY: readonly CategoricalEntry[] = [
