@@ -48,12 +48,12 @@ function imageType(type: string | undefined): boolean {
   return type?.toLowerCase().startsWith('image/') ?? false;
 }
 
-function imageExtension(name: string): boolean {
-  let candidate = name;
+function urlPathExtension(url: string): string {
   try {
-    candidate = new URL(name).pathname;
-  } catch {}
-  return IMAGE_EXTENSIONS.has(extname(candidate).toLowerCase());
+    return extname(new URL(url).pathname).toLowerCase();
+  } catch {
+    return extname(url).toLowerCase();
+  }
 }
 
 function hash(value: string | Uint8Array): string {
@@ -288,7 +288,10 @@ export async function ingestReferences(
     let asset: ReferenceAsset;
     if (input.url !== undefined) {
       ensureHttps(input.url);
-      const kind = imageType(input.contentType) || imageExtension(input.url) ? 'image' : 'text';
+      const textExtension = ['.md', '.txt', '.json'].includes(urlPathExtension(input.url));
+      const kind = input.contentType !== undefined && !imageType(input.contentType) || textExtension
+        ? 'text'
+        : 'image';
       asset = {
         ...meta,
         id: hash(input.url),

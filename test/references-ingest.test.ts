@@ -28,10 +28,15 @@ describe('reference ingestion', () => {
     await expect(ingestReferences([{ url }])).rejects.toThrow('https');
   });
 
-  it('recognizes image extensions on signed HTTPS URLs', async () => {
-    const url = 'https://cdn.example.test/character.png?signature=abc';
-    const assets = await ingestReferences([{ url }]);
-    expect(assets[0]).toMatchObject({ kind: 'image', url });
+  it('classifies HTTPS references without an image extension by content type and text extensions', async () => {
+    const [extensionless, markdown, nonImageType] = await ingestReferences([
+      { url: 'https://cdn.example.test/abc?sig=1' },
+      { url: 'https://cdn.example.test/notes.md' },
+      { url: 'https://cdn.example.test/photo.png', contentType: 'application/octet-stream' },
+    ]);
+    expect(extensionless).toMatchObject({ kind: 'image' });
+    expect(markdown).toMatchObject({ kind: 'text' });
+    expect(nonImageType).toMatchObject({ kind: 'text' });
   });
 
   it('rejects local paths without allowed roots and rejects traversal or symlink escapes', async () => {
