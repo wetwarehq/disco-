@@ -150,6 +150,28 @@ describe.skipIf(!available)('bin/disco', () => {
     });
   });
 
+  it('sends a large local image reference without passing the JSON body as an argument', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-large-video-ref-'));
+    tempDirs.push(tempDir);
+    const image = join(tempDir, 'large.png');
+    const imageBytes = Buffer.alloc(200 * 1024, 0x5a);
+    writeFileSync(image, imageBytes);
+    const { url, requests } = await listen();
+    const result = await runCli(url, tempDir, [
+      'video',
+      'animate this image',
+      '--ref',
+      image,
+      '--out',
+      join(tempDir, 'video.mp4'),
+    ]);
+
+    expect(result.code).toBe(0);
+    const args = requests[0]?.body.args as Record<string, unknown>;
+    const references = args.references as { dataUrl: string }[];
+    expect(Buffer.from(references[0]!.dataUrl.split(',')[1]!, 'base64')).toEqual(imageBytes);
+  });
+
   it('packs top-level video directory references and requires explicit opt-in', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-video-dir-'));
     const refsDir = join(tempDir, 'refs');
