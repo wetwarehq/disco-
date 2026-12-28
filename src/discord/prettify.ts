@@ -207,25 +207,33 @@ function parseTableSeparator(line: string, expectedCols: number): TableAlign[] |
   return aligns;
 }
 
-function padCell(value: string, width: number, align: TableAlign): string {
-  const pad = Math.max(0, width - value.length);
-  if (align === 'right') return `${' '.repeat(pad)}${value}`;
-  if (align === 'center') {
-    const left = Math.floor(pad / 2);
-    return `${' '.repeat(left)}${value}${' '.repeat(pad - left)}`;
+function inlineCode(value: string): string {
+  let longestRun = 0;
+  for (const match of value.matchAll(/`+/g)) {
+    longestRun = Math.max(longestRun, match[0].length);
   }
-  return `${value}${' '.repeat(pad)}`;
+  const delimiter = '`'.repeat(longestRun + 1);
+  const content = value.startsWith('`') || value.endsWith('`') ? ` ${value} ` : value;
+  return `${delimiter}${content}${delimiter}`;
 }
 
-function renderCodeblockTable(header: string[], aligns: TableAlign[], rows: string[][]): string {
-  const colCount = header.length;
-  const widths = header.map((cell, i) =>
-    Math.max(3, cell.length, ...rows.map((row) => (row[i] ?? '').length)),
-  );
-  const formatRow = (cells: string[]) =>
-    Array.from({ length: colCount }, (_, i) => padCell(cells[i] ?? '', widths[i]!, aligns[i]!)).join(' | ').trimEnd();
-  const divider = widths.map((w) => '-'.repeat(w)).join('-+-');
-  return [formatRow(header), divider, ...rows.map(formatRow)].join('\n');
+function renderListTable(header: string[], rows: string[][]): string {
+  if (rows.length === 0) {
+    const cells = header.filter(Boolean).map(inlineCode);
+    return cells.length ? `- ${cells.join(' · ')}` : '';
+  }
+  return rows
+    .map((row) => {
+      const parts = row.flatMap((cell, i) => {
+        if (!cell) return [];
+        if (i === 0) return [`**${cell.replace(/\*/g, '\\*')}**`];
+        const heading = header[i];
+        return [inlineCode(heading ? `${heading}: ${cell}` : cell)];
+      });
+      return parts.length ? `- ${parts.join(' · ')}` : '';
+    })
+    .filter(Boolean)
+    .join('\n');
 }
 
 function isTableInterrupt(line: string): boolean {
@@ -239,8 +247,8 @@ function isTableInterrupt(line: string): boolean {
   );
 }
 
-/** Renders Markdown tables inside monospaced code blocks so columns align in Discord. */
-function fenceTables(text: string): string {
+/** Renders Markdown tables as bullet lists of inline-code cells. */
+function listTables(text: string): string {
   const lines = text.split('\n');
   const out: string[] = [];
   for (let i = 0; i < lines.length; ) {
@@ -260,8 +268,8 @@ function fenceTables(text: string): string {
       continue;
     }
     const header = splitTableRow(headerLine);
-    const aligns = header ? parseTableSeparator(sepLine, header.length) : null;
-    if (!header || !aligns) {
+    const separator = header ? parseTableSeparator(sepLine, header.length) : null;
+    if (!header || !separator) {
       out.push(lines[i++]!);
       continue;
     }
@@ -280,8 +288,11 @@ function fenceTables(text: string): string {
     if (rawSlice.some((line) => line.includes('```'))) {
       out.push(...rawSlice);
     } else {
-      const rendered = fence('', renderCodeblockTable(header, aligns, rows));
-      out.push(quote ? rendered.split('\n').map((l) => `${quote}${l}`).join('\n') : rendered);
+      const rendered = renderListTable(header, rows);
+      if (rendered) {
+        const renderedLines = rendered.split('\n');
+        out.push(...(quote ? renderedLines.map((line) => `${quote}${line}`) : renderedLines));
+      }
     }
     i = j;
   }
@@ -296,7 +307,7 @@ function outsideFences(text: string, format: (part: string) => string): string {
 }
 
 function format(text: string): string {
-  return fenceMath(outsideFences(outsideFences(outsideFences(text, fenceDiffs), fenceTables), fenceBlocks));
+  return fenceMath(outsideFences(outsideFences(outsideFences(text, fenceDiffs), listTables), fenceBlocks));
 }
 
 /** Puts unfenced DSL source (math, diagrams, data, queries) in code blocks; sends text unchanged if a second pass would change it. */
