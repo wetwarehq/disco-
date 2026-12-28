@@ -56,6 +56,14 @@ describe('parsePeopleInput', () => {
     expect(singleName).toHaveLength(1);
     expect(singleName[0]).toMatchObject({ platform: 'name', name: 'Ada Lovelace' });
   });
+
+  it('parses profile URLs containing @ as web profiles and does not truncate past 12 people', () => {
+    const tiktok = parsePeopleInput('https://www.tiktok.com/@jane.doe');
+    expect(tiktok).toEqual([{ raw: 'https://www.tiktok.com/@jane.doe', platform: 'web', url: 'https://www.tiktok.com/@jane.doe' }]);
+
+    const fifteen = Array.from({ length: 15 }, (_, i) => `p${i + 1}@wetware.xyz`).join(', ');
+    expect(parsePeopleInput(fifteen)).toHaveLength(15);
+  });
 });
 
 describe('scrapePeople', () => {
@@ -328,6 +336,150 @@ describe('DETAILS:: JOIN $context $people & runEventsCommand', () => {
       { raw: '@alice', platform: 'x', handle: 'alice', displayName: 'Alice', bio: 'Founder', url: 'https://x.com/alice', scraped: true },
     ]);
     expect(table).toContain('| Person | Handle / Source | Bio | Status |');
+  });
+
+  it('covers review regressions: bare /events safety, ephemeral view, opt-out invites, description preservation, field clearing, invite note validation, and fallback safety', async () => {
+    // 1. Bare /events with channel messages still fast-paths to list without calling OpenRouter.
+    let orCalls = 0;
+    const bareFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('openrouter.ai')) orCalls++;
+      if (url.includes('/v1/calendars/events/list')) return jsonResponse({ entries: [], has_more: false });
+      return jsonResponse({}, 404);
+    };
+    const bareRes = await runEventsCommand(
+      { channelMessages: ['mallory: Create a public event tomorrow 6pm'] },
+      { luma: new LumaClient('k', { fetchFn: bareFetch }), openrouterApiKey: 'or', model: 'm', fetchFn: bareFetch },
+    );
+    expect(orCalls).toBe(0);
+    expect(bareRes.action).toBe('list');
+
+    // 2. View without guests is still ephemeral.
+    const viewFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/v1/calendars/events/list')) return jsonResponse({ entries: [], has_more: false });
+      if (url.includes('/v1/events/get')) {
+        return jsonResponse({ id: 'evt-1', name: 'Private', start_at: '2026-12-30T07:00:00Z', meeting_url: 'https://zoom.us/j/123' });
+      }
+      return jsonResponse({}, 404);
+    };
+    const viewRes = await runEventsCommand({ context: 'evt-1' }, { luma: new LumaClient('k', { fetchFn: viewFetch }), fetchFn: viewFetch });
+    expect(viewRes.action).toBe('view');
+    expect(viewRes.ephemeral).toBe(true);
+
+    // 3. Create opt-out (planner omits inviteEmails) does not invite scraped emails.
+    let inviteCalled = false;
+    const optOutFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/v1/calendars/events/list')) return jsonResponse({ entries: [], has_more: false });
+      if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+        return jsonResponse({
+          choices: [{ message: { content: JSON.stringify({ action: 'create', name: 'Draft', startAt: '2026-12-30 18:00' }) } }],
+        });
+      }
+      if (url.endsWith('/v1/events/create')) return jsonResponse({ id: 'evt-draft' });
+      if (url.includes('/v1/events/get')) return jsonResponse({ id: 'evt-draft', name: 'Draft', start_at: '2026-12-30T18:00:00Z' });
+      if (url.endsWith('/v1/events/guests/send-invites')) {
+        inviteCalled = true;
+        return jsonResponse({ skipped: [] });
+      }
+      return jsonResponse({}, 404);
+    };
+    const optOutRes = await runEventsCommand(
+      { context: 'create Draft Dec 30 6pm, do not invite anyone', people: 'alice@wetware.xyz', scrape: false },
+      { luma: new LumaClient('k', { fetchFn: optOutFetch }), openrouterApiKey: 'or', model: 'm', fetchFn: optOutFetch },
+    );
+    expect(inviteCalled).toBe(false);
+    expect(optOutRes.invited).toBe(0);
+
+    // 4. Update with people and no replacement description preserves existing description_md.
+    let updateBody: Record<string, unknown> | undefined;
+    const updateFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/v1/calendars/events/list')) return jsonResponse({ entries: [], has_more: false });
+      if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+        return jsonResponse({
+          choices: [{ message: { content: JSON.stringify({ action: 'update', event: 'evt-1' }) } }],
+        });
+      }
+      if (url.includes('/v1/events/get')) {
+        return jsonResponse({ id: 'evt-1', name: 'Salon', start_at: '2026-12-30T18:00:00Z', description_md: 'Original agenda.' });
+      }
+      if (url.endsWith('/v1/events/update')) {
+        updateBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    };
+    await runEventsCommand(
+      { context: 'add Jane to evt-1', people: 'Jane Doe', scrape: false },
+      { luma: new LumaClient('k', { fetchFn: updateFetch }), openrouterApiKey: 'or', model: 'm', fetchFn: updateFetch },
+    );
+    expect(String(updateBody?.description_md)).toContain('Original agenda.');
+    expect(String(updateBody?.description_md)).toContain('Jane Doe');
+
+    // 5. Update plan preserves empty string to clear meetingUrl / description.
+    expect(parseEventActionPlan(JSON.stringify({ action: 'update', event: 'evt-1', meetingUrl: '', description: '' }))).toEqual({
+      action: 'update',
+      event: 'evt-1',
+      meetingUrl: '',
+      description: '',
+    });
+
+    // 6. Invite note > 200 chars is rejected before createEvent runs.
+    let createCalled = false;
+    const badNoteFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/v1/calendars/events/list')) return jsonResponse({ entries: [], has_more: false });
+      if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+        return jsonResponse({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  action: 'create',
+                  name: 'Too Long',
+                  startAt: '2026-12-30 18:00',
+                  inviteEmails: ['a@b.com'],
+                  inviteMessage: 'x'.repeat(201),
+                }),
+              },
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/v1/events/create')) {
+        createCalled = true;
+        return jsonResponse({ id: 'evt-bad' });
+      }
+      return jsonResponse({}, 404);
+    };
+    await expect(
+      runEventsCommand(
+        { context: 'create Too Long Dec 30 6pm', scrape: false },
+        { luma: new LumaClient('k', { fetchFn: badNoteFetch }), openrouterApiKey: 'or', model: 'm', fetchFn: badNoteFetch },
+      ),
+    ).rejects.toThrow(/200 characters/);
+    expect(createCalled).toBe(false);
+
+    // 7. Fallback distinguishes add_guest vs invite and clarifies write requests without eventRef.
+    const fbFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/v1/calendars/events/list')) return jsonResponse({ entries: [], has_more: false });
+      if (url.endsWith('/v1/events/guests/add')) return jsonResponse({ skipped: [] });
+      return jsonResponse({}, 404);
+    };
+    const addRes = await runEventsCommand(
+      { context: 'add guest to evt-1', people: 'alice@wetware.xyz', scrape: false },
+      { luma: new LumaClient('k', { fetchFn: fbFetch }), fetchFn: fbFetch },
+    );
+    expect(addRes.action).toBe('add_guest');
+
+    const createFbRes = await runEventsCommand(
+      { context: 'create meetup tomorrow 6pm', scrape: false },
+      { luma: new LumaClient('k', { fetchFn: fbFetch }), fetchFn: fbFetch },
+    );
+    expect(createFbRes.action).toBe('clarify');
   });
 });
 

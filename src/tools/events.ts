@@ -948,9 +948,6 @@ function fallbackEventPlan(
   if (lower.includes('calendar')) {
     return { action: 'calendar' };
   }
-  if (eventRef && /\b(guest|guests|rsvp|attending|going)\b/i.test(text)) {
-    return { action: 'guests', event: eventRef };
-  }
   if (eventRef && emails.length > 0 && /\binvite\b/i.test(text)) {
     return { action: 'invite', event: eventRef, emails };
   }
@@ -962,6 +959,9 @@ function fallbackEventPlan(
         return { email: p.email, ...(name ? { name } : {}) };
       });
     return { action: 'add_guest', event: eventRef, guests };
+  }
+  if (eventRef && /\b(guest|guests|rsvp|attending|going)\b/i.test(text) && !/\b(invite|add)\b/i.test(text)) {
+    return { action: 'guests', event: eventRef };
   }
   if (
     /\b(create|host|schedule|make|new|update|edit|change|rename|move|reschedule|invite|add|approve|decline|waitlist)\b/i.test(
