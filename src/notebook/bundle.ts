@@ -612,6 +612,7 @@ let evalWorker = null;
 let evalWorkerBusy = false;
 let evalRunId = 0;
 let evalTimer = null;
+let cancelActiveEval = null;
 
 function disposeEvalWorker() {
   if (evalTimer) { clearTimeout(evalTimer); evalTimer = null; }
@@ -624,6 +625,11 @@ function disposeEvalWorker() {
 
 function evaluateNotebookAsync(cells, initialControls) {
   const myRun = ++evalRunId;
+  if (cancelActiveEval) {
+    const cancel = cancelActiveEval;
+    cancelActiveEval = null;
+    cancel();
+  }
   const dag = buildDag(cells);
   if (typeof Worker === 'undefined') {
     return Promise.resolve({ runId: myRun, ...evaluateNotebook(cells, initialControls) });
@@ -655,9 +661,12 @@ function evaluateNotebookAsync(cells, initialControls) {
       if (settled) return;
       settled = true;
       if (evalTimer) { clearTimeout(evalTimer); evalTimer = null; }
+      if (cancelActiveEval === cancelThis) cancelActiveEval = null;
       evalWorkerBusy = false;
       resolve(res);
     };
+    const cancelThis = () => finish({ runId: myRun, dag, results, controls: latestControls });
+    cancelActiveEval = cancelThis;
     const armTimer = () => {
       if (evalTimer) clearTimeout(evalTimer);
       evalTimer = setTimeout(() => {
