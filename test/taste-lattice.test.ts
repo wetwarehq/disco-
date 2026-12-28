@@ -70,14 +70,19 @@ describe('tasteLoss', () => {
   const score = (node: number, reads: TasteRead[], active = FULL_MASK) => tasteLoss(node, reads, { now: 0, active });
 
   it('is highest with no picks and falls once a pick is explained', () => {
-    const unjudged: TasteRead = { at: 0, node: warm, options: [warm, cool] };
+    const unjudged: TasteRead = { at: 0, node: warm, options: [warm, cool], picks: [] };
     expect(score(warm, [unjudged])).toMatchObject({ loss: 1, judged: 0 });
-    expect(score(warm, [{ ...unjudged, picked: 0 }]).loss).toBe(0);
-    expect(score(warm, [{ ...unjudged, picked: null }])).toMatchObject({ miss: 1, merge: 1 });
+    expect(score(warm, [{ ...unjudged, picks: [0] }]).loss).toBe(0);
+    expect(score(warm, [{ ...unjudged, picks: [null] }])).toMatchObject({ miss: 1, merge: 1 });
+  });
+
+  it('counts every critic’s pick on one set', () => {
+    const read: TasteRead = { at: 0, node: warm, options: [warm, cool], picks: [0, null] };
+    expect(score(warm, [read])).toMatchObject({ miss: 0.5, merge: 0, judged: 2 });
   });
 
   it('counts pairs the active attributes cannot tell apart, one choice per set', () => {
-    const read: TasteRead = { at: 0, node: 0, options: [warm, cool, warm, cool], picked: 0 };
+    const read: TasteRead = { at: 0, node: 0, options: [warm, cool, warm, cool], picks: [0] };
     expect(score(0, [read]).merge).toBeCloseTo(1 / 3);
     expect(score(0, [read], toMask(['light:dark'])).merge).toBe(1);
   });
@@ -85,8 +90,8 @@ describe('tasteLoss', () => {
   it('weights by decayed query share inside the node', () => {
     const month = 30 * 24 * 60 * 60_000;
     const reads: TasteRead[] = [
-      { at: 0, node: warm, options: [] },
-      { at: -month, node: cool, options: [] },
+      { at: 0, node: warm, options: [], picks: [] },
+      { at: -month, node: cool, options: [], picks: [] },
     ];
     expect(score(warm, reads).query).toBeCloseTo(2 / 3);
     expect(score(0, reads).query).toBe(1);

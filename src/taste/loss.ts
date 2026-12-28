@@ -1,12 +1,12 @@
 import { leq, type Mask } from './lattice.js';
 import type { OptionCount } from './options.js';
 
-/** One answered or unanswered request. `picked` is null for "none"; undefined when no critic has picked. */
+/** One request. `picks` holds one entry per critic who picked: an option index, or null for "none". */
 export interface TasteRead {
   at: number;
   node: Mask;
   options: Mask[];
-  picked?: number | null;
+  picks: (number | null)[];
 }
 
 export interface TasteLoss {
@@ -45,19 +45,20 @@ export function tasteLoss(node: Mask, reads: readonly TasteRead[], opts: LossOpt
     total += weight;
     if (!leq(node, read.node)) continue;
     here += weight;
-    if (read.picked === undefined) continue;
-    judged += 1;
-    judgedWeight += weight;
-    if (read.picked === null) {
-      missed += weight;
-      continue;
+    for (const position of read.picks) {
+      judged += 1;
+      judgedWeight += weight;
+      if (position === null) {
+        missed += weight;
+        continue;
+      }
+      const picked = read.options[position];
+      const others = read.options.filter((_, index) => index !== position);
+      if (picked === undefined || others.length === 0) continue;
+      // One pick is one choice, however many options it beat.
+      pairedWeight += weight;
+      merged += (weight * others.filter((other) => ((other ^ picked) & opts.active) === 0).length) / others.length;
     }
-    const picked = read.options[read.picked];
-    const others = read.options.filter((_, index) => index !== read.picked);
-    if (picked === undefined || others.length === 0) continue;
-    // One pick is one choice, however many options it beat.
-    pairedWeight += weight;
-    merged += (weight * others.filter((other) => ((other ^ picked) & opts.active) === 0).length) / others.length;
   }
   const query = total ? here / total : 0;
   const miss = judgedWeight ? missed / judgedWeight : 1;

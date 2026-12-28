@@ -247,12 +247,11 @@ export class TasteService {
          WHERE s.medium = ? AND s.guild_id IS ? AND s.rowid <= ? ORDER BY s.rowid, l.position`,
       )
       .all(set.medium as string, set.guild_id as string | null, set.rowid as number) as Record<string, unknown>[];
-    const picks = new Map(
-      this.saved
-        .prepare('SELECT set_id, position FROM picks WHERE trains = 1 AND created_at <= ? ORDER BY created_at DESC')
-        .all(at)
-        .map((row) => [String(row.set_id), row.position === null ? null : Number(row.position) - 1] as const),
-    );
+    const picks = new Map<string, (number | null)[]>();
+    for (const row of this.saved.prepare('SELECT set_id, position FROM picks WHERE trains = 1 AND created_at <= ?').all(at)) {
+      const setId = String(row.set_id);
+      picks.set(setId, [...(picks.get(setId) ?? []), row.position === null ? null : Number(row.position) - 1]);
+    }
     const reads = new Map<string, TasteRead>();
     for (const row of rows) {
       const setId = String(row.id);
@@ -264,7 +263,7 @@ export class TasteService {
           at: Number(row.created_at),
           node: mask,
           options: [],
-          ...(picks.has(setId) ? { picked: picks.get(setId)! } : {}),
+          picks: picks.get(setId) ?? [],
         });
       }
     }
