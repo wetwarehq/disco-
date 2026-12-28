@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
 import { deflateSync, inflateSync } from 'node:zlib';
+import sharp from 'sharp';
 import {
   detectEmojiImageMime,
   MAX_EMOJI_IMAGE_BYTES,
@@ -188,7 +188,7 @@ function paeth(a: number, b: number, c: number): number {
   return pb <= pc ? b : c;
 }
 
-/** Pure-Node PNG downscaler (8-bit non-interlaced PNG -> RGBA PNG) so resizing works without ffmpeg. */
+/** Pure-Node PNG downscaler (8-bit non-interlaced PNG -> RGBA PNG) for common Recraft output. */
 export function resizePngInNode(bytes: Buffer, targetSize = EMOJI_SIZE_PX): Buffer | null {
   if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
   let width = 0;
@@ -345,32 +345,6 @@ export function resizePngInNode(bytes: Buffer, targetSize = EMOJI_SIZE_PX): Buff
   ]);
 }
 
-function runFfmpeg(input: Buffer, args: string[], timeoutMs = 10_000): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const child = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-    const chunks: Buffer[] = [];
-    let stderr = '';
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      reject(new Error('ffmpeg resize timed out'));
-    }, timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1000)));
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      const out = Buffer.concat(chunks);
-      if (code === 0 && out.length > 0) resolve(out);
-      else reject(new Error(`ffmpeg exited ${code ?? 'unknown'}: ${stderr.trim() || 'no output'}`));
-    });
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
-  });
-}
-
 export async function resizeEmojiBytes(
   bytes: Buffer,
   contentType: string,
@@ -382,39 +356,24 @@ export async function resizeEmojiBytes(
     }
   }
   try {
-    const png = await runFfmpeg(bytes, [
-      '-loglevel', 'error',
-      '-i', 'pipe:0',
-      '-vf', `scale=${EMOJI_SIZE_PX}:${EMOJI_SIZE_PX}:flags=lanczos`,
-      '-frames:v', '1',
-      '-f', 'image2pipe',
-      '-vcodec', 'png',
-      'pipe:1',
-    ]);
+    const resized = () =>
+      sharp(bytes).resize(EMOJI_SIZE_PX, EMOJI_SIZE_PX, {
+        fit: 'contain',
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      });
+    const png = await resized().png().toBuffer();
     if (png.length <= MAX_EMOJI_IMAGE_BYTES) {
       return { bytes: png, contentType: 'image/png' };
     }
-    const jpg = await runFfmpeg(bytes, [
-      '-loglevel', 'error',
-      '-i', 'pipe:0',
-      '-vf', `scale=${EMOJI_SIZE_PX}:${EMOJI_SIZE_PX}:flags=lanczos`,
-      '-frames:v', '1',
-      '-f', 'image2pipe',
-      '-vcodec', 'mjpeg',
-      '-q:v', '4',
-      'pipe:1',
-    ]);
-    if (jpg.length <= MAX_EMOJI_IMAGE_BYTES) {
-      return { bytes: jpg, contentType: 'image/jpeg' };
+    const webp = await resized().webp({ quality: 80 }).toBuffer();
+    if (webp.length <= MAX_EMOJI_IMAGE_BYTES) {
+      return { bytes: webp, contentType: 'image/webp' };
     }
   } catch {
     if (bytes.length <= MAX_EMOJI_IMAGE_BYTES) {
       return { bytes, contentType };
     }
     throw new Error('Generated emoji image exceeds Discord’s 256 KB limit and could not be resized.');
-  }
-  if (bytes.length <= MAX_EMOJI_IMAGE_BYTES) {
-    return { bytes, contentType };
   }
   throw new Error('Generated emoji image exceeds Discord’s 256 KB limit.');
 }

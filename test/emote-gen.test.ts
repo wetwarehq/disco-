@@ -1,6 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { Events, PermissionFlagsBits, type ChatInputCommandInteraction } from 'discord.js';
+import sharp from 'sharp';
 import { MAX_EMOJI_IMAGE_BYTES, normalizeEmojiSlug } from '../src/discord/emote.js';
 import { BotClient } from '../src/discord/gateway.js';
 import {
@@ -161,7 +163,7 @@ describe('tulipEmojiPrompt & generateEmoji', () => {
     });
   });
 
-  it('resizes oversized PNGs in pure Node without requiring ffmpeg', async () => {
+  it('resizes oversized PNGs through the pure-Node fast path', async () => {
     // Build a valid 512x512 RGB PNG with non-repeating bytes (>256 KB)
     const size = 512;
     const raw = Buffer.alloc(size * (size * 3 + 1));
@@ -206,6 +208,23 @@ describe('tulipEmojiPrompt & generateEmoji', () => {
     expect(resized.bytes.length).toBeLessThanOrEqual(MAX_EMOJI_IMAGE_BYTES);
     expect(resized.bytes.readUInt32BE(16)).toBe(128);
     expect(resized.bytes.readUInt32BE(20)).toBe(128);
+  });
+
+  it('resizes oversized WebP images to a Discord-sized PNG', async () => {
+    const size = 1024;
+    const webp = await sharp(randomBytes(size * size * 3), {
+      raw: { width: size, height: size, channels: 3 },
+    })
+      .webp({ lossless: true })
+      .toBuffer();
+    expect(webp.length).toBeGreaterThan(256 * 1024);
+
+    const resized = await resizeEmojiBytes(webp, 'image/webp');
+    expect(resized.contentType).toBe('image/png');
+    expect(resized.bytes.length).toBeLessThanOrEqual(MAX_EMOJI_IMAGE_BYTES);
+    const metadata = await sharp(resized.bytes).metadata();
+    expect(metadata.width).toBe(128);
+    expect(metadata.height).toBe(128);
   });
 });
 
