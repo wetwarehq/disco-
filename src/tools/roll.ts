@@ -1,6 +1,8 @@
 import type { Fetch } from '../context/github.js';
 import type { ImageStyle } from './image.js';
-import { midjourneyFlags } from './midjourney.js';
+import { midjourneyFlags, type MidjourneyDials } from './midjourney.js';
+import { directorMidjourneyDials, formatShotDirectorCues, sampleDirectorBatch } from './roll-director.js';
+import { STYLE_OVERLAY_GLOSSARY } from './roll-glossaries.js';
 
 export type RollStyle = ImageStyle;
 export type RollMedium = 'image' | 'video';
@@ -11,6 +13,7 @@ export interface RollInput {
   count: number;
   style?: RollStyle;
   medium?: RollMedium;
+  directorSeed?: string;
 }
 
 export interface RollOpts {
@@ -19,38 +22,15 @@ export interface RollOpts {
   fetchFn?: Fetch;
 }
 
-export const FALLBACK_STYLES = [
-  'Makoto Shinkai cinematic lighting',
-  'Studio Trigger bold cel shading',
-  'MAPPA gritty realism',
-  'Ufotable glowing digital compositing',
-  'Kyoto Animation soft pastel',
-  '90s cel anime film grain',
-  'Frieren watercolor fantasy',
-  'Science SARU fluid linework',
-] as const;
+export const FALLBACK_STYLES = STYLE_OVERLAY_GLOSSARY.anime.map((entry) => entry.promptCue) as readonly string[];
 
-export const PHOTOREAL_FALLBACK_STYLES = [
-  '35mm anamorphic film still, natural daylight',
-  'handheld documentary cinematography, Kodak Portra',
-  'noir high-contrast 35mm cinema, wet reflections',
-  'golden hour telephoto lens, shallow depth of field',
-  'wide VistaVision location shot, motivated lighting',
-  'intimate medium close-up, soft window light',
-  'neon night street cinematography, rain bokeh',
-  'overhead tracking film frame, muted film stock',
-] as const;
+export const PHOTOREAL_FALLBACK_STYLES = STYLE_OVERLAY_GLOSSARY.photoreal.map(
+  (entry) => entry.promptCue,
+) as readonly string[];
 
-export const PSEUDOREAL_FALLBACK_STYLES = [
-  'stylised Unreal Engine 5 cinematic render, volumetric fog',
-  'painterly 3D film still, tactile brushwork',
-  'hyper-detailed CGI concept frame, subsurface scattering',
-  'stop-motion miniature cinema lighting, physical textures',
-  'semi-realistic digital oil cinematography, rim lighting',
-  'stylised game cutscene cinematography, atmospheric haze',
-  'graphic-novel 3D cel-shaded realism, dramatic shadows',
-  'dreamlike surrealist CGI film frame, soft bloom',
-] as const;
+export const PSEUDOREAL_FALLBACK_STYLES = STYLE_OVERLAY_GLOSSARY.pseudoreal.map(
+  (entry) => entry.promptCue,
+) as readonly string[];
 
 function fallbacksFor(style: RollStyle): readonly string[] {
   if (style === 'photoreal') return PHOTOREAL_FALLBACK_STYLES;
@@ -180,12 +160,19 @@ async function stylesFor(
   }
 }
 
-function formatRollPrompt(description: string, stylePhrase: string, style: RollStyle, medium: RollMedium): string {
+function formatRollPrompt(
+  description: string,
+  stylePhrase: string,
+  style: RollStyle,
+  medium: RollMedium,
+  extra?: { cues?: string; mjDials?: MidjourneyDials },
+): string {
+  const cuePart = extra?.cues ? `, ${extra.cues}` : '';
   if (medium === 'video') {
-    return `${description}, ${stylePhrase}, smooth cinematic camera motion`;
+    return `${description}, ${stylePhrase}${cuePart}, smooth cinematic camera motion`;
   }
   const aspectRatio = style === 'photoreal' ? '239:100' : style === 'anime' ? '2:3' : '16:9';
-  return `${description}, ${stylePhrase} ${midjourneyFlags(style, aspectRatio)}`;
+  return `${description}, ${stylePhrase}${cuePart} ${midjourneyFlags(style, aspectRatio, extra?.mjDials)}`;
 }
 
 export async function rollImages(input: RollInput, opts: RollOpts): Promise<string[]> {
@@ -197,5 +184,22 @@ export async function rollImages(input: RollInput, opts: RollOpts): Promise<stri
   const medium: RollMedium = input.medium ?? 'image';
   const description = await describe({ ...input, text, imageUrl }, opts);
   const styles = await stylesFor(description, count, style, medium, opts);
-  return styles.slice(0, count).map((stylePhrase) => formatRollPrompt(description, stylePhrase, style, medium));
+  const directorBatch = input.directorSeed
+    ? sampleDirectorBatch({ sessionId: input.directorSeed, sceneIndex: 0, concept: description, style, medium }, count)
+    : undefined;
+  return styles.slice(0, count).map((stylePhrase, index) => {
+    const sample = directorBatch?.samples[index];
+    return formatRollPrompt(
+      description,
+      stylePhrase,
+      style,
+      medium,
+      sample
+        ? {
+            cues: formatShotDirectorCues(sample, { style, medium }),
+            mjDials: medium === 'image' ? directorMidjourneyDials(sample) : undefined,
+          }
+        : undefined,
+    );
+  });
 }

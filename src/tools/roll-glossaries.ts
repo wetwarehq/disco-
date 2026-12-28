@@ -7,20 +7,34 @@
  * stays strictly in latent space.
  */
 
+export const GLOSSARY_VERSION = '2026-12-28.1' as const;
+
+export type GlossaryStyle = 'photoreal' | 'pseudoreal' | 'anime';
+export type GlossaryMedium = 'image' | 'video';
+
+export interface GlossaryFilter {
+  readonly style?: GlossaryStyle;
+  readonly medium?: GlossaryMedium;
+  readonly activeControls?: readonly string[];
+}
+
 export interface CategoricalEntry {
   readonly id: string;
   readonly label: string;
   readonly promptCue: string;
   readonly weight?: number;
+  readonly styles?: readonly GlossaryStyle[];
+  readonly media?: readonly GlossaryMedium[];
 }
 
 export interface CategoricalKnob {
   readonly id: string;
   readonly label: string;
   readonly entries: readonly CategoricalEntry[];
+  readonly media?: readonly GlossaryMedium[];
 }
 
-export type QuantitativeDistribution = 'linear' | 'log-uniform';
+export type QuantitativeDistribution = 'linear' | 'log-uniform' | 'integer';
 
 export interface QuantitativeKnob {
   readonly id: string;
@@ -35,6 +49,14 @@ export interface QuantitativeKnob {
   readonly regimes: readonly string[];
   /** Optional camera/visual shorthand for shot prompts only (never SI physics). */
   readonly shotCues?: readonly string[];
+  readonly styles?: readonly GlossaryStyle[];
+  readonly media?: readonly GlossaryMedium[];
+}
+
+export interface MidjourneyDials {
+  readonly stylize?: number;
+  readonly chaos?: number;
+  readonly weird?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,15 +109,59 @@ export const FRAMING_GLOSSARY: readonly CategoricalEntry[] = [
 ] as const;
 
 export const PALETTE_GLOSSARY: readonly CategoricalEntry[] = [
-  { id: 'muted-film', label: 'muted Kodak stock', promptCue: 'muted Kodak Portra film palette' },
+  { id: 'muted-film', label: 'muted Kodak stock', promptCue: 'muted Kodak Portra film palette', styles: ['photoreal', 'pseudoreal'] },
   { id: 'teal-amber', label: 'teal and amber', promptCue: 'cinematic teal shadows and warm amber highlights' },
-  { id: 'silver-mono', label: 'silver-gelatin monochrome', promptCue: 'high-contrast silver-gelatin monochrome' },
-  { id: 'bleach-bypass', label: 'gritty bleach-bypass', promptCue: 'desaturated bleach-bypass steel tones' },
+  { id: 'silver-mono', label: 'silver-gelatin monochrome', promptCue: 'high-contrast silver-gelatin monochrome', styles: ['photoreal', 'pseudoreal'] },
+  { id: 'bleach-bypass', label: 'gritty bleach-bypass', promptCue: 'desaturated bleach-bypass steel tones', styles: ['photoreal', 'pseudoreal'] },
   { id: 'pastel-wash', label: 'soft watercolor pastel', promptCue: 'delicate pastel atmospheric wash' },
   { id: 'cobalt-crimson', label: 'cobalt and crimson', promptCue: 'deep cobalt shadows punctuated by crimson accents' },
   { id: 'ochre-dust', label: 'sun-baked ochre', promptCue: 'sun-baked ochre and mineral earth palette' },
   { id: 'phosphor-night', label: 'emerald phosphor night', promptCue: 'nocturnal emerald-phosphor highlights' },
 ] as const;
+
+export const ANIME_PALETTE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'cel-primary', label: 'bold cel primaries', promptCue: 'bold primary cel-shaded palette', styles: ['anime'] },
+  { id: 'teal-amber', label: 'teal and amber', promptCue: 'cinematic teal shadows and warm amber highlights', styles: ['anime'] },
+  { id: 'twilight-indigo', label: 'twilight indigo', promptCue: 'luminous twilight indigo wash', styles: ['anime'] },
+  { id: 'vermilion-ink', label: 'sumi-ink vermilion', promptCue: 'sumi-ink shadows and vermilion accents', styles: ['anime'] },
+  { id: 'pastel-wash', label: 'soft watercolor pastel', promptCue: 'delicate pastel atmospheric wash', styles: ['anime'] },
+  { id: 'cobalt-crimson', label: 'cobalt and crimson', promptCue: 'deep cobalt shadows punctuated by crimson accents', styles: ['anime'] },
+  { id: 'ochre-dust', label: 'sun-baked ochre', promptCue: 'sun-baked ochre and mineral earth palette', styles: ['anime'] },
+  { id: 'phosphor-night', label: 'emerald phosphor night', promptCue: 'nocturnal emerald-phosphor highlights', styles: ['anime'] },
+] as const;
+
+export const STYLE_OVERLAY_GLOSSARY: Readonly<Record<GlossaryStyle, readonly CategoricalEntry[]>> = {
+  anime: [
+    { id: 'shinkai-light', label: 'Shinkai light', promptCue: 'Makoto Shinkai cinematic lighting', styles: ['anime'] },
+    { id: 'trigger-cel', label: 'Trigger bold cel', promptCue: 'Studio Trigger bold cel shading', styles: ['anime'] },
+    { id: 'mappa-grit', label: 'MAPPA gritty realism', promptCue: 'MAPPA gritty realism', styles: ['anime'] },
+    { id: 'ufotable-comp', label: 'Ufotable compositing', promptCue: 'Ufotable glowing digital compositing', styles: ['anime'] },
+    { id: 'kyoani-pastel', label: 'Kyoto soft pastel', promptCue: 'Kyoto Animation soft pastel', styles: ['anime'] },
+    { id: 'cel-90s-grain', label: '90s cel grain', promptCue: '90s cel anime film grain', styles: ['anime'] },
+    { id: 'frieren-wash', label: 'watercolor fantasy', promptCue: 'Frieren watercolor fantasy', styles: ['anime'] },
+    { id: 'saru-linework', label: 'Science SARU linework', promptCue: 'Science SARU fluid linework', styles: ['anime'] },
+  ],
+  photoreal: [
+    { id: 'anamorphic-35', label: '35mm anamorphic', promptCue: '35mm anamorphic film still, natural daylight', styles: ['photoreal'] },
+    { id: 'handheld-portra', label: 'handheld Portra', promptCue: 'handheld documentary cinematography, Kodak Portra', styles: ['photoreal'] },
+    { id: 'noir-wet-35', label: 'noir 35mm cinema', promptCue: 'noir high-contrast 35mm cinema, wet reflections', styles: ['photoreal'] },
+    { id: 'golden-tele', label: 'golden telephoto', promptCue: 'golden hour telephoto lens, shallow depth of field', styles: ['photoreal'] },
+    { id: 'vistavision-wide', label: 'VistaVision wide', promptCue: 'wide VistaVision location shot, motivated lighting', styles: ['photoreal'] },
+    { id: 'window-mcu', label: 'soft window MCU', promptCue: 'intimate medium close-up, soft window light', styles: ['photoreal'] },
+    { id: 'neon-rain-bokeh', label: 'neon rain bokeh', promptCue: 'neon night street cinematography, rain bokeh', styles: ['photoreal'] },
+    { id: 'overhead-muted', label: 'overhead muted stock', promptCue: 'overhead tracking film frame, muted film stock', styles: ['photoreal'] },
+  ],
+  pseudoreal: [
+    { id: 'ue5-volumetric', label: 'UE5 volumetric', promptCue: 'stylised Unreal Engine 5 cinematic render, volumetric fog', styles: ['pseudoreal'] },
+    { id: 'painterly-3d', label: 'painterly 3D', promptCue: 'painterly 3D film still, tactile brushwork', styles: ['pseudoreal'] },
+    { id: 'cgi-sss', label: 'hyper-detailed CGI', promptCue: 'hyper-detailed CGI concept frame, subsurface scattering', styles: ['pseudoreal'] },
+    { id: 'stop-motion-mini', label: 'stop-motion miniature', promptCue: 'stop-motion miniature cinema lighting, physical textures', styles: ['pseudoreal'] },
+    { id: 'digital-oil-rim', label: 'digital oil rim light', promptCue: 'semi-realistic digital oil cinematography, rim lighting', styles: ['pseudoreal'] },
+    { id: 'game-cutscene', label: 'game cutscene haze', promptCue: 'stylised game cutscene cinematography, atmospheric haze', styles: ['pseudoreal'] },
+    { id: 'graphic-novel-3d', label: 'graphic-novel 3D', promptCue: 'graphic-novel 3D cel-shaded realism, dramatic shadows', styles: ['pseudoreal'] },
+    { id: 'surreal-bloom', label: 'surrealist CGI bloom', promptCue: 'dreamlike surrealist CGI film frame, soft bloom', styles: ['pseudoreal'] },
+  ],
+} as const;
 
 export const TONE_GLOSSARY: readonly CategoricalEntry[] = [
   { id: 'tense-restraint', label: 'tense restraint', promptCue: 'held breath, taut restraint' },
@@ -131,12 +197,101 @@ export const CATEGORICAL_GLOSSARY: readonly CategoricalKnob[] = [
   { id: 'interior', label: 'Interior / Exterior', entries: INTERIOR_GLOSSARY },
   { id: 'lighting', label: 'Lighting Key', entries: LIGHTING_GLOSSARY },
   { id: 'framing', label: 'Framing Grammar', entries: FRAMING_GLOSSARY },
-  { id: 'cameraMove', label: 'Camera Movement', entries: CAMERA_MOVE_GLOSSARY },
+  { id: 'cameraMove', label: 'Camera Movement', entries: CAMERA_MOVE_GLOSSARY, media: ['video'] },
   { id: 'palette', label: 'Color & Stock', entries: PALETTE_GLOSSARY },
   { id: 'tone', label: 'Dramatic Tone', entries: TONE_GLOSSARY },
   { id: 'rhythm', label: 'Editing Rhythm', entries: RHYTHM_GLOSSARY },
   { id: 'setting', label: 'Setting Archetype', entries: SETTING_ARCHETYPE_GLOSSARY },
 ] as const;
+
+export const ANIME_LENS_SHOT_CUES: readonly string[] = [
+  'wide-angle establishing perspective',
+  'classic anime layout framing',
+  'medium character framing',
+  'telephoto compressed backdrop',
+] as const;
+
+export const MIDJOURNEY_QUANTITATIVE_GLOSSARY: readonly QuantitativeKnob[] = [
+  {
+    id: 'stylize',
+    label: 'Midjourney Stylize',
+    space: 'cinematic',
+    distribution: 'integer',
+    min: 50,
+    max: 750,
+    regimes: ['restrained literal rendering', 'balanced stylistic polish', 'expressive artistic flourish', 'high-drama stylization'],
+    media: ['image'],
+  },
+  {
+    id: 'chaos',
+    label: 'Midjourney Chaos',
+    space: 'cinematic',
+    distribution: 'integer',
+    min: 0,
+    max: 40,
+    regimes: ['tightly consistent framing', 'subtle compositional variation', 'adventurous variation', 'bold divergent framing'],
+    media: ['image'],
+  },
+  {
+    id: 'weird',
+    label: 'Midjourney Weird',
+    space: 'cinematic',
+    distribution: 'integer',
+    min: 0,
+    max: 250,
+    regimes: ['conventional aesthetics', 'mild uncanny accent', 'quirky off-kilter accent', 'surreal idiosyncratic accent'],
+    media: ['image'],
+  },
+] as const;
+
+/** Return categorical knobs gated for style × medium while preserving Sobol dimension alignment and power-of-2 cardinalities. */
+export function categoricalGlossaryFor(filter: GlossaryFilter = {}): readonly CategoricalKnob[] {
+  const { style } = filter;
+  return CATEGORICAL_GLOSSARY.map((knob) => {
+    if (knob.id === 'palette' && style === 'anime') {
+      return { ...knob, entries: ANIME_PALETTE_GLOSSARY };
+    }
+    return knob;
+  });
+}
+
+/** Return quantitative knobs gated for style × medium and active Water controls. */
+export function quantitativeGlossaryFor(filter: GlossaryFilter = {}): readonly QuantitativeKnob[] {
+  const { style, medium, activeControls } = filter;
+  const activeSet = activeControls ? new Set(activeControls) : null;
+  const physicsKnobs = QUANTITATIVE_GLOSSARY.filter(
+    (k) => k.space === 'physics' && (!activeSet || (k.waterControl && activeSet.has(k.waterControl))),
+  );
+  const cinematicKnobs = QUANTITATIVE_GLOSSARY.filter((k) => k.space === 'cinematic').map((knob) => {
+    if (knob.id === 'lens' && style === 'anime') {
+      return { ...knob, shotCues: ANIME_LENS_SHOT_CUES };
+    }
+    return knob;
+  });
+  const mjKnobs = medium === 'image' ? MIDJOURNEY_QUANTITATIVE_GLOSSARY : [];
+  return [...physicsKnobs, ...cinematicKnobs, ...mjKnobs];
+}
+
+function clampInt(value: number | undefined, min: number, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+/** Clamp and round Midjourney quantitative flags against MIDJOURNEY_QUANTITATIVE_GLOSSARY bounds. */
+export function clampMidjourneyDials(dials?: MidjourneyDials): MidjourneyDials {
+  if (!dials) return {};
+  const stylizeKnob = MIDJOURNEY_QUANTITATIVE_GLOSSARY[0]!;
+  const chaosKnob = MIDJOURNEY_QUANTITATIVE_GLOSSARY[1]!;
+  const weirdKnob = MIDJOURNEY_QUANTITATIVE_GLOSSARY[2]!;
+  const stylize = clampInt(dials.stylize, stylizeKnob.min, stylizeKnob.max);
+  const chaos = clampInt(dials.chaos, chaosKnob.min, chaosKnob.max);
+  const weird = clampInt(dials.weird, weirdKnob.min, weirdKnob.max);
+  return {
+    ...(stylize !== undefined ? { stylize } : {}),
+    ...(chaos !== undefined ? { chaos } : {}),
+    ...(weird !== undefined ? { weird } : {}),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Quantitative Glossaries (Latent Physics + Qualitative Cinematic)

@@ -135,4 +135,23 @@ describe('rollImages', () => {
     expect(video[0]).not.toContain('--ar');
     expect(video[0]).not.toContain('--niji');
   });
+
+  it('applies deterministic glossary cues and bounded Midjourney dials when directorSeed is set', async () => {
+    const run = async (medium: 'image' | 'video') => {
+      const { fetchFn } = stubFetch([response('lantern pier'), response('["cel anime"]')]);
+      return rollImages(
+        { text: 'lantern pier', count: 1, style: 'anime', medium, directorSeed: 'seed-7' },
+        opts(fetchFn),
+      );
+    };
+    const [imgA] = await run('image');
+    const [imgB] = await run('image');
+    expect(imgA).toBe(imgB);
+    expect(imgA).toMatch(/--niji --ar 2:3 --s \d+/);
+    expect(imgA).not.toMatch(/\b(?:kodak|portra|bleach-bypass|35mm anamorphic)\b/i);
+
+    const [vid] = await run('video');
+    expect(vid).not.toMatch(/--(?:ar|niji|s|c|w)\b/);
+    expect(vid).toContain('smooth cinematic camera motion');
+  });
 });
