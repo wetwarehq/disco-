@@ -45,6 +45,7 @@ import { planLinearWrites } from './tools/linear-intent.js';
 import { LumaClient } from './tools/luma.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
+import { investigate } from './tools/investigate.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, type VideoInput } from './tools/video.js';
 import { parseUrl } from './tools/parse-run.js';
@@ -155,6 +156,14 @@ const researchRunner = rt.openrouterApiKey
         model: researchModel,
         alphaxivApiKey: rt.alphaxivApiKey,
         parse: parseUrl,
+      }, options)
+  : null;
+const investigateRunner = rt.abliterationApiKey
+  ? (subject: string, options?: ResearchOptions) =>
+      investigate(subject, {
+        apiKey: rt.abliterationApiKey!,
+        model: rt.abliterationModel ?? 'arlen-1',
+        alphaxivApiKey: rt.alphaxivApiKey,
       }, options)
   : null;
 const analyzeRunners: AnalyzeRunners | null = rt.openrouterApiKey
@@ -503,6 +512,7 @@ const bots = new Map(
       lumaClient,
       generateEmoteRunner,
       updatesService,
+      investigateRunner,
     );
     return [b.name, bot] as const;
   }),
@@ -984,6 +994,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
     hook: {
       token: rt.hookToken,
       research: researchRunner,
+      investigate: investigateRunner,
       analyze: analyzeRunners,
       analyse: analyseRunner,
       linear: linearClient,

@@ -136,6 +136,8 @@ export interface Runtime {
   lumaWebhookSecret?: string;
   openrouterApiKey?: string;
   alphaxivApiKey?: string;
+  abliterationApiKey?: string;
+  abliterationModel?: string;
   ledgerSigningKey?: string;
   xBearerToken?: string;
   hookToken?: string;
@@ -586,6 +588,8 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     lumaWebhookSecret: env.LUMA_WEBHOOK_SECRET,
     openrouterApiKey: env.OPENROUTER_API_KEY,
     alphaxivApiKey: env.ALPHAXIV_API_KEY,
+    abliterationApiKey: env.ABLITERATION_API_KEY,
+    abliterationModel: env.ABLITERATION_MODEL?.trim() || undefined,
     ledgerSigningKey: env.LEDGER_SIGNING_KEY,
     xBearerToken: env.X_BEARER_TOKEN,
     hookToken: env.HOOK_TOKEN,

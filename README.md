@@ -71,6 +71,7 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | --- | --- |
 | `ask` | `text`, optional `session` and `bot` |
 | `research` | `subject`, optional `depth` (`quick` or `deep`) and Linear `issue` |
+| `investigate` | `subject`, optional `depth` (`quick` or `deep`) and Linear `issue` |
 | `rubric` | rubric `name` and a text, Linear issue ID, GitHub PR, or repository URL |
 | `rubrics` | list configured rubric callsigns |
 | `issue` | `op` (`create`, `comment`, `view`, `search`, `update`, `edit-comment`, `archive`, `unarchive`, `projects`, `cycles`, `docs`; defaults to `create`) and operation args (`title`, `description`, `issue`, `text`, etc.) |
@@ -265,6 +266,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/recurse feature source repo?` | Research a feature from Antigravity or Prime Intellect, publish a spec, then build it in an allowed repository. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
+| `/investigate subject issue?` | Academic review of a dual-use technology (mechanisms, misuse potential, defences) written by Abliteration from arXiv and alphaXiv sources. |
 | `/explain question, URL or ID` | Explain any URL, a Linear issue ID, or a question in your own words, including a sentence with a link. X posts use the X API when `X_BEARER_TOKEN` is configured. |
 | `/check target` | Check a target for concrete engineering defects. |
 | `/confirm claim depth?` | Check a claim against arXiv, alphaXiv, and web sources (quick by default). |
@@ -289,6 +291,8 @@ The same operations are available from the authenticated hook as `{"cmd":"issue"
 Ensemble rooms run automatically in the background (no explicit `/ensemble` Discord slash command): when a coordinator delegates to personas in a non-ephemeral turn, Disco provisions or reuses a channel/thread room, mirrors handoffs to the shared Rustpad when `RUSTPAD_URL` is configured, injects room context into delegated turns, and periodically prunes expired rooms and resources.
 
 `/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel. `/recurse` accepts a feature, source (`antigravity` or `prime-intellect`), and optional allowed repository (default `wetwareorg/web`). It posts its research spec in a thread, asks GitHubBuilds to implement it, records a lesson and optional Git1 ledger entry, then runs `/check` on the opened PR. Both commands are unavailable in temp mode.
+
+`/investigate` needs `ABLITERATION_API_KEY` (an `ak_...` key from [Abliteration](https://docs.abliteration.ai/)); `ABLITERATION_MODEL` defaults to `arlen-1`. The call is made by the daemon, so the key never reaches Pi or agy, and the model gets no tools or web search. Its prompt is academic-only: it reviews published mechanisms, threat models and defences and leaves out operational instructions. No domain allowlist or Abliteration policy is applied.
 
 With `ALPHAXIV_API_KEY` set, `/research` sources also include alphaXiv `discover_papers` (arXiv, bioRxiv, medRxiv); it fails soft to arXiv only.
 
