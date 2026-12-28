@@ -75,10 +75,77 @@ describe('prettify block DSLs', () => {
     expect(prettify(expected)).toBe(expected);
   });
 
-  it.each(['[1]', '[1, 2]', 'timeline', 'graph TD is a header', 'SELECT the best one', 'API returns {id}', '<@123> hi', '- a\n- b\n\n| a | b |\n|---|---|'])(
+  it.each(['[1]', '[1, 2]', 'timeline', 'graph TD is a header', 'SELECT the best one', 'API returns {id}', '<@123> hi', '- a\n- b', 'a | b\nc | d'])(
     'leaves %j alone',
     (input) => expect(prettify(input)).toBe(input),
   );
+});
+
+describe('prettify tables', () => {
+  it('renders Markdown tables inside aligned monospaced code blocks', () => {
+    const input = [
+      'Summary:',
+      '',
+      '| Item | Qty | Price |',
+      '| :--- | :---: | ---: |',
+      '| Apple | 2 | $1.50 |',
+      '| Pear | 10 | $12.00 |',
+      '',
+      'Done.',
+    ].join('\n');
+    const expected = [
+      'Summary:',
+      '',
+      block(
+        '',
+        [
+          'Item  | Qty |  Price',
+          '------+-----+-------',
+          'Apple |  2  |  $1.50',
+          'Pear  | 10  | $12.00',
+        ].join('\n'),
+      ),
+      '',
+      'Done.',
+    ].join('\n');
+    expect(prettify(input)).toBe(expected);
+    expect(prettify(expected)).toBe(expected);
+  });
+
+  it('handles tables without outer pipes, escaped pipes, and header-only tables', () => {
+    const input = 'a | b\n---|---\nx \\| y | z';
+    const expected = block('', ['a     | b', '------+----', 'x | y | z'].join('\n'));
+    expect(prettify(input)).toBe(expected);
+    expect(prettify(expected)).toBe(expected);
+
+    const headerOnly = '- a\n- b\n\n| a | b |\n|---|---|';
+    expect(prettify(headerOnly)).toBe(`- a\n- b\n\n${block('', 'a   | b\n----+----')}`);
+  });
+
+  it('preserves quoted tables and leaves already-fenced tables alone', () => {
+    const quoted = '> | k | v |\n> |---|---|\n> | x | 1 |';
+    expect(prettify(quoted)).toBe('> ```\n> k   | v\n> ----+----\n> x   | 1\n> ```');
+
+    const fenced = '```md\n| a | b |\n|---|---|\n| 1 | 2 |\n```';
+    expect(prettify(fenced)).toBe(fenced);
+  });
+
+  it('stops tables before adjacent headings containing pipes and keeps single-cell rows inside', () => {
+    const withHeading = '| a | b |\n|---|---|\n| 1 | 2 |\n## Next | Section | Extra';
+    expect(prettify(withHeading)).toBe(
+      `${block('', 'a   | b\n----+----\n1   | 2')}\n## Next | Section | Extra`,
+    );
+
+    const withSingleCell = '| a | b |\n|---|---|\nsolo\n| c | d |';
+    expect(prettify(withSingleCell)).toBe(
+      block('', ['a    | b', '-----+----', 'solo |', 'c    | d'].join('\n')),
+    );
+
+    const withCrlfBreak = '| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n---\r\nNext section';
+    expect(prettify(withCrlfBreak)).toBe(
+      `${block('', 'a   | b\n----+----\n1   | 2')}\n---\r\nNext section`,
+    );
+  });
 });
 
 it.each([

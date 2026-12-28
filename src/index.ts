@@ -11,6 +11,7 @@ import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { formatGuildEmojisContext, parseEmoteDirectives } from './discord/emote.js';
 import { createReplySummarizer } from './discord/reply-chain.js';
+import { stepForTask, stepFromOutput, type Telemeter, type TelemetryStep } from './discord/telemetry.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
@@ -34,6 +35,7 @@ import {
 } from './tools/analyze.js';
 import { germinateNotebook, publishNotebook, type AnalyseInput, type PublishedNotebook } from './tools/analyse.js';
 import { makeImage, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
+import { generateEmoji, type EmoteGenInput } from './tools/emote-gen.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
@@ -383,6 +385,15 @@ const analyseRunner: ((input: AnalyseInput) => Promise<PublishedNotebook>) | nul
       }
     : null;
 
+const generateEmoteRunner = rt.openrouterApiKey
+  ? (input: EmoteGenInput) =>
+      generateEmoji(input, {
+        apiKey: rt.openrouterApiKey!,
+        tulipModel: rollConversationModel,
+        signal: stop.signal,
+      })
+  : null;
+
 const bots = new Map(
   fleet.bots.map((b) => {
     const roll = rt.openrouterApiKey
@@ -474,24 +485,32 @@ const bots = new Map(
       replySummarizer,
       memoryService,
       lumaClient,
+      generateEmoteRunner,
     );
     return [b.name, bot] as const;
   }),
 );
 
-async function deliverText(job: Job, text: string, from: number, onSent: (n: number) => void): Promise<void> {
+async function deliverText(
+  job: Job,
+  text: string,
+  from: number,
+  onSent: (n: number) => void,
+  telemeter?: Telemeter,
+): Promise<void> {
   const e = job.envelope;
   const bot = bots.get(e.bot)!;
   const persona = e.persona === undefined ? undefined : bot.bot.personas?.find((p) => p.name === e.persona);
   if (persona) {
+    if (telemeter) await telemeter.clear();
     await bot.deliverAs(persona, e.channelId, e.threadId, job.rowid, text, from, onSent);
   } else {
-    await bot.deliver(e.threadId ?? e.channelId, job.rowid, text, from, onSent);
+    await bot.deliver(e.threadId ?? e.channelId, job.rowid, text, from, onSent, undefined, telemeter);
   }
 }
 
-async function deliver(job: Job, text: string, from: number): Promise<void> {
-  await deliverText(job, text, from, (n) => queue.markSent(job.rowid, n));
+async function deliver(job: Job, text: string, from: number, telemeter?: Telemeter): Promise<void> {
+  await deliverText(job, text, from, (n) => queue.markSent(job.rowid, n), telemeter);
   queue.done(job.rowid);
   const e = job.envelope;
   if (!e.ephemeral && !e.privateThread && !e.voice && e.guildId) {
@@ -504,8 +523,20 @@ async function deliver(job: Job, text: string, from: number): Promise<void> {
   }
 }
 
-async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}): Promise<AnswerResult> {
+async function answer(
+  e: Envelope,
+  r: Route,
+  opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
+): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model, effort: r.effort });
+  const emit = (step: TelemetryStep) => opts.onStatus?.(step);
+  const onActivity = opts.onStatus
+    ? (chunk: string) => {
+        const next = stepFromOutput(chunk);
+        if (next) opts.onStatus?.(next);
+      }
+    : undefined;
+  emit({ emoji: '📖', verb: 'Reading' });
   const emojiBot = bots.get(e.bot);
   const emoteContext =
     e.guildId && emojiBot
@@ -521,6 +552,7 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
       delegate: false,
       ...(emoteContext.length ? { turnContext: emoteContext } : {}),
     });
+    emit(stepForTask(r.task));
     const text = await withFallback(
       (model) =>
         runHarness(rt, r.harness, {
@@ -531,18 +563,21 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
           prompt,
           signal: stop.signal,
           ephemeral: true,
+          onActivity,
         }),
       r.model,
       r.fallback,
       stop.signal,
-      () =>
+      () => {
+        emit({ emoji: '⚡', verb: 'Retrying' });
         log('model fallback', {
           bot: r.bot.name,
           session: r.session,
           task: r.task,
           from: r.model,
           to: r.fallback,
-        }),
+        });
+      },
     );
     return { text };
   }
@@ -580,6 +615,7 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
           ...emoteContext,
         ],
       });
+      emit(stepForTask(r.task));
       const text = await withFallback(
         (model) =>
           runHarness({ ...rt, sandboxImage: rt.frontendSandboxImage! }, r.harness, {
@@ -590,11 +626,13 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
             effort: r.effort,
             prompt,
             signal: stop.signal,
+            onActivity,
           }),
         r.model,
         r.fallback,
         stop.signal,
-        (error) =>
+        (error) => {
+          emit({ emoji: '⚡', verb: 'Retrying' });
           log('model fallback', {
             bot: r.bot.name,
             session: r.session,
@@ -602,7 +640,8 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
             from: r.model,
             to: r.fallback,
             error: error instanceof Error ? error.message : String(error),
-          }),
+          });
+        },
       );
       let afterHash: string | null = null;
       try {
@@ -622,6 +661,7 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
         }
         if (rt.appsToken) {
           try {
+            emit({ emoji: '📦', verb: 'Publishing' });
             const published = await publishApp(rt, r.workdir, appDir, afterHash);
             return { text, app: { id: published.id, url: published.url } };
           } catch (error) {
@@ -654,6 +694,7 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
     delegate: opts.delegate,
     ...(turnContext.length ? { turnContext } : {}),
   });
+  emit(stepForTask(r.task));
   const text = await withFallback(
     (model) =>
       runHarness(rt, r.harness, {
@@ -663,11 +704,13 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
         effort: r.effort,
         prompt,
         signal: stop.signal,
+        onActivity,
       }),
     r.model,
     r.fallback,
     stop.signal,
-    (error) =>
+    (error) => {
+      emit({ emoji: '⚡', verb: 'Retrying' });
       log('model fallback', {
         bot: r.bot.name,
         session: r.session,
@@ -675,12 +718,14 @@ async function answer(e: Envelope, r: Route, opts: { delegate?: boolean } = {}):
         from: r.model,
         to: r.fallback,
         error: error instanceof Error ? error.message : String(error),
-      }),
+      });
+    },
   );
   if (rt.appsToken) {
     try {
       const afterHash = appHash(appDir);
       if (afterHash !== null && afterHash !== beforeHash) {
+        emit({ emoji: '📦', verb: 'Publishing' });
         const published = await publishApp(rt, r.workdir, appDir, afterHash);
         return { text, app: { id: published.id, url: published.url } };
       }
@@ -696,10 +741,16 @@ async function run(job: Job): Promise<void> {
   const bot = bots.get(e.bot)!;
   // Ingress already decided to answer; here the route only resolves bindings.
   const r = route(e, fleet, true)!;
-  const typing = setInterval(() => void bot.typing(e.threadId ?? e.channelId).catch(() => {}), 8000);
-  void bot.typing(e.threadId ?? e.channelId).catch(() => {});
+  const targetChannel = e.threadId ?? e.channelId;
+  const typing = setInterval(() => void bot.typing(targetChannel).catch(() => {}), 8000);
+  void bot.typing(targetChannel).catch(() => {});
+  const telemeter = bot.createTelemeter(targetChannel, e.messageId);
+  void telemeter.start({ emoji: '📖', verb: 'Reading' });
   try {
-    const result = await answer(e, r, { delegate: !e.ephemeral });
+    const result = await answer(e, r, {
+      delegate: !e.ephemeral,
+      onStatus: (step) => telemeter.update(step),
+    });
     const parsed = !e.ephemeral && e.persona === undefined && r.bot.personas?.length
       ? parseDelegations(result.text, r.bot.personas)
       : { visible: result.text, delegations: [] };
@@ -730,13 +781,14 @@ async function run(job: Job): Promise<void> {
       }
     }
     if (text.trim() || emoted.directives.length === 0) {
-      await deliver(job, text, 0);
+      await deliver(job, text, 0, telemeter);
     } else if (appliedDirectives > 0) {
+      await telemeter.clear();
       queue.done(job.rowid);
     } else {
       const fallback = 'Could not apply the requested emoji reaction to this message.';
       queue.setResponse(job.rowid, fallback);
-      await deliver(job, fallback, 0);
+      await deliver(job, fallback, 0, telemeter);
     }
     if (memoryService && !e.ephemeral) {
       void memoryService
@@ -835,7 +887,7 @@ async function run(job: Job): Promise<void> {
     const message = err instanceof Error ? err.message : String(err);
     log('job failed', { id: e.id, error: e.ephemeral ? 'ephemeral run failed' : message });
     queue.fail(job.rowid, message);
-    await deliverText(job, 'That run failed. Check the daemon log for the reason.', 0, () => {}).catch(() => {});
+    await deliverText(job, 'That run failed. Check the daemon log for the reason.', 0, () => {}, telemeter).catch(() => {});
   }
 }
 
