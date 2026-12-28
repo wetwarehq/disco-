@@ -1611,7 +1611,7 @@ function sanitize(value, depth) {
   if (t === 'function' || t === 'symbol' || t === 'bigint') return String(value);
   if (d > 8) return '[Nested]';
   if (Array.isArray(value)) return value.map((v) => sanitize(v, d + 1));
-  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
   if (t === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) out[k] = sanitize(v, d + 1);
