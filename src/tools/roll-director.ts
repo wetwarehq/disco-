@@ -9,16 +9,22 @@
 
 import { createHash } from 'node:crypto';
 import {
-  CATEGORICAL_GLOSSARY,
-  QUANTITATIVE_GLOSSARY,
+  GLOSSARY_VERSION,
+  categoricalGlossaryFor,
+  clampMidjourneyDials,
+  quantitativeGlossaryFor,
   type CategoricalEntry,
   type CategoricalKnob,
+  type GlossaryMedium,
+  type GlossaryStyle,
+  type MidjourneyDials,
   type QuantitativeKnob,
 } from './roll-glossaries.js';
 import { sobolPoints, type SobolScramble } from './sobol.js';
 
 export interface DirectorSpec {
   readonly id: string;
+  readonly glossaryVersion: string;
   readonly specHash: string;
   readonly categorical: readonly CategoricalKnob[];
   readonly quantitative: readonly QuantitativeKnob[];
@@ -42,6 +48,7 @@ export interface QuantSample {
 export interface DirectorSample {
   readonly index: number;
   readonly seed: string;
+  readonly glossaryVersion: string;
   readonly specHash: string;
   readonly point: readonly number[];
   readonly categorical: Readonly<Record<string, CategoricalEntry>>;
@@ -60,6 +67,8 @@ export interface SceneDirectorContext {
   readonly universeId?: string;
   readonly concept?: string;
   readonly activeControls?: readonly string[];
+  readonly style?: GlossaryStyle;
+  readonly medium?: GlossaryMedium;
   readonly scramble?: SobolScramble;
 }
 
@@ -90,7 +99,9 @@ function decodeQuantitative(knob: QuantitativeKnob, u: number): QuantSample {
   const value =
     knob.distribution === 'log-uniform' && knob.min > 0 && knob.max > knob.min
       ? knob.min * Math.pow(knob.max / knob.min, clamped)
-      : knob.min + clamped * (knob.max - knob.min);
+      : knob.distribution === 'integer'
+        ? Math.min(knob.max, Math.max(knob.min, Math.round(knob.min + clamped * (knob.max - knob.min))))
+        : knob.min + clamped * (knob.max - knob.min);
   const rIdx = Math.min(knob.regimes.length - 1, Math.floor(clamped * knob.regimes.length));
   const regime = knob.regimes[rIdx] ?? knob.label;
   let shotCue: string | undefined;
@@ -116,20 +127,21 @@ function decodeQuantitative(knob: QuantitativeKnob, u: number): QuantSample {
  * so even small batches (N = 4 = 2^2) get maximal stratification on primary axes.
  */
 export function initSceneDirector(ctx: SceneDirectorContext): DirectorSpec {
-  const activeSet = ctx.activeControls ? new Set(ctx.activeControls) : null;
-  const physicsKnobs = QUANTITATIVE_GLOSSARY.filter(
-    (k) => k.space === 'physics' && (!activeSet || (k.waterControl && activeSet.has(k.waterControl))),
-  );
-  const cinematicKnobs = QUANTITATIVE_GLOSSARY.filter((k) => k.space === 'cinematic');
-  const quantitative = [...physicsKnobs, ...cinematicKnobs];
-  const categorical = [...CATEGORICAL_GLOSSARY];
+  const categorical = categoricalGlossaryFor({ style: ctx.style, medium: ctx.medium });
+  const quantitative = quantitativeGlossaryFor({
+    style: ctx.style,
+    medium: ctx.medium,
+    activeControls: ctx.activeControls,
+  });
   const canonical = JSON.stringify({
+    v: GLOSSARY_VERSION,
     cat: categorical.map((k) => [k.id, k.entries.map((e) => e.id)]),
     quant: quantitative.map((k) => [k.id, k.space, k.distribution, k.min, k.max]),
   });
   const specHash = hashHex(canonical).slice(0, 16);
   return {
     id: `director:scene-${ctx.sceneIndex}:${specHash}`,
+    glossaryVersion: GLOSSARY_VERSION,
     specHash,
     categorical,
     quantitative,
@@ -168,7 +180,15 @@ export function sampleDirectorBatch(ctx: SceneDirectorContext, count: number): D
     for (const knob of spec.quantitative) {
       quantitative[knob.id] = decodeQuantitative(knob, pt[d++]!);
     }
-    return { index, seed, specHash: spec.specHash, point: pt, categorical, quantitative };
+    return {
+      index,
+      seed,
+      glossaryVersion: spec.glossaryVersion,
+      specHash: spec.specHash,
+      point: pt,
+      categorical,
+      quantitative,
+    };
   });
   return { spec, seed, samples };
 }
@@ -191,18 +211,31 @@ export function formatStagingDirectorBrief(sample: DirectorSample): string {
 }
 
 /** Format visual/cinematic Director cues for image/video shot prompts (no SI physics). */
-export function formatShotDirectorCues(sample: DirectorSample): string {
+export function formatShotDirectorCues(
+  sample: DirectorSample,
+  opts?: { style?: GlossaryStyle; medium?: GlossaryMedium },
+): string {
   const c = sample.categorical;
   const q = sample.quantitative;
+  const includeMotion = opts?.medium !== 'image';
   const cues = [
     c.framing?.promptCue,
-    c.cameraMove?.promptCue,
+    includeMotion ? c.cameraMove?.promptCue : undefined,
     q.lens?.shotCue ?? q.lens?.regime,
     c.lighting?.promptCue,
     c.palette?.promptCue,
     q.contrastBias?.regime,
   ].filter(Boolean);
   return cues.join(', ');
+}
+
+/** Extract bounded Midjourney quantitative dials from a DirectorSample (image medium only). */
+export function directorMidjourneyDials(sample: DirectorSample): MidjourneyDials | undefined {
+  const stylize = sample.quantitative.stylize?.value;
+  const chaos = sample.quantitative.chaos?.value;
+  const weird = sample.quantitative.weird?.value;
+  if (stylize === undefined && chaos === undefined && weird === undefined) return undefined;
+  return clampMidjourneyDials({ stylize, chaos, weird });
 }
 
 /** Concise zero-SI summary of non-latent Director cues for Discord's `Director 🎛️` embed field. */
@@ -223,6 +256,7 @@ export function formatDirectorEmbedSummary(sample: DirectorSample): string {
 /** Compact audit record for tulip trace `'director'` events (0 Reader bits, replayable). */
 export function directorTraceSummary(sample: DirectorSample): Record<string, unknown> {
   return {
+    glossary_version: sample.glossaryVersion,
     seed: sample.seed,
     spec_hash: sample.specHash,
     index: sample.index,

@@ -136,25 +136,22 @@ describe('rollImages', () => {
     expect(video[0]).not.toContain('--niji');
   });
 
-  it('applies deterministic Sobol Director sampling when director is enabled', async () => {
-    const run = async (seed: string) => {
-      const { fetchFn } = stubFetch([
-        response('koi umbrella in rain'),
-        response('["Style A", "Style B", "Style C", "Style D"]'),
-      ]);
+  it('applies deterministic glossary cues and bounded Midjourney dials when directorSeed is set', async () => {
+    const run = async (medium: 'image' | 'video') => {
+      const { fetchFn } = stubFetch([response('lantern pier'), response('["cel anime"]')]);
       return rollImages(
-        { text: 'koi umbrella in rain', count: 4, style: 'photoreal', medium: 'image', director: { seed } },
+        { text: 'lantern pier', count: 1, style: 'anime', medium, directorSeed: 'seed-7' },
         opts(fetchFn),
       );
     };
-    const a1 = await run('seed-alpha');
-    const a2 = await run('seed-alpha');
-    const b = await run('seed-beta');
+    const [imgA] = await run('image');
+    const [imgB] = await run('image');
+    expect(imgA).toBe(imgB);
+    expect(imgA).toMatch(/--niji --ar 2:3 --s \d+/);
+    expect(imgA).not.toMatch(/\b(?:kodak|portra|bleach-bypass|35mm anamorphic)\b/i);
 
-    expect(a1).toEqual(a2);
-    expect(a1).not.toEqual(b);
-    for (const prompt of a1) {
-      expect(prompt).toContain('--ar 239:100 --raw');
-    }
+    const [vid] = await run('video');
+    expect(vid).not.toMatch(/--(?:ar|niji|s|c|w)\b/);
+    expect(vid).toContain('smooth cinematic camera motion');
   });
 });

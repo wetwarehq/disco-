@@ -11,6 +11,7 @@ import type { RollMedium, RollStyle } from './roll.js';
 import { midjourneyFlags } from './midjourney.js';
 import type { RollStageCandidate } from './roll-staging.js';
 import {
+  directorMidjourneyDials,
   directorTraceSummary,
   formatShotDirectorCues,
   sampleDirectorBatch,
@@ -522,7 +523,8 @@ export function shotPromptsFor(
   directorSample?: DirectorSample,
 ): string[] {
   const frame = renderScreenplay(state, undefined, undefined, staging);
-  const cues = directorSample ? `, ${formatShotDirectorCues(directorSample)}` : '';
+  const cues = directorSample ? `, ${formatShotDirectorCues(directorSample, { style, medium })}` : '';
+  const mjDials = directorSample && medium === 'image' ? directorMidjourneyDials(directorSample) : undefined;
   return frame.shots.slice(0, Math.max(0, count)).map((shot) => {
     if (medium === 'video') {
       if (style === 'anime') {
@@ -534,12 +536,12 @@ export function shotPromptsFor(
       return `cinematic live-action film shot, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, natural camera movement, 35mm film look, motivated lighting, realistic motion`;
     }
     if (style === 'anime') {
-      return `anime keyframe still, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, expressive cel shading, cinematic anime lighting, crisp linework ${midjourneyFlags('anime', '16:9')}`;
+      return `anime keyframe still, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, expressive cel shading, cinematic anime lighting, crisp linework ${midjourneyFlags('anime', '16:9', mjDials)}`;
     }
     if (style === 'pseudoreal') {
-      return `stylised pseudoreal film frame, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, painterly 3D CG lighting, tactile textures, atmospheric depth ${midjourneyFlags('pseudoreal', '16:9')}`;
+      return `stylised pseudoreal film frame, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, painterly 3D CG lighting, tactile textures, atmospheric depth ${midjourneyFlags('pseudoreal', '16:9', mjDials)}`;
     }
-    return `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field ${midjourneyFlags('photoreal', '239:100')}`;
+    return `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}${cues}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field ${midjourneyFlags('photoreal', '239:100', mjDials)}`;
   });
 }
 
@@ -1179,6 +1181,8 @@ export class RollStoryService {
         universeId: state.universe_id,
         concept: session.title,
         activeControls: state.controls.map((c) => c.control),
+        style: session.style,
+        medium: session.medium,
       },
       1,
     );

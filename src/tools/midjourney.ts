@@ -1,4 +1,7 @@
 import type { VideoStyle } from './video.js';
+import { clampMidjourneyDials, type MidjourneyDials } from './roll-glossaries.js';
+
+export type { MidjourneyDials };
 
 /** Source: https://docs.midjourney.com/hc/en-us/articles/32859204029709-Parameter-List (checked 2026-12-28). */
 export const MIDJOURNEY_DOCS_CHECKED = '2026-12-28';
@@ -37,11 +40,18 @@ export function stripMidjourneyFlags(prompt: string): string {
   }
 }
 
-export function midjourneyFlags(style: VideoStyle, aspectRatio: string): string {
+export function midjourneyFlags(style: VideoStyle, aspectRatio: string, dials?: MidjourneyDials): string {
   const styleFlag = MIDJOURNEY_STYLE_FLAGS[style];
-  return styleFlag === '--niji'
-    ? `${styleFlag} --ar ${aspectRatio}`
-    : styleFlag
-      ? `--ar ${aspectRatio} ${styleFlag}`
-      : `--ar ${aspectRatio}`;
+  const base =
+    styleFlag === '--niji'
+      ? `${styleFlag} --ar ${aspectRatio}`
+      : styleFlag
+        ? `--ar ${aspectRatio} ${styleFlag}`
+        : `--ar ${aspectRatio}`;
+  const clamped = clampMidjourneyDials(dials);
+  const extras: string[] = [];
+  if (clamped.stylize !== undefined) extras.push(`--s ${clamped.stylize}`);
+  if (clamped.chaos !== undefined && clamped.chaos > 0) extras.push(`--c ${clamped.chaos}`);
+  if (clamped.weird !== undefined && clamped.weird > 0) extras.push(`--w ${clamped.weird}`);
+  return extras.length ? `${base} ${extras.join(' ')}` : base;
 }
