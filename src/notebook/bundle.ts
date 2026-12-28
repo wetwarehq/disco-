@@ -1176,26 +1176,34 @@ function connectCollab(roomId) {
   let retryTimer = null;
   const open = () => {
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+    if (ws) {
+      const prev = ws;
+      ws = null;
+      try { prev.close(); } catch {}
+    }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = proto + '//' + window.location.host + '/api/notebooks/' + encodeURIComponent(roomId) + '/ws';
     setSyncStatus('sync', 'Connecting…');
     welcomed = false;
-    try { ws = new WebSocket(url); } catch { paused = true; setSyncStatus('local', 'Local'); return; }
-    if (connectTimer) clearTimeout(connectTimer);
+    let socket;
+    try { socket = new WebSocket(url); ws = socket; } catch { paused = true; setSyncStatus('local', 'Local'); return; }
     connectTimer = setTimeout(() => {
-      if (ws && ws.readyState === WebSocket.CONNECTING) {
-        try { ws.close(); } catch {}
+      if (socket === ws && socket.readyState === WebSocket.CONNECTING) {
+        try { socket.close(); } catch {}
       }
     }, WS_CONNECT_TIMEOUT_MS);
-    ws.addEventListener('open', () => {
+    socket.addEventListener('open', () => {
+      if (socket !== ws) return;
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
       backoff = 800;
       retries = 0;
       paused = false;
       setSyncStatus('live', 'Live Sync');
-      ws.send(JSON.stringify({ type: 'hello', clientId, name: myName, color: myColor }));
+      socket.send(JSON.stringify({ type: 'hello', clientId, name: myName, color: myColor }));
     });
-    ws.addEventListener('message', (ev) => {
+    socket.addEventListener('message', (ev) => {
+      if (socket !== ws) return;
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'welcome') {
         welcomed = true;
@@ -1249,7 +1257,8 @@ function connectCollab(roomId) {
         renderNotebook();
       }
     });
-    ws.addEventListener('close', () => {
+    socket.addEventListener('close', () => {
+      if (socket !== ws) return;
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
       welcomed = false;
       if (inflight) {
