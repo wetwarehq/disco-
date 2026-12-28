@@ -19,7 +19,7 @@ const INV_2_32 = 1 / 4294967296;
  */
 const JOE_KUO_SPECS: readonly (readonly [number, number, readonly number[]])[] = [
   [1, 0, [1]],
-  [2, 1, [1, 1]],
+  [2, 1, [1, 3]],
   [3, 1, [1, 3, 7]],
   [3, 2, [1, 1, 5]],
   [4, 1, [1, 3, 1, 1]],
