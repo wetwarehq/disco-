@@ -104,7 +104,7 @@ function validId(value: string): boolean {
 }
 
 function parseRange(value: string, size: number): { range: R2Range; start: number; end: number } | null {
-  const match = BYTE_RANGE.exec(value.trim());
+  const match = value.trim().match(BYTE_RANGE);
   if (!match) return null;
   const [, startText, endText] = match;
   if (!startText) {
@@ -345,7 +345,7 @@ async function serveApp(request: Request, env: Env, pathname: string): Promise<R
   const filePath = segments.length === 0 ? 'index.html' : `${segments.join('/')}${isDirectory ? '/index.html' : ''}`;
   const key = `apps/${id}/${filePath}`;
   const rangeHeader = request.method === 'GET' ? request.headers.get('range') : null;
-  const rangeMatch = rangeHeader === null ? null : BYTE_RANGE.exec(rangeHeader.trim());
+  const rangeMatch = rangeHeader === null ? null : rangeHeader.trim().match(BYTE_RANGE);
   const hasRange = rangeMatch !== null && Boolean(rangeMatch[1] || rangeMatch[2]);
   let rangeResult: ReturnType<typeof parseRange> = null;
   let object: R2ObjectLike | null;
