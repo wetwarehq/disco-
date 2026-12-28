@@ -1260,6 +1260,10 @@ export async function runEventsCommand(
   }
 
   if (plan.action === 'create') {
+    const inviteEmails = new Set<string>(plan.inviteEmails ?? []);
+    if (inviteEmails.size > 0 && plan.inviteMessage && plan.inviteMessage.length > 200) {
+      throw new LumaResolveError('Invite message must be at most 200 characters.');
+    }
     const joinedDescription = buildJoinedDescription(plan.description, scrapedPeople);
     const event = await deps.luma.createEvent({
       name: plan.name,
@@ -1272,8 +1276,6 @@ export async function runEventsCommand(
       visibility: plan.visibility,
       maxCapacity: plan.maxCapacity,
     });
-
-    const inviteEmails = new Set<string>(plan.inviteEmails ?? []);
 
     let invited = 0;
     let skipped: LumaSkippedGuest[] = [];
@@ -1314,6 +1316,10 @@ export async function runEventsCommand(
   }
 
   if (plan.action === 'update') {
+    const inviteEmails = new Set<string>(plan.inviteEmails ?? []);
+    if (inviteEmails.size > 0 && plan.inviteMessage && plan.inviteMessage.length > 200) {
+      throw new LumaResolveError('Invite message must be at most 200 characters.');
+    }
     let baseDescription = plan.description;
     if (baseDescription === undefined && scrapedPeople.length > 0) {
       const existing = await deps.luma.getEvent(plan.event);
@@ -1350,7 +1356,6 @@ export async function runEventsCommand(
         })
       : await deps.luma.getEvent(plan.event);
 
-    const inviteEmails = new Set<string>(plan.inviteEmails ?? []);
     let invited = 0;
     let skipped: LumaSkippedGuest[] = [];
     const invitedSet = new Set<string>();
