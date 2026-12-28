@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   ActionRowBuilder,
   ApplicationFlagsBitField,
@@ -30,7 +29,6 @@ import type { Envelope } from '../envelope.js';
 import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
-import type { RollInput, RollMedium, RollStyle } from '../tools/roll.js';
 import { qualitativeChoiceLabel } from '../tools/roll-glossaries.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
@@ -73,7 +71,7 @@ import {
 import { formatDirectorEmbedSummary } from '../tools/roll-director.js';
 import type { ParseResult } from '../tools/parse.js';
 import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } from '../tools/parse-run.js';
-import type { VideoInput, VideoResult } from '../tools/video.js';
+import type { VideoInput, VideoResult, VideoStyle } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import type { ExploreThread, PromptBookMedium, Queue } from '../queue/queue.js';
@@ -84,7 +82,6 @@ import { prettifyOutgoing } from './prettify.js';
 import {
   imageCommand,
   registerCommands,
-  rollCommand,
   rollStoryCommand,
   slashEnvelope,
   stripMentions,
@@ -140,96 +137,6 @@ type RollMessagePayload = {
   files?: { attachment: Buffer; name: string }[];
   embeds?: EmbedBuilder[];
 };
-
-const ROLL_IMAGE_FALLBACK = 'water could not read a moving body; rolled images only.';
-const ROLL_SELECTOR_TTL_MS = 15 * 60 * 1000;
-
-export type RollStyleFamily = 'anime' | 'film';
-export type RollFilmVariant = 'photoreal' | 'pseudoreal';
-
-export interface RollSelectorState {
-  id: string;
-  readerId: string;
-  channelId?: string;
-  scene?: string;
-  imageUrl?: string;
-  count: number;
-  styleFamily: RollStyleFamily;
-  filmVariant: RollFilmVariant;
-  medium: RollMedium;
-  busy: boolean;
-  lastActivity: number;
-  expiry?: ReturnType<typeof setTimeout>;
-}
-
-export function resolveRollStyle(state: Pick<RollSelectorState, 'styleFamily' | 'filmVariant'>): RollStyle {
-  return state.styleFamily === 'anime' ? 'anime' : state.filmVariant;
-}
-
-export function rollSelectorPayload(
-  state: Pick<RollSelectorState, 'id' | 'scene' | 'imageUrl' | 'count' | 'styleFamily' | 'filmVariant' | 'medium'>,
-): RollMessagePayload {
-  const styleLabel =
-    state.styleFamily === 'anime' ? 'anime' : `film (${state.filmVariant})`;
-  const preview = state.scene
-    ? state.scene.replace(/\s+/g, ' ').trim().slice(0, 140)
-    : state.imageUrl
-      ? 'image attached'
-      : 'scene';
-  const rows: ActionRowBuilder<ButtonBuilder>[] = [
-    new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`roll:sel:${state.id}:style:anime`)
-        .setLabel('Anime')
-        .setStyle(state.styleFamily === 'anime' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`roll:sel:${state.id}:style:film`)
-        .setLabel('Film')
-        .setStyle(state.styleFamily === 'film' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-    ),
-  ];
-  if (state.styleFamily === 'film') {
-    rows.push(
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder()
-          .setCustomId(`roll:sel:${state.id}:film:photoreal`)
-          .setLabel('Photoreal')
-          .setStyle(state.filmVariant === 'photoreal' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-        new ButtonBuilder()
-          .setCustomId(`roll:sel:${state.id}:film:pseudoreal`)
-          .setLabel('Pseudoreal')
-          .setStyle(state.filmVariant === 'pseudoreal' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      ),
-    );
-  }
-  rows.push(
-    new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`roll:sel:${state.id}:medium:image`)
-        .setLabel('Image')
-        .setStyle(state.medium === 'image' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`roll:sel:${state.id}:medium:video`)
-        .setLabel('Video')
-        .setStyle(state.medium === 'video' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-    ),
-    new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`roll:sel:${state.id}:go`)
-        .setLabel('Roll')
-        .setStyle(ButtonStyle.Success),
-      new ButtonBuilder()
-        .setCustomId(`roll:sel:${state.id}:cancel`)
-        .setLabel('Cancel')
-        .setStyle(ButtonStyle.Secondary),
-    ),
-  );
-  return {
-    content: `**Roll** — \`style: ${styleLabel}\` · \`output: ${state.medium}\` · \`count: ${state.count}\`\n> ${preview}`,
-    allowedMentions: { parse: [] },
-    components: rows,
-  };
-}
 
 function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
   return [
@@ -372,30 +279,8 @@ function truncateScreenplay(text: string, maxLength: number): string {
 export function rollBeatPayload(sessionId: string, beat: RollBeat): RollMessagePayload {
   const opening = '```fountain\n';
   const closing = '\n```';
-  const prompts = beat.prompts.slice(0, 8);
-  const shotHeading = prompts.length ? '\n\n**Shot list**\n' : '';
-  const separatorLength = Math.max(0, prompts.length - 1);
-  const promptLineBudget = prompts.length
-    ? Math.floor(
-        (2000 - opening.length - closing.length - shotHeading.length - separatorLength - '(…)\n'.length) /
-          prompts.length,
-      )
-    : 0;
-  const promptLines = prompts
-    .map((prompt) => {
-      const normalized = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
-      const available = Math.max(0, promptLineBudget - 2);
-      const text =
-        normalized.length > available
-          ? `${normalized.slice(0, Math.max(0, available - 1))}…`
-          : normalized;
-      return `\`${text}\``;
-    })
-    .join('\n');
-  const shotList = promptLines ? `${shotHeading}${promptLines}` : '';
-  const screenplayBudget = 2000 - opening.length - closing.length - shotList.length;
-  const screenplay = truncateScreenplay(beat.incipit, screenplayBudget);
-  const content = `${opening}${screenplay}${closing}${shotList}`;
+  const screenplay = truncateScreenplay(beat.incipit, 2000 - opening.length - closing.length);
+  const content = `${opening}${screenplay}${closing}`;
   const embed = new EmbedBuilder()
     .setTitle(`SCENE ${beat.index} — ${beat.sceneSlug}`)
     .setColor(0xc9a227)
@@ -607,7 +492,6 @@ export class BotClient {
   private rollCooldowns = new Map<string, number>();
   private rollsInFlight = new Set<string>();
   private rollModalOrigins = new Map<string, { message: Message; readerId: string; ephemeral: boolean }>();
-  private rollSelectors = new Map<string, RollSelectorState>();
   private rollSessionEndUnsubscribe?: () => void;
   private personaWebhooks = new Map<string, Webhook>();
   private personaWebhookLoads = new Map<string, Promise<Webhook>>();
@@ -630,7 +514,6 @@ export class BotClient {
     private speech: SpeechConfig | null = null,
     private onError: (err: unknown) => void = () => {},
     private appsUrl = 'https://apps.getwetware.xyz',
-    private roll: ((input: RollInput) => Promise<string[]>) | null = null,
     private video: ((input: VideoInput) => Promise<VideoResult>) | null = null,
     private image: ((input: ImageInput) => Promise<ImageResult>) | null = null,
     private publishVideo: ((bytes: Buffer) => Promise<{ id: string; url: string }>) | null = null,
@@ -663,7 +546,13 @@ export class BotClient {
     > | null = null,
     private routesWithoutMention: (e: Envelope) => boolean = () => false,
     private createPromptBook: ((
-      input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle; medium?: PromptBookMedium },
+      input: {
+        bot: string;
+        channelId: string;
+        prompts: string[];
+        style: ImageStyle | VideoStyle;
+        medium?: PromptBookMedium;
+      },
     ) => Promise<{ id: string; url: string }>) | null = null,
     private analyse: ((input: AnalyseInput, opts?: AnalyseRunOptions) => Promise<PublishedNotebook>) | null = null,
     private wallet: WalletService | null = null,
@@ -745,19 +634,13 @@ export class BotClient {
         const storyText = mentioned ? rollStoryCommand(m.content) : null;
         if (storyText !== null) {
           if (!m.channel.isSendable()) return;
-          const scene = storyText.trim() || undefined;
-          const image = [...m.attachments.values()].find(
-            (attachment) =>
-              attachment.contentType?.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.name),
-          );
+          const scene = storyText.trim();
           const send = (payload: RollMessagePayload) => m.channel.send(payload);
-          if (!scene && !image) {
-            void send({ content: 'Give me a scene or image to roll.', allowedMentions: { parse: [] } });
+          if (!scene) {
+            void send({ content: 'Give me a scene to roll.', allowedMentions: { parse: [] } });
             return;
           }
-          void this.runRollGuard(m.author.id, () =>
-            this.startRollStory(send, m.author.id, scene, 3, image?.url, m.channelId),
-          )
+          void this.runRollGuard(m.author.id, () => this.startRollStory(send, m.author.id, scene))
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
                 await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
@@ -765,27 +648,6 @@ export class BotClient {
             })
             .catch((error) => log('roll story failed', { bot: this.bot.name, error: errorMessage(error) }));
           return;
-        }
-        const rollText = mentioned ? rollCommand(m.content) : null;
-        if (rollText !== null) {
-          if (!m.channel.isSendable()) return;
-          const image = [...m.attachments.values()].find(
-            (attachment) =>
-              attachment.contentType?.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.name),
-          );
-          const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
-          const text = rollText.trim() || undefined;
-          const imageUrl = image?.url;
-          const onRollError = (error: unknown) =>
-            log('roll-images delivery failed', { bot: this.bot.name, error: errorMessage(error) });
-          if ((!text && !imageUrl) || !this.roll) {
-            return void this.rollMessage(say, text, imageUrl, 8, m.channelId).catch(onRollError);
-          }
-          return void this.runRollGuard(m.author.id, () => this.rollMessage(say, text, imageUrl, 8, m.channelId))
-            .then(async (retryAfter) => {
-              if (retryAfter !== null) await say(rollBlockedMessage(retryAfter));
-            })
-            .catch(onRollError);
         }
         const videoInput = mentioned ? videoCommand(m.content) : null;
         if (videoInput !== null) {
@@ -841,19 +703,13 @@ export class BotClient {
         const storyText = rollStoryCommand(text);
         if (storyText !== null) {
           if (!m.channel.isSendable()) return;
-          const scene = storyText.trim() || undefined;
-          const image = [...m.attachments.values()].find(
-            (attachment) =>
-              attachment.contentType?.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.name),
-          );
+          const scene = storyText.trim();
           const send = (payload: RollMessagePayload) => m.channel.send(payload);
-          if (!scene && !image) {
-            void send({ content: 'Give me a scene or image to roll.', allowedMentions: { parse: [] } });
+          if (!scene) {
+            void send({ content: 'Give me a scene to roll.', allowedMentions: { parse: [] } });
             return;
           }
-          void this.runRollGuard(m.author.id, () =>
-            this.startRollStory(send, m.author.id, scene, 3, image?.url, m.channelId),
-          )
+          void this.runRollGuard(m.author.id, () => this.startRollStory(send, m.author.id, scene))
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
                 await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
@@ -1172,7 +1028,7 @@ export class BotClient {
                 log('roll voice text send failed', { bot: this.bot.name, error: errorMessage(error) }),
             );
           };
-          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene, 3, undefined, channel.id))
+          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene))
             .then(async (retryAfter) => {
               if (retryAfter !== null) {
                 await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
@@ -1197,248 +1053,36 @@ export class BotClient {
     await say(`Listening in **${channel.name}**. Say my name if others are in the call. Tell me \`leave\` when done.`);
   }
 
-  private async rollMessage(
-    say: (content: string) => Promise<unknown>,
-    text?: string,
-    imageUrl?: string,
-    count = 8,
-    channelId?: string,
-    style?: RollStyle,
-    medium?: RollMedium,
-  ): Promise<void> {
-    if (!text && !imageUrl) return void (await say('Give me text or an image to roll.'));
-    if (!this.roll) {
-      const message = 'OPENROUTER_API_KEY is unavailable.';
-      log('roll-images failed', { bot: this.bot.name, error: message });
-      return void (await say(`roll-images failed: ${message}`));
-    }
-    const resolvedStyle: RollStyle = style ?? 'anime';
-    const resolvedMedium: RollMedium = medium ?? 'image';
-    let prompts: string[];
-    try {
-      prompts = await this.roll({
-        text,
-        imageUrl,
-        count,
-        ...(style ? { style } : {}),
-        ...(medium ? { medium } : {}),
-      });
-    } catch (error) {
-      const message = errorMessage(error);
-      log('roll-images failed', { bot: this.bot.name, error: message });
-      return void (await say(`roll-images failed: ${message}`));
-    }
-    await say(`Rolled ${prompts.length} ${resolvedMedium === 'video' ? 'video' : 'Midjourney'} prompts:`);
-    for (const prompt of prompts) {
-      const oneLine = prompt.replace(/[\r\n]+/g, ' ').replace(/`/g, 'ˋ');
-      await say(`\`${oneLine}\``);
-    }
-    if (channelId) await this.publishPromptActivity(channelId, prompts, resolvedStyle, resolvedMedium);
-  }
-
   private async startRollStory(
     send: (payload: RollMessagePayload) => Promise<unknown>,
     readerId: string,
     scene: string | undefined,
-    count: number,
-    imageUrl?: string,
-    channelId?: string,
-    options?: { style?: RollStyle; medium?: RollMedium },
   ): Promise<void> {
     const say = (content: string) => send({ content, allowedMentions: { parse: [] } });
     if (!scene) {
-      if (!imageUrl) {
-        await say('Give me a scene or image to roll.');
-        return;
-      }
-      await say(ROLL_IMAGE_FALLBACK);
-      await this.rollMessage(say, undefined, imageUrl, count, channelId, options?.style, options?.medium);
+      await say('Give me a scene to roll.');
       return;
     }
     if (!this.rollStory) {
       await say('The water roll is unavailable.');
       return;
     }
-    const result = options
-      ? await this.rollStory.start(readerId, scene, count, options)
-      : await this.rollStory.start(readerId, scene, count);
+    const result = await this.rollStory.start(readerId, scene);
     if (result.status === 'staging') {
       await send(rollStagePayload(result.sessionId, result.concept, result.stagings));
       return;
     }
     if (result.status === 'no-dynamic-body') {
-      await say(ROLL_IMAGE_FALLBACK);
-      await this.rollMessage(say, scene, imageUrl, count, channelId, options?.style, options?.medium);
+      await say('Nothing in that scene moves; describe something in motion.');
       return;
     }
     await send(rollBeatPayload(result.sessionId, result.beat));
     if (result.closing) {
       await send(rollClosingPayload(result.closing));
-      if (channelId) {
-        await this.publishPromptActivity(
-          channelId,
-          result.closing.prompts ?? [],
-          result.closing.style ?? options?.style ?? 'photoreal',
-          result.closing.medium ?? options?.medium ?? 'image',
-        );
-      }
-    }
-  }
-
-  private createRollSelector(input: {
-    readerId: string;
-    channelId?: string;
-    scene?: string;
-    imageUrl?: string;
-    count: number;
-  }): RollSelectorState {
-    const now = Date.now();
-    for (const [id, existing] of this.rollSelectors) {
-      if (now - existing.lastActivity >= ROLL_SELECTOR_TTL_MS) this.removeRollSelector(id);
-    }
-    const state: RollSelectorState = {
-      id: randomUUID(),
-      readerId: input.readerId,
-      channelId: input.channelId,
-      scene: input.scene,
-      imageUrl: input.imageUrl,
-      count: input.count,
-      styleFamily: input.scene ? 'film' : 'anime',
-      filmVariant: 'photoreal',
-      medium: 'image',
-      busy: false,
-      lastActivity: now,
-    };
-    this.rollSelectors.set(state.id, state);
-    this.refreshRollSelectorExpiry(state);
-    return state;
-  }
-
-  private refreshRollSelectorExpiry(state: RollSelectorState): void {
-    if (state.expiry) clearTimeout(state.expiry);
-    state.expiry = setTimeout(() => {
-      if (Date.now() - state.lastActivity >= ROLL_SELECTOR_TTL_MS) this.removeRollSelector(state.id);
-      else this.refreshRollSelectorExpiry(state);
-    }, ROLL_SELECTOR_TTL_MS);
-    state.expiry.unref?.();
-  }
-
-  private removeRollSelector(id: string): void {
-    const state = this.rollSelectors.get(id);
-    if (!state) return;
-    if (state.expiry) clearTimeout(state.expiry);
-    this.rollSelectors.delete(id);
-  }
-
-  private async handleRollSelectorButton(interaction: ButtonInteraction): Promise<void> {
-    const match =
-      /^roll:sel:([a-zA-Z0-9-]{1,64}):(style:anime|style:film|film:photoreal|film:pseudoreal|medium:image|medium:video|go|cancel)$/.exec(
-        interaction.customId,
-      );
-    if (!match) {
-      await interaction.reply({
-        content: 'This roll selector has expired.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    const selectorId = match[1]!;
-    const action = match[2]!;
-    const state = this.rollSelectors.get(selectorId);
-    if (!state || Date.now() - state.lastActivity >= ROLL_SELECTOR_TTL_MS) {
-      this.removeRollSelector(selectorId);
-      await interaction.reply({
-        content: 'This roll selector has expired.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (state.readerId !== interaction.user.id) {
-      await interaction.reply({
-        content: 'Only the Reader can choose.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (state.busy) {
-      await interaction.reply({
-        content: 'This roll is already starting.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    state.lastActivity = Date.now();
-    this.refreshRollSelectorExpiry(state);
-
-    if (action === 'style:anime') {
-      state.styleFamily = 'anime';
-      await interaction.update(rollSelectorPayload(state));
-      return;
-    }
-    if (action === 'style:film') {
-      state.styleFamily = 'film';
-      await interaction.update(rollSelectorPayload(state));
-      return;
-    }
-    if (action === 'film:photoreal' || action === 'film:pseudoreal') {
-      state.styleFamily = 'film';
-      state.filmVariant = action === 'film:photoreal' ? 'photoreal' : 'pseudoreal';
-      await interaction.update(rollSelectorPayload(state));
-      return;
-    }
-    if (action === 'medium:image' || action === 'medium:video') {
-      state.medium = action === 'medium:image' ? 'image' : 'video';
-      await interaction.update(rollSelectorPayload(state));
-      return;
-    }
-    if (action === 'cancel') {
-      this.removeRollSelector(selectorId);
-      await interaction.update({
-        content: 'Roll cancelled.',
-        components: [],
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-
-    const retryAfter = await this.runRollGuard(interaction.user.id, async () => {
-      state.busy = true;
-      this.removeRollSelector(selectorId);
-      await interaction.update({ components: disabledRollButtons(interaction) });
-      const ephemeral = interaction.message.flags.has(MessageFlags.Ephemeral);
-      const send = (payload: RollMessagePayload) =>
-        interaction.followUp({
-          ...payload,
-          ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
-        });
-      await this.startRollStory(
-        send,
-        interaction.user.id,
-        state.scene,
-        state.count,
-        state.imageUrl,
-        state.channelId ?? interaction.channelId,
-        { style: resolveRollStyle(state), medium: state.medium },
-      );
-    });
-    if (retryAfter !== null) {
-      await interaction.reply({
-        content: rollBlockedMessage(retryAfter),
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
     }
   }
 
   private async handleRollButton(interaction: ButtonInteraction): Promise<void> {
-    if (interaction.customId.startsWith('roll:sel:')) {
-      await this.handleRollSelectorButton(interaction);
-      return;
-    }
     const match = /^roll:([a-zA-Z0-9-]{1,64}):(stop|auto|take|stage:\d+|[0-7])$/.exec(interaction.customId);
     if (!match) {
       await interaction.reply({
@@ -1521,27 +1165,11 @@ export class BotClient {
       }
       if (result.status === 'closed') {
         await send(rollClosingPayload(result.closing));
-        if (interaction.channelId) {
-          await this.publishPromptActivity(
-            interaction.channelId,
-            result.closing.prompts ?? [],
-            result.closing.style ?? 'photoreal',
-            result.closing.medium ?? 'image',
-          );
-        }
         return;
       }
       await send(rollBeatPayload(match[1]!, result.beat));
       if (result.closing) {
         await send(rollClosingPayload(result.closing));
-        if (interaction.channelId) {
-          await this.publishPromptActivity(
-            interaction.channelId,
-            result.closing.prompts ?? [],
-            result.closing.style ?? 'photoreal',
-            result.closing.medium ?? 'image',
-          );
-        }
       }
     } catch (error) {
       log('roll choice failed', { bot: this.bot.name, error: errorMessage(error) });
@@ -1644,14 +1272,6 @@ export class BotClient {
         currentMessage = (await send(payload)) as Message;
         if (update.closing) {
           await send(rollClosingPayload(update.closing));
-          if (interaction.channelId) {
-            await this.publishPromptActivity(
-              interaction.channelId,
-              update.closing.prompts ?? [],
-              update.closing.style ?? 'photoreal',
-              update.closing.medium ?? 'image',
-            );
-          }
         }
         return;
       }
@@ -2794,25 +2414,33 @@ export class BotClient {
     }
 
     if (interaction.commandName === 'roll') {
-      const scene = interaction.options.getString('scene')?.trim() || undefined;
-      const attachment = interaction.options.getAttachment('image');
-      const count = interaction.options.getInteger('count') ?? 3;
-      if (!scene && !attachment) {
+      const scene = interaction.options.getString('scene')?.trim() ?? '';
+      if (!scene) {
         await interaction.reply({
-          content: 'Give me a scene or image to roll.',
+          content: 'Give me a scene to roll.',
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
         });
         return;
       }
-      const selector = this.createRollSelector({
-        readerId: interaction.user.id,
-        channelId: interaction.channelId,
-        scene,
-        imageUrl: attachment?.url,
-        count,
-      });
-      await interaction.reply(rollSelectorPayload(selector));
+      await interaction.deferReply();
+      let initial = true;
+      const send = (payload: RollMessagePayload) => {
+        if (initial) {
+          initial = false;
+          return interaction.editReply(payload);
+        }
+        return interaction.followUp(payload);
+      };
+      const retryAfter = await this.runRollGuard(interaction.user.id, () =>
+        this.startRollStory(send, interaction.user.id, scene),
+      );
+      if (retryAfter !== null) {
+        await interaction.editReply({
+          content: rollBlockedMessage(retryAfter),
+          allowedMentions: { parse: [] },
+        });
+      }
       return;
     }
 
@@ -4233,7 +3861,7 @@ export class BotClient {
   private async publishPromptActivity(
     channelId: string,
     prompts: string[],
-    style: ImageStyle,
+    style: ImageStyle | VideoStyle,
     medium: PromptBookMedium = 'image',
   ): Promise<void> {
     const uniquePrompts = [...new Set(prompts.map((prompt) => prompt.trim()).filter(Boolean))].slice(0, 40);
@@ -4403,7 +4031,6 @@ export class BotClient {
 
   destroy(): Promise<void> {
     for (const s of this.voice.values()) s.leave();
-    for (const id of [...this.rollSelectors.keys()]) this.removeRollSelector(id);
     this.rollSessionEndUnsubscribe?.();
     this.rollSessionEndUnsubscribe = undefined;
     return this.client.destroy();

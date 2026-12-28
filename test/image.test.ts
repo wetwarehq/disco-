@@ -30,19 +30,15 @@ describe('Midjourney image prompts', () => {
     expect(midjourneyFlags(style, aspectRatio)).toBe(expected);
   });
 
-  it('defines pseudoreal as a photoreal image with an ordinary impossible event', async () => {
+  it('falls back to photoreal when the producer returns pseudoreal', async () => {
     const fetchFn = mockFetch(producerResponse({ style: 'pseudoreal', prompt: 'a floating apple', aspect_ratio: '3:2' }));
-    await makeImage({ text: 'a floating apple', style: 'pseudoreal' }, {
-      apiKey: 'test-key',
-      producerModel: 'producer',
-      fetchFn,
-    });
-    const body = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)) as {
-      messages: { content: string }[];
-    };
-    expect(body.messages[0]?.content).toContain(
-      'pseudoreal (looks like a real photograph or film still, but captures one impossible event as if it were ordinary: real lenses, light, physics and textures; never CGI, 3D render, painterly or game-like)',
-    );
+    await expect(
+      makeImage({ text: 'a floating apple' }, {
+        apiKey: 'test-key',
+        producerModel: 'producer',
+        fetchFn,
+      }),
+    ).resolves.toEqual({ style: 'photoreal', prompt: 'a floating apple --ar 3:2 --raw' });
   });
 
   it('lets an explicit input style override the producer style', async () => {
@@ -126,7 +122,7 @@ describe('Midjourney image prompts', () => {
 
   it('passes through 9:16, collapses newlines, sanitizes backticks, and makes one producer request', async () => {
     const fetchFn = mockFetch(
-      producerResponse({ style: 'pseudoreal', prompt: 'a `glass` fox\nunder moonlight', aspect_ratio: '9:16' }),
+      producerResponse({ style: 'photoreal', prompt: 'a `glass` fox\nunder moonlight', aspect_ratio: '9:16' }),
     );
 
     const result = await makeImage(
@@ -135,7 +131,7 @@ describe('Midjourney image prompts', () => {
     );
 
     expect(result).toEqual({
-      style: 'pseudoreal',
+      style: 'photoreal',
       prompt: 'a ˋglassˋ fox under moonlight --ar 9:16 --raw',
     });
     expect(producerUserMessage(fetchFn)).toBe('vertical fox');
