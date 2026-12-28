@@ -469,7 +469,17 @@ describe('roll story sessions', () => {
       const result = await roll.start('reader', 'concept');
 
       expect(result.status).toBe('staging');
-      expect(stage).toHaveBeenCalledWith('concept', stageVocabulary);
+      expect(stage).toHaveBeenCalledWith(
+        'concept',
+        stageVocabulary,
+        expect.arrayContaining([
+          expect.objectContaining({
+            index: 0,
+            categorical: expect.objectContaining({ archetype: expect.any(String) }),
+            quantitative: expect.objectContaining({ mass_scale: expect.any(Number) }),
+          }),
+        ]),
+      );
       if (result.status === 'staging') {
         expect(roll.trace(result.sessionId)?.[0]).toMatchObject({
           kind: 'stage',
@@ -560,9 +570,9 @@ describe('roll story sessions', () => {
     expect(result.status).toBe('staging');
     expect(repair).toHaveBeenCalledTimes(3);
     if (result.status === 'staging') {
-      expect(result.stagings.map((staging) => [staging.physics, staging.repaired])).toEqual([
-        ['physics-0', false],
-        ['fixed-1', true],
+      expect(result.stagings.map((staging) => [staging.physics, staging.repaired, staging.director_slot])).toEqual([
+        ['physics-0', false, 0],
+        ['fixed-1', true, 1],
       ]);
     }
   });
@@ -753,9 +763,11 @@ describe('roll story sessions', () => {
     if (started.status !== 'started') return;
     expect(started.beat.chapter).toBe(`You read the scene. It was worth 0 bits. The engine wrote universe ${started.beat.universe_id.slice(7, 19)}.`);
     expect(started.beat.prompts).toHaveLength(3);
-    expect(started.beat.prompts[0]).toBe(
-      'cinematic film still, wide launch, a 2 kg copper ball, wooden floor, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field --ar 239:100 --raw',
+    expect(started.beat.director).toBeDefined();
+    expect(started.beat.prompts[0]).toContain(
+      'cinematic film still, launch, a 2 kg copper ball, wooden floor,',
     );
+    expect(started.beat.prompts[0]).toMatch(/--ar 239:100 --raw --s \d+ --c \d+$/);
     expect(started.beat.bits).toBe(0);
     expect(started.beat.totalBits).toBe(0);
 
@@ -785,7 +797,57 @@ describe('roll story sessions', () => {
     const started = await roll.start('reader', 'A ball moves.', 2);
     if (started.status !== 'started') throw new Error('expected a started session');
     expect(started.beat.prompts).toHaveLength(2);
-    expect(started.beat.prompts).toEqual(shotPromptsFor(await makeWater()({ scene: 'A ball moves.', rewrites: [] }), 2));
+    expect(started.beat.prompts).toEqual(
+      shotPromptsFor(
+        await makeWater()({ scene: 'A ball moves.', rewrites: [] }),
+        2,
+        undefined,
+        'photoreal',
+        'image',
+        started.beat.director,
+      ),
+    );
+  });
+
+  it('initialises a deterministic Sobol Director on each Scene Init and logs zero-bit trace events', async () => {
+    const rollA = service();
+    const rollB = service();
+    const a1 = await rollA.start('reader', 'A ball moves.', 3, { directorSeed: 'fixed-seed-01' });
+    const b1 = await rollB.start('reader', 'A ball moves.', 3, { directorSeed: 'fixed-seed-01' });
+    if (a1.status !== 'started' || b1.status !== 'started') throw new Error('expected started sessions');
+
+    expect(a1.beat.director).toEqual(b1.beat.director);
+    expect(a1.beat.prompts).toEqual(b1.beat.prompts);
+
+    const a2 = await rollA.choose(a1.sessionId, 'reader', 0);
+    if (a2.status !== 'beat') throw new Error('expected beat');
+    expect(a2.beat.director?.sceneIndex).toBe(1);
+    expect(a2.beat.director?.sobolStartIndex).toBeGreaterThan(a1.beat.director!.sobolStartIndex);
+    expect(a2.beat.director?.scene.point).not.toEqual(a1.beat.director?.scene.point);
+
+    const directorEvents = rollA.trace(a1.sessionId)?.filter((event) => event.kind === 'director') ?? [];
+    expect(directorEvents).toHaveLength(2);
+    expect(directorEvents[0]).toMatchObject({ kind: 'director', world: 'machine', bits: 0 });
+    expect(directorEvents[1]).toMatchObject({ kind: 'director', world: 'machine', bits: 0 });
+
+    const staticDirector = {
+      ...a1.beat.director!,
+      shots: a1.beat.director!.shots.map((shot) => ({
+        ...shot,
+        categorical: { ...shot.categorical, camera_motion: 'static tripod' },
+      })),
+    };
+    const videoPrompts = shotPromptsFor(
+      await makeWater()({ scene: 'A ball moves.', rewrites: [] }),
+      2,
+      undefined,
+      'photoreal',
+      'video',
+      staticDirector,
+    );
+    expect(videoPrompts[1]).toContain('static tripod');
+    expect(videoPrompts[1]).not.toContain('crane up');
+    expect(videoPrompts[1]).not.toContain('natural camera movement');
   });
 
   it('closes sessions with a screenplay export and JSONL trace', async () => {
