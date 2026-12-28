@@ -383,6 +383,9 @@ describe('MLIR prettify and fleet config', () => {
       { improve: { intervalMinutes: 0 } },
       { improve: { intervalMinutes: 35_792 } },
       { improve: { cooldownMinutes: -1 } },
+      { improve: { stallTicks: 1 } },
+      { improve: { velocityWindowTicks: 1 } },
+      { improve: { velocityWindowTicks: 2 } },
       { improve: { stallTicks: 7, velocityWindowTicks: 6 } },
       { recurse: { source: 'unknown' } },
     ];

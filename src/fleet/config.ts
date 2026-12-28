@@ -507,11 +507,12 @@ export function parseFleet(raw: unknown): FleetConfig {
       throw new Error(`fleet: "integrations.improve.${key}" must be a non-negative integer`);
     }
   }
-  if (
-    improveIntegration?.stallTicks !== undefined &&
-    improveIntegration.velocityWindowTicks !== undefined &&
-    improveIntegration.stallTicks > improveIntegration.velocityWindowTicks
-  ) {
+  const velocityWindowTicks = improveIntegration?.velocityWindowTicks ?? 6;
+  const stallTicks = improveIntegration?.stallTicks ?? 3;
+  if (stallTicks < 2) {
+    throw new Error('fleet: "integrations.improve.stallTicks" must be at least 2');
+  }
+  if (stallTicks > velocityWindowTicks) {
     throw new Error('fleet: "integrations.improve.stallTicks" must not exceed velocityWindowTicks');
   }
   for (const key of ['maxFiles', 'maxFileBytes'] as const) {
