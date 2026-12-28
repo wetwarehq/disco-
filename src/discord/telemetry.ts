@@ -41,6 +41,35 @@ export function rollThinking(random: () => number = Math.random): TelemetryStep 
   };
 }
 
+export function isThinkingStep(step: TelemetryStep): boolean {
+  return THINKING_SHEET.includes(step.verb) && SCIFI_EMOJI.includes(step.emoji);
+}
+
+export function withThinkingReroll(
+  onStatus: (step: TelemetryStep) => void,
+  intervalMs = THINKING_ROLL_MS,
+  random: () => number = Math.random,
+): { onStatus: (step: TelemetryStep) => void; stop: () => void } {
+  let thinking = false;
+  let stopped = false;
+  const wrappedStatus = (step: TelemetryStep) => {
+    thinking = isThinkingStep(step);
+    onStatus(step);
+  };
+  const timer = setInterval(() => {
+    if (!stopped && thinking) wrappedStatus(rollThinking(random));
+  }, intervalMs);
+  timer.unref();
+  return {
+    onStatus: wrappedStatus,
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}
+
 export interface EditableMessage {
   edit(payload: { content: string; allowedMentions: { parse: [] } }): Promise<unknown>;
   delete(): Promise<unknown>;

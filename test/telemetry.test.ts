@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BotClient } from '../src/discord/gateway.js';
 import {
   formatTelemetry,
+  isThinkingStep,
   rollThinking,
   SCIFI_EMOJI,
   stepForTask,
@@ -9,6 +10,7 @@ import {
   THINKING_SHEET,
   Telemeter,
   type EditableMessage,
+  withThinkingReroll,
 } from '../src/discord/telemetry.js';
 
 describe('telemetry helpers', () => {
@@ -46,6 +48,49 @@ describe('telemetry helpers', () => {
     }
     for (const emoji of SCIFI_EMOJI) {
       expect(formatTelemetry({ emoji, verb: THINKING_SHEET[0]! })).toBe(`${emoji} ${THINKING_SHEET[0]}`);
+    }
+  });
+
+  it('recognizes only matched thinkingsheet and sci-fi emoji pairs as thinking steps', () => {
+    expect(isThinkingStep(rollThinking())).toBe(true);
+    expect(isThinkingStep({ emoji: '🧠', verb: 'Thinking' })).toBe(false);
+    expect(isThinkingStep({ emoji: '🧪', verb: 'Testing' })).toBe(false);
+  });
+
+  it('rerolls only during thinking steps and stops when requested', () => {
+    vi.useFakeTimers();
+    try {
+      const onStatus = vi.fn();
+      const reroll = withThinkingReroll(onStatus);
+
+      reroll.onStatus(rollThinking());
+      onStatus.mockClear();
+      vi.advanceTimersByTime(5000);
+      expect(onStatus).toHaveBeenCalledTimes(1);
+      expect(isThinkingStep(onStatus.mock.calls[0]![0])).toBe(true);
+      onStatus.mockClear();
+      vi.advanceTimersByTime(5000);
+      expect(onStatus).toHaveBeenCalledTimes(1);
+      expect(isThinkingStep(onStatus.mock.calls[0]![0])).toBe(true);
+
+      reroll.onStatus({ emoji: '🧪', verb: 'Testing' });
+      onStatus.mockClear();
+      vi.advanceTimersByTime(15000);
+      expect(onStatus).not.toHaveBeenCalled();
+
+      reroll.onStatus(rollThinking());
+      onStatus.mockClear();
+      vi.advanceTimersByTime(5000);
+      expect(onStatus).toHaveBeenCalledTimes(1);
+      expect(isThinkingStep(onStatus.mock.calls[0]![0])).toBe(true);
+
+      reroll.stop();
+      reroll.stop();
+      onStatus.mockClear();
+      vi.advanceTimersByTime(15000);
+      expect(onStatus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
     }
   });
 
