@@ -398,6 +398,50 @@ export const COMMANDS = [
           { name: 'deep', value: 'deep' },
         ),
     ),
+  new SlashCommandBuilder()
+    .setName('improve')
+    .setDescription('🪩 Represent & introspect source code as an MLIR lattice for recursive self-improvement')
+    .addStringOption((option) =>
+      option
+        .setName('goal')
+        .setDescription('What to introspect or improve (optional; defaults to full lattice audit)')
+        .setMaxLength(2000),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('mode')
+        .setDescription('introspect (read-only MLIR report, default) or apply (sandboxed PR)')
+        .addChoices(
+          { name: 'introspect', value: 'introspect' },
+          { name: 'apply', value: 'apply' },
+        ),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('repo')
+        .setDescription('GitHub owner/repo (defaults to wetwarehq/disco-)')
+        .setMaxLength(200),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('path')
+        .setDescription('Optional relative path prefix to focus lowering (e.g. src/tools/)')
+        .setMaxLength(200),
+    )
+    .addStringOption((option) =>
+      option
+        .setName('dialect')
+        .setDescription('Optional MLIR dialect filter for printed IR')
+        .addChoices(
+          { name: 'ts', value: 'ts' },
+          { name: 'py', value: 'py' },
+          { name: 'sh', value: 'sh' },
+          { name: 'doc', value: 'doc' },
+          { name: 'dep', value: 'dep' },
+          { name: 'call', value: 'call' },
+          { name: 'effect', value: 'effect' },
+        ),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
