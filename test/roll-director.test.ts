@@ -1,85 +1,51 @@
 import { describe, expect, it } from 'vitest';
 import {
-  SCENE_DIRECTOR_SCHEMA,
-  STAGING_DIRECTOR_SCHEMA,
-  deriveDirectorSeed,
-  formatDirectorEmbedSummary,
-  formatDirectorMidjourneyParams,
-  formatDirectorPromptCue,
-  initFallbackDirector,
-  initSceneDirector,
-  initStagingDirector,
-  mapCategorical,
-  mapQuantitative,
+  directorTraceSummary,
+  formatShotDirectorCues,
+  formatStagingDirectorBrief,
+  sampleDirectorBatch,
 } from '../src/tools/roll-director.js';
+import { CATEGORICAL_GLOSSARY, QUANTITATIVE_GLOSSARY, qualitativeChoiceLabel } from '../src/tools/roll-glossaries.js';
 
-describe('roll-director', () => {
-  it('maps quantitative axes across linear, log, and integer scales', () => {
-    expect(
-      mapQuantitative({ kind: 'quantitative', name: 'x', min: 10, max: 20, scale: 'linear', precision: 1 }, 0.5),
-    ).toBe(15);
-    expect(
-      mapQuantitative({ kind: 'quantitative', name: 'm', min: 0.25, max: 4, scale: 'log', precision: 2 }, 0.5),
-    ).toBe(1);
-    expect(
-      mapQuantitative({ kind: 'quantitative', name: 'k', min: 1, max: 4, scale: 'integer' }, 0),
-    ).toBe(1);
-    expect(
-      mapQuantitative({ kind: 'quantitative', name: 'k', min: 1, max: 4, scale: 'integer' }, 0.999999),
-    ).toBe(4);
+const SI_LEAK_RE = /\b\d+(?:\.\d+)?\s*(?:kg|m\/s|m\b|N\/m|degrees?|rad|J\b|s\b)/i;
+
+describe('Scene Generation Glossaries & Sobol Director', () => {
+  it('stratifies categorical and quantitative knobs across N=4 scene stagings', () => {
+    const batch = sampleDirectorBatch({ sessionId: 'sess-1', sceneIndex: 0, concept: 'two crates on a pier' }, 4);
+    expect(batch.samples).toHaveLength(4);
+    expect(batch.spec.dim).toBe(CATEGORICAL_GLOSSARY.length + QUANTITATIVE_GLOSSARY.length);
+
+    // 4-point Sobol net hits all 4 quartiles on every 1D marginal (including 2-category interior: 2 EXT, 2 INT)
+    const interiors = batch.samples.map((s) => s.categorical.interior!.id);
+    expect(interiors.filter((x) => x === 'EXT')).toHaveLength(2);
+    expect(interiors.filter((x) => x === 'INT')).toHaveLength(2);
+
+    // 8-entry glossaries produce 4 distinct picks in a 4-point Sobol batch
+    const lightings = new Set(batch.samples.map((s) => s.categorical.lighting!.id));
+    expect(lightings.size).toBe(4);
+    const framings = new Set(batch.samples.map((s) => s.categorical.framing!.id));
+    expect(framings.size).toBe(4);
   });
 
-  it('maps uniform and weighted categorical axes', () => {
-    const uniform = { kind: 'categorical' as const, name: 'time', categories: ['DAWN', 'DAY', 'DUSK', 'NIGHT'] };
-    expect(mapCategorical(uniform, 0)).toBe('DAWN');
-    expect(mapCategorical(uniform, 0.26)).toBe('DAY');
-    expect(mapCategorical(uniform, 0.51)).toBe('DUSK');
-    expect(mapCategorical(uniform, 0.999)).toBe('NIGHT');
-
-    const weighted = { kind: 'categorical' as const, name: 'w', categories: ['rare', 'common'], weights: [1, 9] };
-    expect(mapCategorical(weighted, 0.05)).toBe('rare');
-    expect(mapCategorical(weighted, 0.2)).toBe('common');
+  it('replays identically from the same scene context', () => {
+    const ctx = { sessionId: 'sess-42', sceneIndex: 2, universeId: 'sha256:abc', concept: 'pendulum' };
+    const b1 = sampleDirectorBatch(ctx, 4);
+    const b2 = sampleDirectorBatch(ctx, 4);
+    expect(b1.seed).toBe(b2.seed);
+    expect(b1.samples).toEqual(b2.samples);
   });
 
-  it('stratifies 4 staging slots across archetypes, times, and INT/EXT for every seed', () => {
-    for (let i = 0; i < 100; i += 1) {
-      const seed = deriveDirectorSeed(`session-${i}`, `concept-${i}`);
-      const staging = initStagingDirector({ seed, count: 4 });
-      expect(staging.schema).toBe(STAGING_DIRECTOR_SCHEMA.name);
-      expect(staging.slots).toHaveLength(4);
-
-      const archetypes = new Set(staging.slots.map((s) => s.categorical.archetype));
-      const times = new Set(staging.slots.map((s) => s.categorical.time));
-      const interiors = staging.slots.filter((s) => s.categorical.interior === 'INT').length;
-      expect(archetypes.size).toBe(4);
-      expect(times.size).toBe(4);
-      expect(interiors).toBe(2);
+  it('keeps staging briefs, shot cues, trace summaries, and choice labels free of SI physics leaks', () => {
+    const batch = sampleDirectorBatch({ sessionId: 'sess-9', sceneIndex: 1, concept: 'falling crate' }, 4);
+    for (const s of batch.samples) {
+      expect(formatStagingDirectorBrief(s)).not.toMatch(SI_LEAK_RE);
+      expect(formatShotDirectorCues(s)).not.toMatch(SI_LEAK_RE);
+      expect(JSON.stringify(directorTraceSummary(s))).not.toMatch(SI_LEAK_RE);
     }
-  });
-
-  it('advances non-overlapping Sobol indices across scenes and replays identically', () => {
-    const seed = deriveDirectorSeed('session-replay', 'A ball moves.');
-    const scene0a = initSceneDirector({ seed, sceneIndex: 0, shotCount: 3 });
-    const scene0b = initSceneDirector({ seed, sceneIndex: 0, shotCount: 3 });
-    const scene1 = initSceneDirector({ seed, sceneIndex: 1, shotCount: 3 });
-
-    expect(scene0a).toEqual(scene0b);
-    expect(scene0a.schema).toBe(SCENE_DIRECTOR_SCHEMA.name);
-    expect(scene0a.shots).toHaveLength(3);
-    expect(scene1.sobolStartIndex).toBeGreaterThan(scene0a.sobolStartIndex);
-    expect(scene1.scene.point).not.toEqual(scene0a.scene.point);
-
-    const cueImage = formatDirectorPromptCue(scene0a.shots[0]!, 'image');
-    expect(cueImage).toContain('mm lens');
-    const cueVideo = formatDirectorPromptCue(scene0a.shots[0]!, 'video');
-    expect(cueVideo).toContain('mm lens');
-    expect(formatDirectorMidjourneyParams(scene0a.shots[0]!)).toMatch(/^--s \d+ --c \d+$/);
-    expect(formatDirectorEmbedSummary(scene0a)).toContain(`sobol#${scene0a.scene.index}`);
-  });
-
-  it('produces stratified fallback director samples', () => {
-    const fallback = initFallbackDirector({ seed: deriveDirectorSeed('fb', 'koi umbrella'), count: 4 });
-    expect(fallback.samples).toHaveLength(4);
-    expect(new Set(fallback.samples.map((s) => s.index)).size).toBe(4);
+    for (const ctrl of ['angle', 'speed', 'height', 'mass', 'length', 'stiffness']) {
+      for (let i = 0; i < 4; i++) {
+        expect(qualitativeChoiceLabel(ctrl, i, 4)).not.toMatch(SI_LEAK_RE);
+      }
+    }
   });
 });

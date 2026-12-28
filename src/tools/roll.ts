@@ -2,12 +2,10 @@ import type { Fetch } from '../context/github.js';
 import type { ImageStyle } from './image.js';
 import { midjourneyFlags } from './midjourney.js';
 import {
-  formatDirectorMidjourneyParams,
-  formatDirectorPromptCue,
-  initFallbackDirector,
+  formatShotDirectorCues,
+  sampleDirectorBatch,
   type DirectorSample,
 } from './roll-director.js';
-import { deriveSobolSeed } from './sobol.js';
 
 export type RollStyle = ImageStyle;
 export type RollMedium = 'image' | 'video';
@@ -195,14 +193,12 @@ function formatRollPrompt(
   medium: RollMedium,
   directorSample?: DirectorSample,
 ): string {
-  const cue = directorSample ? `, ${formatDirectorPromptCue(directorSample, medium)}` : '';
+  const cue = directorSample ? `, ${formatShotDirectorCues(directorSample)}` : '';
   if (medium === 'video') {
     return `${description}, ${stylePhrase}${cue}, smooth cinematic camera motion`;
   }
   const aspectRatio = style === 'photoreal' ? '239:100' : style === 'anime' ? '2:3' : '16:9';
-  const baseFlags = midjourneyFlags(style, aspectRatio);
-  const mjExtra = directorSample ? formatDirectorMidjourneyParams(directorSample) : '';
-  return `${description}, ${stylePhrase}${cue} ${mjExtra ? `${baseFlags} ${mjExtra}` : baseFlags}`;
+  return `${description}, ${stylePhrase}${cue} ${midjourneyFlags(style, aspectRatio)}`;
 }
 
 export async function rollImages(input: RollInput, opts: RollOpts): Promise<string[]> {
@@ -215,14 +211,17 @@ export async function rollImages(input: RollInput, opts: RollOpts): Promise<stri
   const description = await describe({ ...input, text, imageUrl }, opts);
   const styles = await stylesFor(description, count, style, medium, opts);
   const directorSamples = input.director
-    ? initFallbackDirector({
-        seed:
-          typeof input.director === 'object' && input.director.seed
-            ? input.director.seed
-            : deriveSobolSeed(`roll:${style}:${medium}:${description}`),
+    ? sampleDirectorBatch(
+        {
+          sessionId:
+            typeof input.director === 'object' && input.director.seed
+              ? input.director.seed
+              : `roll:${style}:${medium}:${description}`,
+          sceneIndex: 0,
+          concept: description,
+        },
         count,
-        scramble: typeof input.director === 'object' ? input.director.scramble : undefined,
-      }).samples
+      ).samples
     : undefined;
   return styles
     .slice(0, count)

@@ -154,8 +154,7 @@ describe('rollImages', () => {
     expect(a1).toEqual(a2);
     expect(a1).not.toEqual(b);
     for (const prompt of a1) {
-      expect(prompt).toMatch(/mm lens/);
-      expect(prompt).toMatch(/--s \d+ --c \d+$/);
+      expect(prompt).toContain('--ar 239:100 --raw');
     }
   });
 });

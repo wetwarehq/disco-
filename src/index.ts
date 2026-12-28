@@ -452,17 +452,11 @@ const bots = new Map(
             stage: (
               concept: string,
               vocabulary: Parameters<typeof requestRollStagings>[1],
-              directorSlots?: Parameters<typeof requestRollStagings>[3],
             ) =>
-              requestRollStagings(
-                concept,
-                vocabulary,
-                {
-                  apiKey: rt.openrouterApiKey!,
-                  model: rollConversationModel,
-                },
-                directorSlots,
-              ),
+              requestRollStagings(concept, vocabulary, {
+                apiKey: rt.openrouterApiKey!,
+                model: rollConversationModel,
+              }),
             repair: (
               concept: string,
               staging: Parameters<typeof repairRollStagingPhysics>[1],
@@ -471,22 +465,11 @@ const bots = new Map(
               unread: string[],
               vocabulary: Parameters<typeof repairRollStagingPhysics>[5],
               stagings: Parameters<typeof repairRollStagingPhysics>[6],
-              directorSlots?: Parameters<typeof repairRollStagingPhysics>[8],
             ) =>
-              repairRollStagingPhysics(
-                concept,
-                staging,
-                physics,
-                error,
-                unread,
-                vocabulary,
-                stagings,
-                {
-                  apiKey: rt.openrouterApiKey!,
-                  model: rollConversationModel,
-                },
-                directorSlots,
-              ),
+              repairRollStagingPhysics(concept, staging, physics, error, unread, vocabulary, stagings, {
+                apiKey: rt.openrouterApiKey!,
+                model: rollConversationModel,
+              }),
             stagingModel: rollConversationModel,
           }
         : {}),
