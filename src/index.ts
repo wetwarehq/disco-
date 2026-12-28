@@ -1,6 +1,8 @@
 import { clipPage } from './apps/clip-page.js';
 import { TasteService } from './taste/index.js';
 import { createLimiter } from './taste/options.js';
+import { createLabeller } from './taste/alpha.js';
+import { TasteShadow } from './taste/shadow.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { WalletService } from './tools/wallet/index.js';
@@ -1103,6 +1105,9 @@ function pump(): void {
   }
 }
 
+if (rt.openrouterApiKey) {
+  new TasteShadow(taste, createLabeller({ apiKey: rt.openrouterApiKey, model: rollConversationModel }), log).start();
+}
 await Promise.all([...bots.values()].map((b) => b.login()));
 log('fleet online', { bots: [...bots.keys()] });
 const linearEventsChannelId = fleet.integrations?.linear?.eventsChannelId;

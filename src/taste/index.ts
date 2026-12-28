@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { isContradiction, toAttributes, toMask, type Mask } from './lattice.js';
+import type { TasteLoss, TasteRead } from './loss.js';
 import type { OptionCount, OptionMedium } from './options.js';
 
 export interface TasteConfig {
@@ -67,12 +69,22 @@ const SCHEMA = `
     set_id TEXT NOT NULL REFERENCES option_sets(id) ON DELETE CASCADE, user_id TEXT NOT NULL,
     position INTEGER, trains INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(set_id, user_id)
   );
+  CREATE TABLE IF NOT EXISTS labels(
+    set_id TEXT NOT NULL REFERENCES option_sets(id) ON DELETE CASCADE, position INTEGER NOT NULL,
+    attributes TEXT NOT NULL, PRIMARY KEY(set_id, position)
+  );
+  CREATE TABLE IF NOT EXISTS decisions(
+    set_id TEXT PRIMARY KEY REFERENCES option_sets(id) ON DELETE CASCADE, loss REAL NOT NULL, query REAL NOT NULL,
+    miss REAL NOT NULL, merge REAL NOT NULL, judged INTEGER NOT NULL, options INTEGER NOT NULL, probe INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS render_days(
     day TEXT NOT NULL, scope TEXT NOT NULL, renders INTEGER NOT NULL, PRIMARY KEY(day, scope)
   );
 `;
 
 export class TasteService {
+  /** Called after a set is written to disk; memory-only sets never reach it. */
+  onStored: ((id: string) => void) | null = null;
   private readonly saved: DatabaseSync;
   private readonly temporary = new DatabaseSync(':memory:');
   private readonly critics: ReadonlySet<string>;
@@ -135,6 +147,7 @@ export class TasteService {
       db.exec('ROLLBACK');
       throw error;
     }
+    if (input.persist) this.onStored?.(id);
     return this.get(id)!;
   }
 
@@ -197,6 +210,83 @@ export class TasteService {
     if (!set) return true;
     const picked = this.pickers(id);
     return [set.requesterId, ...this.critics].every((user) => user === HOOK_REQUESTER || picked.has(user));
+  }
+
+  /** Newest stored sets without labels, oldest first. */
+  unlabelled(limit: number): string[] {
+    return this.saved
+      .prepare(
+        `SELECT id FROM option_sets WHERE id NOT IN (SELECT set_id FROM labels)
+         ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(limit)
+      .map((row) => String((row as { id: unknown }).id))
+      .reverse();
+  }
+
+  /** Position 0 holds the request, the rest match the option positions. */
+  saveLabels(id: string, request: Mask, options: readonly Mask[]): void {
+    const insert = this.saved.prepare('INSERT OR REPLACE INTO labels(set_id, position, attributes) VALUES (?, ?, ?)');
+    this.saved.exec('BEGIN IMMEDIATE');
+    try {
+      [request, ...options].forEach((mask, position) => insert.run(id, position, JSON.stringify(toAttributes(mask))));
+      this.saved.exec('COMMIT');
+    } catch (error) {
+      this.saved.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Labelled reads for the same server and medium, as they stood when set `id` was made. */
+  history(id: string): { at: number; reads: TasteRead[] } {
+    const set = this.saved.prepare('SELECT rowid, * FROM option_sets WHERE id = ?').get(id) as Record<string, unknown>;
+    const at = Number(set.created_at);
+    const rows = this.saved
+      .prepare(
+        `SELECT s.id, s.created_at, l.position, l.attributes FROM option_sets s JOIN labels l ON l.set_id = s.id
+         WHERE s.medium = ? AND s.guild_id IS ? AND s.rowid <= ? ORDER BY s.rowid, l.position`,
+      )
+      .all(set.medium as string, set.guild_id as string | null, set.rowid as number) as Record<string, unknown>[];
+    const picks = new Map(
+      this.saved
+        .prepare('SELECT set_id, position FROM picks WHERE trains = 1 AND created_at <= ? ORDER BY created_at DESC')
+        .all(at)
+        .map((row) => [String(row.set_id), row.position === null ? null : Number(row.position) - 1] as const),
+    );
+    const reads = new Map<string, TasteRead>();
+    for (const row of rows) {
+      const setId = String(row.id);
+      const mask = toMask(JSON.parse(String(row.attributes)) as string[]);
+      const read = reads.get(setId);
+      if (read) read.options.push(mask);
+      else {
+        reads.set(setId, {
+          at: Number(row.created_at),
+          node: mask,
+          options: [],
+          ...(picks.has(setId) ? { picked: picks.get(setId)! } : {}),
+        });
+      }
+    }
+    return { at, reads: [...reads.values()].filter((read) => !isContradiction(read.node)) };
+  }
+
+  saveDecision(id: string, decision: TasteLoss & { options: OptionCount; probe: boolean }): void {
+    this.saved
+      .prepare(
+        `INSERT OR REPLACE INTO decisions(set_id, loss, query, miss, merge, judged, options, probe)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        decision.loss,
+        decision.query,
+        decision.miss,
+        decision.merge,
+        decision.judged,
+        decision.options,
+        decision.probe ? 1 : 0,
+      );
   }
 
   close(): void {
