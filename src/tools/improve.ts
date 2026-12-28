@@ -485,17 +485,23 @@ export class ImproveService {
           buildSummary = summary;
         },
         beforeCommit: async (tree) => {
-          const after = await this.loadLattice(tree, repo, request.pathPrefix);
-          const diff = diffLattice(
+          const preLessonAfter = await this.loadLattice(tree, repo, request.pathPrefix);
+          const preLessonDiff = diffLattice(
             planned.before.module,
             planned.before.analysis,
-            after.module,
-            after.analysis,
+            preLessonAfter.module,
+            preLessonAfter.analysis,
           );
+          const newHighTaint = preLessonDiff.newTaintFindings.filter((f) => f.severity === 'high');
+          if (preLessonDiff.newCycles.length > 0 || newHighTaint.length > 0) {
+            throw new Error(
+              `lattice regression blocked commit: ${preLessonDiff.newCycles.length} new cycle(s), ${newHighTaint.length} new high-severity taint finding(s)`,
+            );
+          }
           diffMarkdown = formatLatticeDiffMarkdown(
             planned.before.dah.rootHex,
-            after.dah.rootHex,
-            diff,
+            preLessonAfter.dah.rootHex,
+            preLessonDiff,
           );
           let lesson = '';
           if (this.deps.apiKey) {
@@ -509,8 +515,22 @@ export class ImproveService {
             } catch {}
           }
           const date = new Date().toISOString().slice(0, 10);
-          const entry = `${date} | ${slugify(goal)} | root ${planned.before.dah.rootHex.slice(0, 8)}->${after.dah.rootHex.slice(0, 8)} | ${lesson || 'Verified MLIR source lattice diff.'}`;
+          const entry = `${date} | ${slugify(goal)} | root ${planned.before.dah.rootHex.slice(0, 8)}->${preLessonAfter.dah.rootHex.slice(0, 8)} | ${lesson || 'Verified MLIR source lattice diff.'}`;
           const wrote = await appendSafeLesson(tree, 'skills/improve.md', entry);
+          if (wrote) {
+            const finalAfter = await this.loadLattice(tree, repo, request.pathPrefix);
+            const finalDiff = diffLattice(
+              planned.before.module,
+              planned.before.analysis,
+              finalAfter.module,
+              finalAfter.analysis,
+            );
+            diffMarkdown = formatLatticeDiffMarkdown(
+              planned.before.dah.rootHex,
+              finalAfter.dah.rootHex,
+              finalDiff,
+            );
+          }
           return wrote ? ['skills/improve.md'] : [];
         },
         prBody: () => diffMarkdown,
