@@ -62,7 +62,7 @@ import {
   type ReactionInfo,
 } from '../discord/emote.js';
 import { runHttpAsk, type HttpAskDeps } from './ask.js';
-import { authorized, HttpError, MAX_BODY, readJson, sendJson } from './shared.js';
+import { authorized, HttpError, MAX_BODY, readBody, sendJson } from './shared.js';
 
 type HookLinear = Pick<LinearClient, 'createIssue' | 'comment'>;
 type HookBuilds = Pick<GitHubBuilds, 'start'>;
@@ -250,6 +250,73 @@ function parseStyle(value: string | undefined, name: string): 'photoreal' | 'pse
   if (value === 'photoreal' || value === 'pseudoreal' || value === 'anime') return value;
   throw new HttpError(400, `invalid ${name}`);
 }
+
+function hookVideoReferences(value: unknown): VideoInput['references'] {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 8) throw new HttpError(400, 'references must be an array of at most 8 items');
+  const roles = new Set(['object', 'environment', 'character', 'style']);
+  return value.map((item) => {
+    const ref = record(item);
+    if (!ref) throw new HttpError(400, 'each reference must be an object');
+    const allowed = new Set(['url', 'dataUrl', 'text', 'name', 'role', 'weight']);
+    if (Object.keys(ref).some((key) => !allowed.has(key))) {
+      throw new HttpError(400, 'reference contains an unsupported field');
+    }
+    const sourceKeys = ['url', 'dataUrl', 'text'].filter((key) => Object.hasOwn(ref, key));
+    if (sourceKeys.length !== 1) throw new HttpError(400, 'reference must contain exactly one of url, dataUrl, or text');
+    const result: NonNullable<VideoInput['references']>[number] = {};
+    const source = sourceKeys[0]!;
+    const sourceValue = ref[source];
+    if (source === 'url') {
+      if (typeof sourceValue !== 'string' || sourceValue.length > 4000) throw new HttpError(400, 'reference url must be a string');
+      let parsed: URL;
+      try {
+        parsed = new URL(sourceValue);
+      } catch {
+        throw new HttpError(400, 'reference url must use https');
+      }
+      if (parsed.protocol !== 'https:') throw new HttpError(400, 'reference url must use https');
+      result.url = sourceValue;
+    } else if (source === 'dataUrl') {
+      if (
+        typeof sourceValue !== 'string' ||
+        !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]*={0,2}$/i.test(sourceValue)
+      ) {
+        throw new HttpError(400, 'reference dataUrl must be a base64 image data URL');
+      }
+      const encoded = sourceValue.slice(sourceValue.indexOf(',') + 1);
+      if (encoded.length % 4 !== 0 || Buffer.from(encoded, 'base64').toString('base64') !== encoded) {
+        throw new HttpError(400, 'reference dataUrl must be valid base64');
+      }
+      if (Buffer.from(encoded, 'base64').length > 8 * 1024 * 1024) {
+        throw new HttpError(400, 'reference dataUrl exceeds size limit');
+      }
+      result.dataUrl = sourceValue;
+    } else {
+      if (typeof sourceValue !== 'string' || !sourceValue.trim() || Buffer.byteLength(sourceValue, 'utf8') > 64 * 1024) {
+        throw new HttpError(400, 'reference text must be non-empty and at most 64 KiB');
+      }
+      result.text = sourceValue;
+    }
+    if (ref.name !== undefined) {
+      if (typeof ref.name !== 'string' || ref.name.length > 200) throw new HttpError(400, 'reference name must be a string of at most 200 characters');
+      result.name = ref.name;
+    }
+    if (ref.role !== undefined) {
+      if (typeof ref.role !== 'string' || !roles.has(ref.role)) throw new HttpError(400, 'invalid reference role');
+      result.role = ref.role as NonNullable<VideoInput['references']>[number]['role'];
+    }
+    if (ref.weight !== undefined) {
+      if (typeof ref.weight !== 'number' || !Number.isFinite(ref.weight) || ref.weight < 0 || ref.weight > 1) {
+        throw new HttpError(400, 'reference weight must be between 0 and 1');
+      }
+      result.weight = ref.weight;
+    }
+    return result;
+  });
+}
+
+const MAX_VIDEO_HOOK_BODY = 24 * 1024 * 1024;
 
 function mediaFilename(cmd: 'video', extension: string): string {
   const timestamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.\d{3}Z$/, '');
@@ -839,12 +906,18 @@ async function runCommand(
   }
 
   if (cmd === 'video') {
-    const prompt = requiredString(args, 'prompt', 8000);
+    const prompt = optionalString(args, 'prompt', 8000) ?? '';
     const style = parseStyle(optionalString(args, 'style', 32), 'style');
+    const references = hookVideoReferences(args.references);
+    if (!prompt.trim() && !references?.length) throw new HttpError(400, 'prompt or references are required');
     if (!deps.video) toolUnavailable(cmd);
     let result: VideoResult;
     try {
-      const input: VideoInput = { text: prompt, ...(style ? { style } : {}) };
+      const input: VideoInput = {
+        text: prompt,
+        ...(style ? { style } : {}),
+        ...(references ? { references } : {}),
+      };
       result = await deps.video(input);
     } catch (error) {
       return toolFailed(cmd, error);
@@ -858,6 +931,7 @@ async function runCommand(
         duration: result.duration,
         mime: 'video/mp4',
         base64: result.bytes.toString('base64'),
+        ...(result.references ? { references: result.references } : {}),
       },
       primary: `Prompt: ${result.prompt} · Model: ${result.model}`,
       media: { bytes: result.bytes, mime: 'video/mp4', filename },
@@ -1663,7 +1737,15 @@ export async function handleHookRequest(
     return;
   }
 
-  const { cmd, args, channel } = hookBody(await readJson(req, MAX_BODY));
+  const rawBody = await readBody(req, MAX_VIDEO_HOOK_BODY);
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'invalid JSON');
+  }
+  const { cmd, args, channel } = hookBody(parsedBody);
+  if (cmd !== 'video' && rawBody.length > MAX_BODY) throw new HttpError(413, 'body too large');
   if (
     ![
       'ask',

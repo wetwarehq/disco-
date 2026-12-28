@@ -26,7 +26,7 @@ import {
 } from '../src/discord/gateway.js';
 import type { PersonaConfig } from '../src/fleet/config.js';
 import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
-import type { VideoResult } from '../src/tools/video.js';
+import type { VideoInput, VideoResult } from '../src/tools/video.js';
 import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 import { LinearResolveError } from '../src/tools/linear.js';
 import { parseLinearWritePlan, type LinearIntentOp } from '../src/tools/linear-intent.js';
@@ -3267,6 +3267,77 @@ describe('deliverVideo', () => {
 
     expect(setChannelApp).toHaveBeenCalledWith('channel-1', app.id);
     expect(events).toEqual(['publish', `set:channel-1:${app.id}`, 'message', 'launch']);
+  });
+
+  it('forwards mention image attachments as video references and reports anchors in delivery', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123456' } });
+    const runVideoRequest = vi.fn(async (
+      _userId: string,
+      _input: VideoInput,
+      _channelId: string,
+      _acknowledge: () => Promise<unknown>,
+      _reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
+    ) => {});
+    const internals = client as unknown as {
+      runVideoRequest: typeof runVideoRequest;
+      deliverVideo: (channelId: string, result: VideoResult) => Promise<void>;
+    };
+    internals.runVideoRequest = runVideoRequest;
+    const attachments = new Map([
+      ['one', { url: 'https://cdn.discordapp.com/one.png', name: 'character.png', contentType: 'image/png' }],
+      ['two', { url: 'https://cdn.discordapp.com/two.jpg', name: 'object.jpg', contentType: 'image/jpeg' }],
+      ['three', { url: 'https://cdn.discordapp.com/three.webp', name: 'place.webp', contentType: 'image/webp' }],
+      ['four', { url: 'https://cdn.discordapp.com/four.gif', name: 'look.gif', contentType: 'image/gif' }],
+      ['five', { url: 'https://cdn.discordapp.com/five.png', name: 'extra.png', contentType: 'image/png' }],
+      ['other', { url: 'https://cdn.discordapp.com/file.txt', name: 'notes.txt', contentType: 'text/plain' }],
+    ]);
+    const send = vi.fn(async () => ({}));
+    vi.spyOn(client.client.channels, 'fetch').mockResolvedValue({
+      isSendable: () => true,
+      send,
+    } as never);
+    const message = {
+      id: 'video-reference-mention',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      author: { id: 'reader-1', bot: false, username: 'alice' },
+      content: '<@123456> video',
+      cleanContent: 'video',
+      system: false,
+      mentions: { has: () => true },
+      attachments,
+      reference: null,
+      channel: { isSendable: () => true, isThread: () => false },
+      reply: vi.fn(async () => ({})),
+    };
+
+    client.client.emit(Events.MessageCreate, message as never);
+    await vi.waitFor(() => expect(runVideoRequest).toHaveBeenCalledOnce());
+    const input = runVideoRequest.mock.calls[0]?.[1];
+    expect(input).toMatchObject({ text: '' });
+    expect(input?.references).toHaveLength(4);
+    expect(input?.references?.[0]).toMatchObject({
+      url: 'https://cdn.discordapp.com/one.png',
+      name: 'character.png',
+      contentType: 'image/png',
+    });
+
+    const result: VideoResult = {
+      style: 'photoreal',
+      prompt: 'A character walks into a garden.',
+      model: 'openrouter/example',
+      duration: 5,
+      bytes: Buffer.from('video'),
+      references: { count: 2, root: 'abcdef1234567890'.repeat(4), mode: 'input_references', retention: 0.8 },
+    };
+    await internals.deliverVideo('channel-1', result);
+    expect(send).toHaveBeenCalledWith({
+      content: 'Video prompt: A character walks into a garden. · Model: openrouter/example · Anchors: 2 (input_references, root abcdef123456)',
+      files: [{ attachment: result.bytes, name: 'video.mp4' }],
+      allowedMentions: { parse: [] },
+    });
   });
 });
 

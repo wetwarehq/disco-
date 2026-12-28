@@ -790,13 +790,25 @@ export class BotClient {
         const videoInput = mentioned ? videoCommand(m.content) : null;
         if (videoInput !== null) {
           if (!m.channel.isSendable()) return;
+          const references = [...m.attachments.values()]
+            .filter((attachment) => attachment.contentType?.startsWith('image/'))
+            .slice(0, 4)
+            .map((attachment) => ({
+              url: attachment.url,
+              name: attachment.name,
+              contentType: attachment.contentType ?? undefined,
+            }));
+          const input: VideoInput = {
+            ...videoInput,
+            ...(references.length ? { references } : {}),
+          };
           const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
           const acknowledge = () =>
             m.reply({
-              content: `Producing ${videoInput.style ?? 'auto'} video…`,
+              content: `Producing ${input.style ?? 'auto'} video…`,
               allowedMentions: { parse: [] },
             });
-          return void this.runVideoRequest(m.author.id, videoInput, m.channelId, acknowledge, reply).catch(this.onError);
+          return void this.runVideoRequest(m.author.id, input, m.channelId, acknowledge, reply).catch(this.onError);
         }
         const imageInput = mentioned ? imageCommand(m.content) : null;
         if (imageInput !== null) {
@@ -3837,7 +3849,7 @@ export class BotClient {
     acknowledge: () => Promise<unknown>,
     reply: VideoReply,
   ): Promise<void> {
-    if (!input.text.trim()) {
+    if (!input.text.trim() && !input.references?.length) {
       await reply('Give me a prompt for the video.', true);
       return;
     }
@@ -3898,7 +3910,10 @@ export class BotClient {
   }
 
   private async deliverVideo(channelId: string, result: VideoResult): Promise<void> {
-    const summary = `Video prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`;
+    const anchors = result.references
+      ? ` · Anchors: ${result.references.count} (${result.references.mode}, root ${result.references.root.slice(0, 12)})`
+      : '';
+    const summary = `Video prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}${anchors}`;
     if (result.bytes.length <= MAX_VIDEO_ATTACHMENT_BYTES) {
       const channel = await this.client.channels.fetch(channelId);
       if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
@@ -4089,7 +4104,10 @@ export class BotClient {
   }
 
   async postPromptBookVideo(channelId: string, result: VideoResult, url: string): Promise<void> {
-    const summary = `Video prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}`;
+    const anchors = result.references
+      ? ` · Anchors: ${result.references.count} (${result.references.mode}, root ${result.references.root.slice(0, 12)})`
+      : '';
+    const summary = `Video prompt: ${result.prompt.replace(/[\r\n]+/g, ' ').trim()} · Model: ${result.model}${anchors}`;
     const attach = result.bytes.length <= MAX_VIDEO_ATTACHMENT_BYTES;
     const channel = await this.client.channels.fetch(channelId);
     if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);

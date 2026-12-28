@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,14 @@ async function listen() {
     if (body.cmd === 'image') {
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.end('Midjourney prompt (anime): a blue bird --niji --ar 16:9');
+      return;
+    }
+    if (body.cmd === 'video') {
+      res.writeHead(200, {
+        'content-type': 'video/mp4',
+        'content-disposition': 'attachment; filename="video.mp4"',
+      });
+      res.end('video bytes');
       return;
     }
     let output = 'plain reply';
@@ -111,6 +119,68 @@ describe.skipIf(!available)('bin/disco', () => {
     expect((await runCli(url, tempDir, ['wallet', 'invest', 'WETH', '--channel', '123'])).code).toBe(2);
     expect((await runCli(url, tempDir, ['wallet', 'invest', 'WETH', '--usd', '5'])).code).toBe(2);
     expect(requests).toHaveLength(1);
+});
+
+  it('packs repeatable video URL and local-file references', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-video-refs-'));
+    tempDirs.push(tempDir);
+    const image = join(tempDir, 'portrait.png');
+    writeFileSync(image, Buffer.from('png-bytes'));
+    const { url, requests } = await listen();
+    const result = await runCli(url, tempDir, [
+      'video',
+      'animate the portrait',
+      '--ref',
+      'https://cdn.example.test/landscape.jpg',
+      '--ref',
+      image,
+      '--out',
+      join(tempDir, 'video.mp4'),
+    ]);
+    expect(result.code).toBe(0);
+    expect(requests[0]?.body).toMatchObject({
+      cmd: 'video',
+      args: {
+        prompt: 'animate the portrait',
+        references: [
+          { url: 'https://cdn.example.test/landscape.jpg', name: 'landscape.jpg' },
+          { dataUrl: `data:image/png;base64,${Buffer.from('png-bytes').toString('base64')}`, name: 'portrait.png' },
+        ],
+      },
+    });
+  });
+
+  it('packs top-level video directory references and requires explicit opt-in', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-video-dir-'));
+    const refsDir = join(tempDir, 'refs');
+    mkdirSync(refsDir);
+    tempDirs.push(tempDir);
+    writeFileSync(join(refsDir, 'b.txt'), 'Blue sky');
+    writeFileSync(join(refsDir, 'a.png'), Buffer.from('image'));
+    const { url, requests } = await listen();
+
+    const rejected = await runCli(url, tempDir, ['video', '--ref-dir', refsDir]);
+    expect(rejected.code).toBe(2);
+    expect(requests).toHaveLength(0);
+
+    const packed = await runCli(url, tempDir, [
+      'video',
+      '--ref-dir',
+      refsDir,
+      '--allow-directory-inputs',
+      '--out',
+      join(tempDir, 'video.mp4'),
+    ]);
+    expect(packed.code).toBe(0);
+    expect(requests[0]?.body).toMatchObject({
+      cmd: 'video',
+      args: {
+        references: [
+          { dataUrl: `data:image/png;base64,${Buffer.from('image').toString('base64')}`, name: 'a.png' },
+          { text: 'Blue sky', name: 'b.txt' },
+        ],
+      },
+    });
   });
 
   it('parses recurse feature, source, and optional repository arguments', async () => {

@@ -428,6 +428,9 @@ const videoRunner = rt.openrouterApiKey
         openartBin: rt.openartBin,
         openartHome: rt.openartHome,
         openartToken: rt.openartToken,
+        ...(process.env.DISCO_REFERENCE_ROOTS
+          ? { referenceRoots: process.env.DISCO_REFERENCE_ROOTS.split(':').filter(Boolean) }
+          : {}),
       })
   : null;
 const imageRunner = rt.openrouterApiKey
