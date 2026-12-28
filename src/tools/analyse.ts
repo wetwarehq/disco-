@@ -15,9 +15,18 @@ import { parseFirstUrl } from './parse-run.js';
 import { resolveTarget } from './rubrics.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const REQUEST_TIMEOUT_MS = 180_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const TOTAL_DEADLINE_MS = 150_000;
+const CONTEXT_TIMEOUT_MS = 30_000;
+const MAX_TOKENS = 8_000;
 const MAX_DATA_CHARS = 24_000;
 const MAX_CELLS = 16;
+
+export type AnalyseStage = 'resolving' | 'germinating' | 'repairing' | 'publishing';
+
+export interface AnalyseRunOptions {
+  onProgress?: (stage: AnalyseStage) => void | Promise<void>;
+}
 
 export interface AnalyseInput {
   subject: string;
@@ -29,6 +38,10 @@ export interface AnalyseInput {
 export interface AnalyseDeps {
   apiKey: string;
   model: string;
+  fallbackModel?: string;
+  requestTimeoutMs?: number;
+  totalDeadlineMs?: number;
+  onProgress?: (stage: AnalyseStage) => void | Promise<void>;
   githubToken?: string;
   linear?: Pick<LinearClient, 'issue'>;
   parse?: (url: string) => Promise<ParseResult>;
@@ -152,29 +165,53 @@ export function validateNotebookSpec(spec: NotebookSpec): string[] {
   return errors;
 }
 
-async function resolveContextBlock(input: AnalyseInput, deps: AnalyseDeps): Promise<string> {
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  if (ms <= 0) return Promise.reject(new Error(`${label} timed out`));
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+    timer.unref?.();
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function resolveContextBlock(input: AnalyseInput, deps: AnalyseDeps, timeoutMs: number): Promise<string> {
   const parts: string[] = [`Subject:\n${input.subject.trim()}`];
   const target = input.target?.trim();
   if (target) {
-    try {
-      const resolved = await resolveTarget(target, {
-        ...(deps.githubToken ? { githubToken: deps.githubToken } : {}),
-        ...(deps.linear ? { linear: deps.linear } : {}),
-        ...(deps.parse ? { parse: deps.parse } : {}),
-        ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
-      });
-      parts.push(`Target (${resolved.kind}: ${resolved.label}):\n${resolved.text.slice(0, MAX_DATA_CHARS)}`);
-    } catch {
-      if (deps.parse) {
-        try {
-          const parsed = await parseFirstUrl(target, deps.parse);
-          if (parsed) parts.push(`Parsed URL (${parsed.title}):\n${parsed.markdown.slice(0, MAX_DATA_CHARS)}`);
-        } catch {
-          parts.push(`Target reference:\n${target}`);
+    const resolveOne = async (): Promise<string> => {
+      try {
+        const resolved = await resolveTarget(target, {
+          ...(deps.githubToken ? { githubToken: deps.githubToken } : {}),
+          ...(deps.linear ? { linear: deps.linear } : {}),
+          ...(deps.parse ? { parse: deps.parse } : {}),
+          ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+        });
+        return `Target (${resolved.kind}: ${resolved.label}):\n${resolved.text.slice(0, MAX_DATA_CHARS)}`;
+      } catch {
+        if (deps.parse) {
+          try {
+            const parsed = await parseFirstUrl(target, deps.parse);
+            if (parsed) return `Parsed URL (${parsed.title}):\n${parsed.markdown.slice(0, MAX_DATA_CHARS)}`;
+          } catch {
+            // Fall back to raw target string.
+          }
         }
-      } else {
-        parts.push(`Target reference:\n${target}`);
+        return `Target reference:\n${target}`;
       }
+    };
+    try {
+      parts.push(await withTimeout(resolveOne(), Math.min(CONTEXT_TIMEOUT_MS, timeoutMs), 'context resolution'));
+    } catch {
+      parts.push(`Target reference:\n${target}`);
     }
   }
   if (input.dataContent && input.dataContent.trim()) {
@@ -189,21 +226,60 @@ async function resolveContextBlock(input: AnalyseInput, deps: AnalyseDeps): Prom
   return parts.join('\n\n');
 }
 
+function isRetryableModelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/timeout|timed out|abort|fetch failed|econnreset|etimedout|socket|network/i.test(msg)) return true;
+  if (/empty OpenRouter response/i.test(msg)) return true;
+  const statusMatch = /OpenRouter (\d{3})/.exec(msg);
+  if (statusMatch) {
+    const code = Number(statusMatch[1]);
+    return code === 408 || code === 429 || code >= 500;
+  }
+  return false;
+}
+
 export async function germinateNotebook(input: AnalyseInput, deps: AnalyseDeps): Promise<AnalyseResult> {
   const fetchFn = deps.fetchFn ?? fetch;
-  const userPrompt = await resolveContextBlock(input, deps);
+  const perCallTimeout = deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const deadline = Date.now() + (deps.totalDeadlineMs ?? TOTAL_DEADLINE_MS);
+  const remaining = () => Math.max(0, deadline - Date.now());
+  const emit = async (stage: AnalyseStage) => {
+    try {
+      await deps.onProgress?.(stage);
+    } catch {
+      // Progress updates are best-effort.
+    }
+  };
 
-  const callModel = async (messages: { role: string; content: string }[]): Promise<string> => {
+  if (input.target?.trim()) await emit('resolving');
+  const userPrompt = await resolveContextBlock(input, deps, remaining());
+
+  const invokeModel = async (
+    modelId: string,
+    messages: { role: string; content: string }[],
+    useHints: boolean,
+  ): Promise<string> => {
+    const budget = Math.min(perCallTimeout, remaining());
+    if (budget <= 0) throw new Error('notebook germination timed out');
+    const body: Record<string, unknown> = {
+      model: modelId.replace(/^openrouter\//, ''),
+      messages,
+      temperature: 0.2,
+      max_tokens: MAX_TOKENS,
+    };
+    if (useHints) {
+      body.response_format = { type: 'json_object' };
+      body.reasoning = { effort: 'low', exclude: true };
+    }
     const response = await fetchFn(OPENROUTER_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${deps.apiKey}` },
-      body: JSON.stringify({
-        model: deps.model.replace(/^openrouter\//, ''),
-        messages,
-        temperature: 0.2,
-      }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(budget),
     });
+    if (response.status === 400 && useHints) {
+      return invokeModel(modelId, messages, false);
+    }
     if (!response.ok) throw new Error(`OpenRouter ${response.status}`);
     const data = (await response.json()) as ChatResponse;
     const content = data?.choices?.[0]?.message?.content;
@@ -211,11 +287,27 @@ export async function germinateNotebook(input: AnalyseInput, deps: AnalyseDeps):
     return content.trim();
   };
 
+  const callModel = async (messages: { role: string; content: string }[]): Promise<string> => {
+    try {
+      return await invokeModel(deps.model, messages, true);
+    } catch (primaryErr) {
+      const fallback = deps.fallbackModel?.trim();
+      const canFallback =
+        Boolean(fallback) &&
+        fallback!.replace(/^openrouter\//, '') !== deps.model.replace(/^openrouter\//, '') &&
+        isRetryableModelError(primaryErr) &&
+        remaining() > 1_000;
+      if (!canFallback) throw primaryErr;
+      return invokeModel(fallback!, messages, true);
+    }
+  };
+
   const messages = [
     { role: 'system', content: ANALYSE_SYSTEM_PROMPT },
     { role: 'user', content: userPrompt.toWellFormed() },
   ];
 
+  await emit('germinating');
   const firstRaw = await callModel(messages);
   let spec: NotebookSpec;
   let errors: string[];
@@ -229,6 +321,7 @@ export async function germinateNotebook(input: AnalyseInput, deps: AnalyseDeps):
 
   // Single repair pass if the generated notebook had syntax/DAG/runtime errors.
   if (errors.length > 0) {
+    await emit('repairing');
     const repairedRaw = await callModel([
       ...messages,
       { role: 'assistant', content: firstRaw },

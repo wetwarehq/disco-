@@ -607,6 +607,156 @@ function evaluateNotebook(cells, initialControls) {
   return { dag, results, controls };
 }
 
+const CELL_TIMEOUT_MS = 2000;
+let evalWorker = null;
+let evalWorkerBusy = false;
+let evalRunId = 0;
+let evalTimer = null;
+let cancelActiveEval = null;
+
+function disposeEvalWorker() {
+  if (evalTimer) { clearTimeout(evalTimer); evalTimer = null; }
+  if (evalWorker) {
+    try { evalWorker.terminate(); } catch {}
+    evalWorker = null;
+  }
+  evalWorkerBusy = false;
+}
+
+function evaluateNotebookAsync(cells, initialControls) {
+  const myRun = ++evalRunId;
+  if (evalWorkerBusy) disposeEvalWorker();
+  if (cancelActiveEval) {
+    const cancel = cancelActiveEval;
+    cancelActiveEval = null;
+    cancel();
+  }
+  const dag = buildDag(cells);
+  if (typeof Worker === 'undefined') {
+    return Promise.resolve({ runId: myRun, ...evaluateNotebook(cells, initialControls) });
+  }
+  if (!evalWorker) {
+    try { evalWorker = new Worker('./eval-worker.js'); }
+    catch { return Promise.resolve({ runId: myRun, ...evaluateNotebook(cells, initialControls) }); }
+  }
+  const results = new Map();
+  const dupSet = new Set(dag.duplicateDefs.flatMap(d => d.cells));
+  const cycSet = new Set(dag.cycles.flat());
+  for (const c of cells) {
+    if (dupSet.has(c.id)) results.set(c.id, { cellId: c.id, controls: [], error: 'Duplicate reactive variable definition' });
+    else if (cycSet.has(c.id)) results.set(c.id, { cellId: c.id, controls: [], error: 'Circular dependency detected' });
+  }
+  const payloadCells = cells.map(c => {
+    if (c.kind !== 'code' || results.has(c.id)) return { id: c.id, kind: c.kind, source: c.source };
+    const exportsList = dag.exportsByCell.get(c.id) || [];
+    const exportReturn = exportsList.map(nm => JSON.stringify(nm) + ':(typeof ' + nm + "!=='undefined'?" + nm + ':undefined)').join(',');
+    return { id: c.id, kind: c.kind, source: c.source, rewritten: rewriteReturn(c.source, exportReturn) };
+  });
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let currentCellId = null;
+    let latestControls = { ...(initialControls || {}) };
+    const skippedIds = new Set(results.keys());
+    const completedIds = new Set();
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      if (evalTimer) { clearTimeout(evalTimer); evalTimer = null; }
+      if (cancelActiveEval === cancelThis) cancelActiveEval = null;
+      evalWorkerBusy = false;
+      resolve(res);
+    };
+    const cancelThis = () => finish({ runId: myRun, dag, results, controls: latestControls });
+    cancelActiveEval = cancelThis;
+
+    const dispatchRemaining = () => {
+      if (settled || myRun !== evalRunId) return;
+      const remainingIds = dag.order.filter(id => !results.has(id));
+      if (remainingIds.length === 0) {
+        finish({ runId: myRun, dag, results, controls: latestControls });
+        return;
+      }
+      if (!evalWorker) {
+        try { evalWorker = new Worker('./eval-worker.js'); }
+        catch { finish({ runId: myRun, dag, results, controls: latestControls }); return; }
+      }
+      const worker = evalWorker;
+      currentCellId = null;
+      const armTimer = () => {
+        if (evalTimer) clearTimeout(evalTimer);
+        evalTimer = setTimeout(() => {
+          if (settled || myRun !== evalRunId) return;
+          disposeEvalWorker();
+          const hungId = currentCellId || dag.order.find(id => !results.has(id));
+          if (hungId) {
+            skippedIds.add(hungId);
+            results.set(hungId, { cellId: hungId, controls: [], error: 'Cell execution timed out after 2s (possible infinite loop).' });
+            const blocked = new Set([hungId]);
+            for (const id of dag.order) {
+              if (results.has(id)) continue;
+              const deps = dag.depsByCell.get(id) || [];
+              if (deps.some(d => blocked.has(d))) {
+                blocked.add(id);
+                skippedIds.add(id);
+                results.set(id, { cellId: id, controls: [], error: 'Skipped: upstream cell timed out.' });
+              }
+            }
+          }
+          dispatchRemaining();
+        }, CELL_TIMEOUT_MS);
+      };
+
+      worker.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.runId !== myRun || myRun !== evalRunId) return;
+        if (msg.type === 'cell_start') {
+          currentCellId = msg.cellId;
+          armTimer();
+        } else if (msg.type === 'cell_done') {
+          completedIds.add(msg.cellId);
+          results.set(msg.cellId, msg.result);
+          if (msg.controls) latestControls = msg.controls;
+        } else if (msg.type === 'done') {
+          finish({ runId: myRun, dag, results, controls: msg.controls || latestControls });
+        }
+      };
+      worker.onerror = () => {
+        if (settled || myRun !== evalRunId) return;
+        disposeEvalWorker();
+        finish({ runId: myRun, ...evaluateNotebook(cells, initialControls) });
+      };
+
+      // Replay only completed ancestors needed to rebuild live JS exports (functions, Map, Set, Date) in the fresh worker.
+      const neededReplay = new Set();
+      const stack = [...remainingIds];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        for (const dep of dag.depsByCell.get(cur) || []) {
+          if (completedIds.has(dep) && !neededReplay.has(dep)) {
+            neededReplay.add(dep);
+            stack.push(dep);
+          }
+        }
+      }
+      const skipIds = dag.order.filter(id => skippedIds.has(id) || (completedIds.has(id) && !neededReplay.has(id)));
+
+      evalWorkerBusy = true;
+      armTimer();
+      worker.postMessage({
+        runId: myRun,
+        cells: payloadCells,
+        order: dag.order,
+        skipIds,
+        silentIds: [...neededReplay],
+        controls: latestControls,
+      });
+    };
+
+    dispatchRemaining();
+  });
+}
+
 // --- Renderers: Markdown, Table, Graph (SVG), Diagram (SVG) ---
 function renderMarkdown(text) {
   const lines = esc(text).split('\\n');
@@ -1034,19 +1184,43 @@ function rebasePendingAgainstWelcome(serverSpec) {
 
 function connectCollab(roomId) {
   if (!roomId) return;
+  const WS_CONNECT_TIMEOUT_MS = 8000;
+  const MAX_WS_RETRIES = 6;
   let backoff = 800;
+  let retries = 0;
+  let paused = false;
+  let connectTimer = null;
+  let retryTimer = null;
   const open = () => {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+    if (ws) {
+      const prev = ws;
+      ws = null;
+      try { prev.close(); } catch {}
+    }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = proto + '//' + window.location.host + '/api/notebooks/' + encodeURIComponent(roomId) + '/ws';
     setSyncStatus('sync', 'Connecting…');
     welcomed = false;
-    try { ws = new WebSocket(url); } catch { setSyncStatus('local', 'Local'); return; }
-    ws.addEventListener('open', () => {
+    let socket;
+    try { socket = new WebSocket(url); ws = socket; } catch { paused = true; setSyncStatus('local', 'Local'); return; }
+    connectTimer = setTimeout(() => {
+      if (socket === ws && socket.readyState === WebSocket.CONNECTING) {
+        try { socket.close(); } catch {}
+      }
+    }, WS_CONNECT_TIMEOUT_MS);
+    socket.addEventListener('open', () => {
+      if (socket !== ws) return;
+      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
       backoff = 800;
+      retries = 0;
+      paused = false;
       setSyncStatus('live', 'Live Sync');
-      ws.send(JSON.stringify({ type: 'hello', clientId, name: myName, color: myColor }));
+      socket.send(JSON.stringify({ type: 'hello', clientId, name: myName, color: myColor }));
     });
-    ws.addEventListener('message', (ev) => {
+    socket.addEventListener('message', (ev) => {
+      if (socket !== ws) return;
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'welcome') {
         welcomed = true;
@@ -1100,17 +1274,38 @@ function connectCollab(roomId) {
         renderNotebook();
       }
     });
-    ws.addEventListener('close', () => {
+    socket.addEventListener('close', () => {
+      if (socket !== ws) return;
+      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
       welcomed = false;
       if (inflight) {
         pendingQueue.unshift(inflight);
         inflight = null;
       }
+      if (retries >= MAX_WS_RETRIES) {
+        paused = true;
+        setSyncStatus('local', 'Local mode (click to retry)');
+        return;
+      }
+      retries++;
       setSyncStatus('local', 'Offline');
-      setTimeout(open, backoff);
+      retryTimer = setTimeout(open, backoff);
       backoff = Math.min(backoff * 1.8, 12000);
     });
   };
+  const resume = () => {
+    if (!paused && ws && ws.readyState <= WebSocket.OPEN) return;
+    paused = false;
+    retries = 0;
+    backoff = 800;
+    open();
+  };
+  window.addEventListener('online', resume);
+  const pill = document.getElementById('sync-label')?.parentElement;
+  if (pill) {
+    pill.style.cursor = 'pointer';
+    pill.addEventListener('click', () => { if (paused) resume(); });
+  }
   open();
 }
 
@@ -1222,8 +1417,9 @@ function buildControlsBar(ctrls) {
   return bar;
 }
 
-function refreshOutputsOnly() {
-  const evalRes = evaluateNotebook(spec.cells, spec.controls || {});
+async function refreshOutputsOnly() {
+  const evalRes = await evaluateNotebookAsync(spec.cells, spec.controls || {});
+  if (evalRes.runId !== evalRunId) return;
   spec.controls = evalRes.controls;
   updateDagBanner(evalRes);
 
@@ -1279,10 +1475,11 @@ function refreshOutputsOnly() {
   }
 }
 
-function renderNotebook() {
+async function renderNotebook() {
   document.getElementById('nb-title').textContent = spec.title || 'Disco Notebook';
   document.getElementById('nb-summary').textContent = spec.summary || '';
-  const evalRes = evaluateNotebook(spec.cells, spec.controls || {});
+  const evalRes = await evaluateNotebookAsync(spec.cells, spec.controls || {});
+  if (evalRes.runId !== evalRunId) return;
   spec.controls = evalRes.controls;
   updateDagBanner(evalRes);
 
@@ -1375,9 +1572,19 @@ document.getElementById('btn-export').addEventListener('click', () => {
 });
 
 async function boot() {
-  const res = await fetch('./notebook.json');
-  if (res.ok) spec = await res.json();
-  renderNotebook();
+  try {
+    const res = await fetch('./notebook.json', { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    spec = await res.json();
+  } catch (err) {
+    const banner = document.getElementById('dag-banner');
+    if (banner) {
+      banner.className = 'dag-banner error';
+      banner.textContent = 'Failed to load notebook.json: ' + (err instanceof Error ? err.message : String(err));
+    }
+    return;
+  }
+  await renderNotebook();
   const roomId = appIdFromPath();
   if (roomId) connectCollab(roomId);
 }
@@ -1385,9 +1592,135 @@ void boot();
 `;
 }
 
+export function renderNotebookEvalWorkerJs(): string {
+  return `// Disco Notebook isolated cell evaluation worker (zero-CDN, same-origin)
+'use strict';
+
+const BLOCKED = [
+  'window', 'document', 'globalThis', 'self', 'fetch', 'XMLHttpRequest', 'WebSocket',
+  'importScripts', 'postMessage', 'close', 'Worker', 'SharedWorker', 'BroadcastChannel', 'caches',
+  'localStorage', 'sessionStorage', 'indexedDB', 'navigator', 'location', 'history',
+  'process', 'require', 'module', 'exports', 'Function',
+];
+
+function sanitize(value, depth) {
+  const d = depth || 0;
+  if (value === null || value === undefined) return value;
+  const t = typeof value;
+  if (t === 'string' || t === 'number' || t === 'boolean') return value;
+  if (t === 'function' || t === 'symbol' || t === 'bigint') return String(value);
+  if (d > 8) return '[Nested]';
+  if (Array.isArray(value)) return value.map((v) => sanitize(v, d + 1));
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
+  if (t === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = sanitize(v, d + 1);
+    return out;
+  }
+  return String(value);
+}
+
+self.onmessage = (ev) => {
+  const msg = ev.data;
+  if (!msg || typeof msg.runId !== 'number') return;
+  const runId = msg.runId;
+  const byId = new Map((msg.cells || []).map((c) => [c.id, c]));
+  const skip = new Set(msg.skipIds || []);
+  const silent = new Set(msg.silentIds || []);
+  const controls = { ...(msg.controls || {}) };
+  const scope = {};
+
+  for (const id of msg.order || []) {
+    if (skip.has(id)) continue;
+    const cell = byId.get(id);
+    if (!cell) continue;
+    if (cell.kind === 'markdown') {
+      self.postMessage({
+        type: 'cell_done',
+        runId,
+        cellId: id,
+        result: { cellId: id, value: { __kind: 'markdown', text: cell.source }, controls: [] },
+        controls,
+      });
+      continue;
+    }
+    self.postMessage({ type: 'cell_start', runId, cellId: id });
+    const cellControls = [];
+    const ui = {
+      table: (rows, opts = {}) => ({ __kind: 'table', ...opts, rows: Array.isArray(rows) ? rows : [] }),
+      graph: (spec) => ({ __kind: 'graph', ...spec }),
+      diagram: (spec) => ({ __kind: 'diagram', ...spec }),
+      kpi: (items, title) => ({ __kind: 'kpi', title, items }),
+      md: (text) => ({ __kind: 'markdown', text: String(text) }),
+      stack: (...items) => ({ __kind: 'stack', items: items.flat() }),
+      slider: (key, o) => {
+        const raw = controls[key];
+        const v = Math.min(o.max, Math.max(o.min, typeof raw === 'number' && Number.isFinite(raw) ? raw : o.defaultValue));
+        controls[key] = v;
+        cellControls.push({ __kind: 'control', controlType: 'slider', key, label: o.label, value: v, min: o.min, max: o.max, step: o.step ?? 1 });
+        return v;
+      },
+      select: (key, o) => {
+        const raw = controls[key];
+        const v = typeof raw === 'string' && o.options.includes(raw) ? raw : o.defaultValue;
+        controls[key] = v;
+        cellControls.push({ __kind: 'control', controlType: 'select', key, label: o.label, value: v, options: o.options });
+        return v;
+      },
+      toggle: (key, o) => {
+        const raw = controls[key];
+        const v = typeof raw === 'boolean' ? raw : o.defaultValue;
+        controls[key] = v;
+        cellControls.push({ __kind: 'control', controlType: 'toggle', key, label: o.label, value: v });
+        return v;
+      },
+      number: (key, o) => {
+        const raw = controls[key];
+        let v = typeof raw === 'number' && Number.isFinite(raw) ? raw : o.defaultValue;
+        if (o.min !== undefined) v = Math.max(o.min, v);
+        if (o.max !== undefined) v = Math.min(o.max, v);
+        controls[key] = v;
+        cellControls.push({ __kind: 'control', controlType: 'number', key, label: o.label, value: v, min: o.min, max: o.max, step: o.step ?? 1 });
+        return v;
+      },
+    };
+    try {
+      const upNames = Object.keys(scope).filter((k) => !BLOCKED.includes(k) && k !== 'ui' && k !== 'controls');
+      const argNames = [...BLOCKED, 'ui', 'controls', ...upNames];
+      const argVals = [...BLOCKED.map(() => undefined), ui, controls, ...upNames.map((k) => scope[k])];
+      const fn = new Function(...argNames, '"use strict";return (function(){\\n' + cell.rewritten + '\\n})();');
+      const out = fn(...argVals);
+      Object.assign(scope, out?.__exports || {});
+      if (!silent.has(id)) {
+        self.postMessage({
+          type: 'cell_done',
+          runId,
+          cellId: id,
+          result: { cellId: id, value: sanitize(out?.__value), controls: cellControls },
+          controls,
+        });
+      }
+    } catch (err) {
+      if (!silent.has(id)) {
+        self.postMessage({
+          type: 'cell_done',
+          runId,
+          cellId: id,
+          result: { cellId: id, controls: cellControls, error: err instanceof Error ? err.message : String(err) },
+          controls,
+        });
+      }
+    }
+  }
+  self.postMessage({ type: 'done', runId, controls });
+};
+`;
+}
+
 export function writeNotebookBundle(dir: string, spec: NotebookSpec): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'index.html'), renderNotebookHtml(spec), 'utf8');
   writeFileSync(join(dir, 'runtime.js'), renderNotebookRuntimeJs(), 'utf8');
+  writeFileSync(join(dir, 'eval-worker.js'), renderNotebookEvalWorkerJs(), 'utf8');
   writeFileSync(join(dir, 'notebook.json'), JSON.stringify(spec, null, 2), 'utf8');
 }

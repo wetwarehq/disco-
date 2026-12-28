@@ -5,6 +5,8 @@ import type { Runtime } from '../fleet/config.js';
 
 export const MAX_APP_FILES = 300;
 export const MAX_APP_BYTES = 25 * 1024 * 1024;
+export const PUBLISH_TIMEOUT_MS = 15_000;
+const UPLOAD_CONCURRENCY = 8;
 
 interface AppFile {
   absolute: string;
@@ -86,6 +88,7 @@ export async function publishApp(
   dir: string,
   hash: string,
   fetchFn: typeof fetch = fetch,
+  timeoutMs: number = PUBLISH_TIMEOUT_MS,
 ): Promise<{ id: string; url: string; files: number }> {
   if (!rt.appsToken) throw new Error('apps: publishing is disabled');
   const files = filesUnder(dir);
@@ -98,17 +101,23 @@ export async function publishApp(
   const name = workdirName.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60);
   const id = `${name}-${hash.slice(0, 10)}`;
   const base = baseUrl(rt);
-  for (const file of files) {
-    const path = file.relative.split('/').map(encodeURIComponent).join('/');
-    const response = await fetchFn(`${base}/api/apps/${id}/${path}`, {
-      method: 'PUT',
-      headers: {
-        authorization: `Bearer ${rt.appsToken}`,
-        'content-type': uploadContentType(file.relative),
-      },
-      body: readFileSync(file.absolute),
-    });
-    if (!response.ok) throw new Error(`apps: upload failed (${response.status})`);
+  for (let i = 0; i < files.length; i += UPLOAD_CONCURRENCY) {
+    const batch = files.slice(i, i + UPLOAD_CONCURRENCY);
+    await Promise.all(
+      batch.map(async (file) => {
+        const path = file.relative.split('/').map(encodeURIComponent).join('/');
+        const response = await fetchFn(`${base}/api/apps/${id}/${path}`, {
+          method: 'PUT',
+          headers: {
+            authorization: `Bearer ${rt.appsToken}`,
+            'content-type': uploadContentType(file.relative),
+          },
+          body: readFileSync(file.absolute),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!response.ok) throw new Error(`apps: upload failed (${response.status})`);
+      }),
+    );
   }
   return { id, url: `${base}/a/${id}/`, files: files.length };
 }
@@ -118,6 +127,7 @@ export async function setChannelApp(
   channelId: string,
   id: string,
   fetchFn: typeof fetch = fetch,
+  timeoutMs: number = PUBLISH_TIMEOUT_MS,
 ): Promise<void> {
   if (!rt.appsToken) throw new Error('apps: publishing is disabled');
   const response = await fetchFn(`${baseUrl(rt)}/api/channels/${encodeURIComponent(channelId)}`, {
@@ -127,6 +137,7 @@ export async function setChannelApp(
       'content-type': 'application/json',
     },
     body: JSON.stringify({ app: id }),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`apps: channel update failed (${response.status})`);
 }

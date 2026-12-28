@@ -41,7 +41,13 @@ import {
   explain as analyzeExplain,
   type AnalyzeRunners,
 } from './tools/analyze.js';
-import { germinateNotebook, publishNotebook, type AnalyseInput, type PublishedNotebook } from './tools/analyse.js';
+import {
+  germinateNotebook,
+  publishNotebook,
+  type AnalyseInput,
+  type AnalyseRunOptions,
+  type PublishedNotebook,
+} from './tools/analyse.js';
 import { makeImage, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
 import { generateEmoji, type EmoteGenInput } from './tools/emote-gen.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
@@ -426,16 +432,23 @@ const imageRunner = rt.openrouterApiKey
         producerModel: fleet.defaults.video.producer,
       })
   : null;
-const analyseRunner: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null =
+const analyseRunner: ((input: AnalyseInput, opts?: AnalyseRunOptions) => Promise<PublishedNotebook>) | null =
   rt.appsToken && rt.openrouterApiKey
-    ? async (input) => {
+    ? async (input, opts) => {
         const result = await germinateNotebook(input, {
           apiKey: rt.openrouterApiKey!,
           model: fleet.defaults.models?.engineering ?? fleet.defaults.model,
+          fallbackModel: fleet.defaults.models?.conversation ?? 'openrouter/~google/gemini-helium-latest',
+          ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
           ...(rt.githubToken ? { githubToken: rt.githubToken } : {}),
           ...(linearClient ? { linear: linearClient } : {}),
           parse: parseUrl,
         });
+        try {
+          await opts?.onProgress?.('publishing');
+        } catch {
+          // Progress updates are best-effort.
+        }
         return publishNotebook(rt, result.spec);
       }
     : null;

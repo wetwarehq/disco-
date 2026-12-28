@@ -61,7 +61,7 @@ import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { AutoInvestService, InvestRequest } from '../tools/wallet/autoinvest/index.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
-import type { AnalyseInput, PublishedNotebook } from '../tools/analyse.js';
+import type { AnalyseInput, AnalyseRunOptions, AnalyseStage, PublishedNotebook } from '../tools/analyse.js';
 import {
   parseRollHeading,
   type RollAutopilotUpdate,
@@ -665,7 +665,7 @@ export class BotClient {
     private createPromptBook: ((
       input: { bot: string; channelId: string; prompts: string[]; style: ImageStyle; medium?: PromptBookMedium },
     ) => Promise<{ id: string; url: string }>) | null = null,
-    private analyse: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null = null,
+    private analyse: ((input: AnalyseInput, opts?: AnalyseRunOptions) => Promise<PublishedNotebook>) | null = null,
     private wallet: WalletService | null = null,
     private replySummarizer: ReplySummarizer | null = null,
     private memory: MemoryService | null = null,
@@ -1073,8 +1073,17 @@ export class BotClient {
 
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
     if (this.setChannelApp && interaction.channelId) {
+      let bound = false;
       try {
-        await this.setChannelApp(interaction.channelId, id);
+        // Bound the channel bind so we still beat Discord's 3s ACK deadline;
+        // if the bind doesn't finish in time, fall back to a browser link rather than launching a stale channel app.
+        bound = await Promise.race([
+          this.setChannelApp(interaction.channelId, id).then(() => true),
+          new Promise<boolean>((resolve) => {
+            const t = setTimeout(() => resolve(false), 1_500);
+            t.unref?.();
+          }),
+        ]);
       } catch (error) {
         log('channel app bind before launch failed', {
           bot: this.bot.name,
@@ -1082,6 +1091,23 @@ export class BotClient {
           appId: id,
           error: errorMessage(error),
         });
+      }
+      if (!bound) {
+        try {
+          const fallback = {
+            content: `Channel app bind timed out. Open this notebook in your browser: ${this.appsUrl.replace(/\/+$/, '')}/a/${id}/`,
+            flags: MessageFlags.Ephemeral,
+          } as const;
+          if (interaction.deferred || interaction.replied) await interaction.followUp(fallback);
+          else await interaction.reply(fallback);
+        } catch (fallbackError) {
+          log('activity launch fallback failed', {
+            bot: this.bot.name,
+            appId: id,
+            error: errorMessage(fallbackError),
+          });
+        }
+        return;
       }
     }
     try {
@@ -3658,12 +3684,29 @@ export class BotClient {
         dataName = attachment.name;
         dataContent = await res.text();
       }
-      const notebook = await this.analyse({
-        subject,
-        ...(target ? { target } : {}),
-        ...(dataName ? { dataName } : {}),
-        ...(dataContent ? { dataContent } : {}),
-      });
+      const stageLabels: Record<AnalyseStage, string> = {
+        resolving: 'Resolving target context…',
+        germinating: 'Germinating reactive notebook…',
+        repairing: 'Repairing notebook validation errors…',
+        publishing: 'Publishing notebook Activity…',
+      };
+      const notebook = await this.analyse(
+        {
+          subject,
+          ...(target ? { target } : {}),
+          ...(dataName ? { dataName } : {}),
+          ...(dataContent ? { dataContent } : {}),
+        },
+        {
+          onProgress: async (stage) => {
+            try {
+              await interaction.editReply(stageLabels[stage]);
+            } catch {
+              // Ignore transient progress edit errors.
+            }
+          },
+        },
+      );
       if (this.setChannelApp && interaction.channelId) {
         try {
           await this.setChannelApp(interaction.channelId, notebook.id);
@@ -3678,8 +3721,17 @@ export class BotClient {
       }
       let activities = false;
       try {
-        const application = await this.client.application?.fetch();
-        if (application?.flags.has(ApplicationFlagsBitField.Flags.Embedded)) activities = true;
+        const fetchApp = this.client.application?.fetch();
+        if (fetchApp) {
+          const application = await Promise.race([
+            fetchApp,
+            new Promise<undefined>((resolve) => {
+              const t = setTimeout(() => resolve(undefined), 3_000);
+              t.unref?.();
+            }),
+          ]);
+          if (application?.flags.has(ApplicationFlagsBitField.Flags.Embedded)) activities = true;
+        }
       } catch {
         activities = false;
       }
@@ -3693,7 +3745,15 @@ export class BotClient {
         user: interaction.user.id,
         error: errorMessage(error),
       });
-      await interaction.editReply(`Notebook analysis failed: ${errorMessage(error)}`);
+      try {
+        await interaction.editReply(`Notebook analysis failed: ${errorMessage(error)}`);
+      } catch (replyError) {
+        log('analyse error reply failed', {
+          bot: this.bot.name,
+          user: interaction.user.id,
+          error: errorMessage(replyError),
+        });
+      }
     }
   }
 
