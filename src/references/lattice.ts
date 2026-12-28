@@ -9,6 +9,7 @@ import {
   hypersphereLog,
   loopHolonomy,
 } from './transport.js';
+import { matVec, transpose } from '../sheaf/orthogonal.js';
 import type { AnchorRole, ReferenceAsset } from './ingest.js';
 
 export interface AnchorElement {
@@ -140,13 +141,15 @@ export class AnchorElementLattice {
     for (const anchor of this.elements) {
       const tangent = hypersphereLog(anchor.stalk, this.currentContext);
       if (!firstTangent) firstTangent = tangent;
-      const transported = gaugeCovariantParallelTransport(
-        tangent,
+      const local = matVec(anchor.frame, tangent, this.d);
+      const transportedLocal = gaugeCovariantParallelTransport(
+        local,
         this.currentContext,
         end,
         anchor.frame,
         anchor.frame,
       );
+      const transported = matVec(transpose(anchor.frame, this.d), transportedLocal, this.d);
       const moved = hypersphereExp(transported, end);
       const driftRad = hypersphereDistance(anchor.stalk, moved);
       anchors.push({
