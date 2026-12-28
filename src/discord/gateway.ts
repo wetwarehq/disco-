@@ -79,7 +79,7 @@ import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import type { ExploreThread, PromptBookMedium, Queue } from '../queue/queue.js';
-import type { RecurseService, RecurseThread } from '../tools/recurse.js';
+import { isRecurseSource, type RecurseService, type RecurseThread } from '../tools/recurse.js';
 import type { ImproveMode, ImproveService, ImproveThread } from '../tools/improve.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
 import { prettifyOutgoing } from './prettify.js';
@@ -3418,6 +3418,14 @@ export class BotClient {
       return;
     }
     const source = interaction.options.getString('source', true);
+    if (!isRecurseSource(source)) {
+      await interaction.reply({
+        content: 'Unknown recurse source.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const repo = interaction.options.getString('repo')?.trim() || undefined;
     const preflight = recurse.preflight(repo);
     if (preflight) {
@@ -3451,7 +3459,7 @@ export class BotClient {
       const result = await recurse.start(
         {
           feature,
-          source: source as 'antigravity' | 'prime-intellect',
+          source,
           repo,
           username: interaction.user.username,
           channelId: interaction.channelId,

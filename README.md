@@ -75,7 +75,7 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `rubrics` | list configured rubric callsigns |
 | `issue` | `op` (`create`, `comment`, `view`, `search`, `update`, `edit-comment`, `archive`, `unarchive`, `projects`, `cycles`, `docs`; defaults to `create`) and operation args (`title`, `description`, `issue`, `text`, etc.) |
 | `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
-| `recurse` | `feature`, `source` (`antigravity` or `prime-intellect`), optional allowed `repo` |
+| `recurse` | `feature`, `source` (`antigravity`, `prime-intellect`, or `agora`), optional allowed `repo` |
 | `event` | `op` (`list`, `view`, `create`, `update`, `guests`, `invite`, `add-guest`, `guest-status`, `calendar`), `event`, `name`, `start`, `end`, `timezone`, `location`, `meetingUrl`, `description`, `visibility`, `capacity`, `filter`, `status`, `emails`, `email`, `guest`, `message` |
 | `image` | `prompt`, optional `style` |
 | `video` | `prompt`, optional `style` |
@@ -288,7 +288,9 @@ The same operations are available from the authenticated hook as `{"cmd":"issue"
 
 Ensemble rooms run automatically in the background (no explicit `/ensemble` Discord slash command): when a coordinator delegates to personas in a non-ephemeral turn, Disco provisions or reuses a channel/thread room, mirrors handoffs to the shared Rustpad when `RUSTPAD_URL` is configured, injects room context into delegated turns, and periodically prunes expired rooms and resources.
 
-`/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel. `/recurse` accepts a feature, source (`antigravity` or `prime-intellect`), and optional allowed repository (default `wetwareorg/web`). It posts its research spec in a thread, asks GitHubBuilds to implement it, records a lesson and optional Git1 ledger entry, then runs `/check` on the opened PR. Both commands are unavailable in temp mode.
+`/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel. With a source (`antigravity`, `prime-intellect`, or `agora`), it runs the recurse workflow: post a research spec, ask GitHubBuilds to implement it in the allowed repository (default `wetwareorg/web`), record a lesson and optional Git1 ledger entry, and run `/check` on the opened PR. Builds and recurse are unavailable in temp mode.
+
+Agora seeds recurse research with Prime Intellect Verifiers. For lattice-native execution, `runLatticeRsi` (exported from `src/tools/recurse.ts`) takes a finite candidate lattice, branch proposals, and a caller-supplied pinned critic. It judges the step with Z3, extracts equivalent forms with egglog, and returns the admitted joins as a Git1 trace without writing to a repository. If a solver is missing, the runner uses the deterministic TypeScript implementation. The Discord and shell commands select the research seed; they do not supply an executable critic or invoke this runner.
 
 With `ALPHAXIV_API_KEY` set, `/research` sources also include alphaXiv `discover_papers` (arXiv, bioRxiv, medRxiv); it fails soft to arXiv only.
 
