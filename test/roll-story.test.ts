@@ -570,9 +570,9 @@ describe('roll story sessions', () => {
     expect(result.status).toBe('staging');
     expect(repair).toHaveBeenCalledTimes(3);
     if (result.status === 'staging') {
-      expect(result.stagings.map((staging) => [staging.physics, staging.repaired])).toEqual([
-        ['physics-0', false],
-        ['fixed-1', true],
+      expect(result.stagings.map((staging) => [staging.physics, staging.repaired, staging.director_slot])).toEqual([
+        ['physics-0', false, 0],
+        ['fixed-1', true, 1],
       ]);
     }
   });

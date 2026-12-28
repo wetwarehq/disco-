@@ -49,6 +49,7 @@ export type RollTraceKind =
 export interface RollStageTrace extends RollStageCandidate {
   universe_id: string;
   repaired: boolean;
+  director_slot?: number;
 }
 
 export interface RollTraceEvent {
@@ -732,7 +733,8 @@ export class RollStoryService {
     if (!candidates.length) return { status: 'no-dynamic-body' };
 
     const valid: ValidatedStaging[] = [];
-    for (const candidate of candidates) {
+    for (let slotIndex = 0; slotIndex < candidates.length; slotIndex += 1) {
+      const candidate = candidates[slotIndex]!;
       let result: WaterRollResult | undefined;
       let physics = candidate.physics;
       let error = '';
@@ -779,6 +781,7 @@ export class RollStoryService {
         ...staging,
         universe_id: result.universe_id,
         repaired,
+        director_slot: slotIndex,
         result,
       });
     }
