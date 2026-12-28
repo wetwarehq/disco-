@@ -420,13 +420,16 @@ const bots = new Map(
   fleet.bots.map((b) => {
     const roll = rt.openrouterApiKey
       ? async (input: RollInput) => {
-          const prompts = await rollImages(input, {
-            apiKey: rt.openrouterApiKey!,
-            model: (fleet.defaults.models?.conversation ?? 'openrouter/~google/gemini-helium-latest').replace(
-              /^openrouter\//,
-              '',
-            ),
-          });
+          const prompts = await rollImages(
+            { ...input, director: input.director ?? true },
+            {
+              apiKey: rt.openrouterApiKey!,
+              model: (fleet.defaults.models?.conversation ?? 'openrouter/~google/gemini-helium-latest').replace(
+                /^openrouter\//,
+                '',
+              ),
+            },
+          );
           log('roll-images', { bot: b.name, count: prompts.length });
           return prompts;
         }
@@ -437,11 +440,20 @@ const bots = new Map(
       ...(rt.openrouterApiKey
         ? {
             vocabulary: () => runWaterVocabulary({ waterPath: rt.waterPath }),
-            stage: (concept: string, vocabulary: Parameters<typeof requestRollStagings>[1]) =>
-              requestRollStagings(concept, vocabulary, {
-                apiKey: rt.openrouterApiKey!,
-                model: rollConversationModel,
-              }),
+            stage: (
+              concept: string,
+              vocabulary: Parameters<typeof requestRollStagings>[1],
+              directorSlots?: Parameters<typeof requestRollStagings>[3],
+            ) =>
+              requestRollStagings(
+                concept,
+                vocabulary,
+                {
+                  apiKey: rt.openrouterApiKey!,
+                  model: rollConversationModel,
+                },
+                directorSlots,
+              ),
             repair: (
               concept: string,
               staging: Parameters<typeof repairRollStagingPhysics>[1],

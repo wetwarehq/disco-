@@ -73,6 +73,7 @@ import {
   type RollStageTrace,
   type RollStoryService,
 } from '../tools/roll-story.js';
+import { formatDirectorEmbedSummary } from '../tools/roll-director.js';
 import type { ParseResult } from '../tools/parse.js';
 import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } from '../tools/parse-run.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
@@ -403,6 +404,9 @@ export function rollBeatPayload(sessionId: string, beat: RollBeat): RollMessageP
     .addFields(
       { name: 'Bits', value: `${beat.bits} / ${beat.totalBits} bits`, inline: true },
       { name: 'Universe', value: beat.universe_id.replace(/^sha256:/, '').slice(0, 12), inline: true },
+      ...(beat.director
+        ? [{ name: 'Director 🎛️', value: formatDirectorEmbedSummary(beat.director), inline: false }]
+        : []),
     );
   return {
     content,
