@@ -945,8 +945,28 @@ function fallbackEventPlan(
   if (eventRef && /\b(guest|guests|rsvp|attending|going)\b/i.test(text)) {
     return { action: 'guests', event: eventRef };
   }
-  if (eventRef && emails.length > 0 && /\b(invite|add)\b/i.test(text)) {
+  if (eventRef && emails.length > 0 && /\binvite\b/i.test(text)) {
     return { action: 'invite', event: eventRef, emails };
+  }
+  if (eventRef && emails.length > 0 && /\badd\b/i.test(text)) {
+    const guests: LumaGuestInput[] = people
+      .filter((p): p is ScrapedPerson & { email: string } => Boolean(p.email))
+      .map((p) => {
+        const name = p.displayName || p.name;
+        return { email: p.email, ...(name ? { name } : {}) };
+      });
+    return { action: 'add_guest', event: eventRef, guests };
+  }
+  if (
+    /\b(create|host|schedule|make|new|update|edit|change|rename|move|reschedule|invite|add|approve|decline|waitlist)\b/i.test(
+      text,
+    )
+  ) {
+    return {
+      action: 'clarify',
+      question:
+        'The natural-language event planner is unavailable right now, so I did not modify Luma. Please retry when OpenRouter is configured or specify an exact event ID.',
+    };
   }
   if (eventRef) {
     return { action: 'view', event: eventRef };
