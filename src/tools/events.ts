@@ -1254,9 +1254,6 @@ export async function runEventsCommand(
     });
 
     const inviteEmails = new Set<string>(plan.inviteEmails ?? []);
-    for (const p of scrapedPeople) {
-      if (p.email) inviteEmails.add(p.email.toLowerCase());
-    }
 
     let invited = 0;
     let skipped: LumaSkippedGuest[] = [];

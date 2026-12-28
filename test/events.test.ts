@@ -201,6 +201,7 @@ describe('DETAILS:: JOIN $context $people & runEventsCommand', () => {
                   location: '123 George St, Sydney',
                   description: 'An evening on bio-computing and MLIR compilers.',
                   maxCapacity: 40,
+                  inviteEmails: ['alice@wetware.xyz'],
                 }),
               },
             },
