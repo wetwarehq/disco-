@@ -72,13 +72,14 @@ export function normalizeEmojiSlug(raw: string): { name: string; concept: string
     .filter(Boolean);
   const phrase = /\s/.test(cleaned);
   if (phrase && words.length > 1 && /^(?:a|an|the)$/i.test(words[0]!)) words.shift();
-  let name = '';
-  for (const word of words) {
-    const next = name ? `${name}_${word}` : word;
-    if (next.length > 32) break;
-    name = next;
+  const joined = words.join('_');
+  let name = joined.slice(0, 32);
+  // Prefer whole words, unless that would drop most of the name.
+  if (joined.length > 32 && joined[32] !== '_') {
+    const cut = name.lastIndexOf('_');
+    if (cut >= 16) name = name.slice(0, cut);
   }
-  if (!name && words[0]) name = words[0].slice(0, 32);
+  name = name.replace(/_+$/, '');
   if (!EMOJI_NAME_RE.test(name)) {
     throw new Error('Describe the emoji in words: at least 2 letters or digits are needed to name it.');
   }

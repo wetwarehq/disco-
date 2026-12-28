@@ -39,6 +39,8 @@ describe('normalizeEmojiSlug', () => {
     expect(normalizeEmojiSlug('a-team')).toEqual({ name: 'a_team', concept: 'a team' });
     expect(normalizeEmojiSlug('an-x')).toEqual({ name: 'an_x', concept: 'an x' });
     expect(normalizeEmojiSlug('a cat with a -_- face')).toEqual({ name: 'cat_with_a_face', concept: 'a cat with a -_- face' });
+    expect(normalizeEmojiSlug('a-supercalifragilisticexpialidocious-thing').name).toBe('a_supercalifragilisticexpialidoc');
+    expect(normalizeEmojiSlug('the-supercalifragilisticexpialidocious').name).toBe('the_supercalifragilisticexpialid');
     expect(() => normalizeEmojiSlug('🔥')).toThrow(/at least 2 letters or digits/);
   });
 });
