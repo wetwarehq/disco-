@@ -687,6 +687,8 @@ async function answerInner(
     }
   }
   const roomContext = activeRoom && activeRoom.status === 'active' ? [ensembleTurnContext(activeRoom, padText)] : [];
+  const eventsContext =
+    eventsRunner && lumaClient && !e.ephemeral ? [formatEventsTurnContext(lumaClient.defaultTimezone)] : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -701,6 +703,7 @@ async function answerInner(
           'This turn runs in a temporary sandbox. Only ./public-app/ is kept for the next turn; everything else is discarded.',
           ...roomContext,
           ...emoteContext,
+          ...eventsContext,
         ],
       });
       emit(stepForTask(r.task));
@@ -777,8 +780,6 @@ async function answerInner(
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const eventsContext =
-    eventsRunner && lumaClient && !e.ephemeral ? [formatEventsTurnContext(lumaClient.defaultTimezone)] : [];
   const turnContext = [...roomContext, ...emoteContext, ...eventsContext];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
