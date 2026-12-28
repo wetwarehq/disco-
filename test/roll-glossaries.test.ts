@@ -159,6 +159,7 @@ describe('Scene Generation Glossaries invariants', () => {
       'anime style',
       'modern anime',
       'rainy anime',
+      'cinematic anime lighting at sunrise',
       '2D anime',
       'cinematic anime lighting',
       'expressive cel shading',

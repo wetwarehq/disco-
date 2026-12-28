@@ -244,7 +244,7 @@ export const CHARACTER_POSTURE_GLOSSARY: readonly CategoricalEntry[] = [
 ] as const;
 
 const NAMED_ANIME_REF_RE =
-  /\b(?:otomo|akira|satoshi\s+kon|madhouse|watanabe|bebop|anno|gainax|khara|yuasa|science\s+saru|imaishi|trigger|shinkai|comix\s+wave|yamada|kyoani|kyoto\s+animation|ghibli|miyazaki|takahata|mappa|ufotable|bones|wit\s+studio|production\s+i\.g|shaft|sunrise|toei|cloverworks|a-1\s+pictures|pierrot|evangelion|ghost\s+in\s+the\s+shell|paprika|mononoke|frieren|cowboy\s+bebop|studio\s+[a-z0-9]+|80s|90s|19[789]\d|20[012]\d|ova)\b/i;
+  /\b(?:otomo|akira|satoshi\s+kon|madhouse|watanabe|bebop|anno|gainax|khara|yuasa|science\s+saru|imaishi|shinkai|comix\s+wave|yamada|kyoani|kyoto\s+animation|ghibli|miyazaki|takahata|mappa|ufotable|wit\s+studio|production\s+i\.g|toei|cloverworks|a-1\s+pictures|pierrot|evangelion|ghost\s+in\s+the\s+shell|paprika|mononoke|frieren|cowboy\s+bebop|studio\s+[a-z0-9]+|80s|90s|19[789]\d|20[012]\d|ova)\b/i;
 
 const GENERIC_ANIME_TERM_RE = /\b(?:anime|cel\s+shading|cel-shaded|manga)\b/i;
 
