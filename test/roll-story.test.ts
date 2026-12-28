@@ -765,7 +765,7 @@ describe('roll story sessions', () => {
     expect(started.beat.prompts).toHaveLength(3);
     expect(started.beat.director).toBeDefined();
     expect(started.beat.prompts[0]).toContain(
-      'cinematic film still, wide launch, a 2 kg copper ball, wooden floor,',
+      'cinematic film still, launch, a 2 kg copper ball, wooden floor,',
     );
     expect(started.beat.prompts[0]).toMatch(/--ar 239:100 --raw --s \d+ --c \d+$/);
     expect(started.beat.bits).toBe(0);
@@ -829,6 +829,25 @@ describe('roll story sessions', () => {
     expect(directorEvents).toHaveLength(2);
     expect(directorEvents[0]).toMatchObject({ kind: 'director', world: 'machine', bits: 0 });
     expect(directorEvents[1]).toMatchObject({ kind: 'director', world: 'machine', bits: 0 });
+
+    const staticDirector = {
+      ...a1.beat.director!,
+      shots: a1.beat.director!.shots.map((shot) => ({
+        ...shot,
+        categorical: { ...shot.categorical, camera_motion: 'static tripod' },
+      })),
+    };
+    const videoPrompts = shotPromptsFor(
+      await makeWater()({ scene: 'A ball moves.', rewrites: [] }),
+      2,
+      undefined,
+      'photoreal',
+      'video',
+      staticDirector,
+    );
+    expect(videoPrompts[1]).toContain('static tripod');
+    expect(videoPrompts[1]).not.toContain('crane up');
+    expect(videoPrompts[1]).not.toContain('natural camera movement');
   });
 
   it('closes sessions with a screenplay export and JSONL trace', async () => {

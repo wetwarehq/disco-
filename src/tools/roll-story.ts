@@ -503,6 +503,10 @@ export function incipitFor(
   return renderScreenplay(state, hinge, reflex, staging).text;
 }
 
+function stripDefaultCameraPrefix(description: string): string {
+  return description.replace(/^(?:wide|crane up|extreme close-up|tracking|insert)\s+/i, '');
+}
+
 export function shotPromptsFor(
   state: WaterRollResult,
   count: number,
@@ -514,25 +518,29 @@ export function shotPromptsFor(
   const frame = renderScreenplay(state, undefined, undefined, staging);
   return frame.shots.slice(0, Math.max(0, count)).map((shot, index) => {
     const sample = director ? (director.shots[index] ?? director.scene) : undefined;
+    const shotLabel = sample ? stripDefaultCameraPrefix(shot.description) : shot.description;
     const cue = sample ? `, ${formatDirectorPromptCue(sample, medium)}` : '';
     const mjExtra = sample ? formatDirectorMidjourneyParams(sample) : '';
     const mjSuffix = (baseFlags: string) => (mjExtra ? `${baseFlags} ${mjExtra}` : baseFlags);
     if (medium === 'video') {
       if (style === 'anime') {
-        return `2D anime animation cut, ${shot.description}, ${frame.subject}, ${frame.setting}${cue}, dynamic sakuga camera motion, expressive cel shading, cinematic anime lighting`;
+        const motion = sample ? '' : ', dynamic sakuga camera motion';
+        return `2D anime animation cut, ${shotLabel}, ${frame.subject}, ${frame.setting}${cue}${motion}, expressive cel shading, cinematic anime lighting`;
       }
       if (style === 'pseudoreal') {
-        return `stylised pseudoreal CGI film shot, ${shot.description}, ${frame.subject}, ${frame.setting}${cue}, fluid camera tracking, painterly 3D lighting, atmospheric depth`;
+        const motion = sample ? '' : ', fluid camera tracking';
+        return `stylised pseudoreal CGI film shot, ${shotLabel}, ${frame.subject}, ${frame.setting}${cue}${motion}, painterly 3D lighting, atmospheric depth`;
       }
-      return `cinematic live-action film shot, ${shot.description}, ${frame.subject}, ${frame.setting}${cue}, natural camera movement, 35mm film look, motivated lighting, realistic motion`;
+      const motion = sample ? '' : ', natural camera movement';
+      return `cinematic live-action film shot, ${shotLabel}, ${frame.subject}, ${frame.setting}${cue}${motion}, 35mm film look, motivated lighting, realistic motion`;
     }
     if (style === 'anime') {
-      return `anime keyframe still, ${shot.description}, ${frame.subject}, ${frame.setting}${cue}, expressive cel shading, cinematic anime lighting, crisp linework ${mjSuffix(midjourneyFlags('anime', '16:9'))}`;
+      return `anime keyframe still, ${shotLabel}, ${frame.subject}, ${frame.setting}${cue}, expressive cel shading, cinematic anime lighting, crisp linework ${mjSuffix(midjourneyFlags('anime', '16:9'))}`;
     }
     if (style === 'pseudoreal') {
-      return `stylised pseudoreal film frame, ${shot.description}, ${frame.subject}, ${frame.setting}${cue}, painterly 3D CG lighting, tactile textures, atmospheric depth ${mjSuffix(midjourneyFlags('pseudoreal', '16:9'))}`;
+      return `stylised pseudoreal film frame, ${shotLabel}, ${frame.subject}, ${frame.setting}${cue}, painterly 3D CG lighting, tactile textures, atmospheric depth ${mjSuffix(midjourneyFlags('pseudoreal', '16:9'))}`;
     }
-    return `cinematic film still, ${shot.description}, ${frame.subject}, ${frame.setting}${cue}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field ${mjSuffix(midjourneyFlags('photoreal', '239:100'))}`;
+    return `cinematic film still, ${shotLabel}, ${frame.subject}, ${frame.setting}${cue}, anamorphic 2.39:1, 35mm film grain, motivated lighting, shallow depth of field ${mjSuffix(midjourneyFlags('photoreal', '239:100'))}`;
   });
 }
 
