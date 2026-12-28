@@ -19,7 +19,7 @@ import {
 } from './luma.js';
 import { openRouterChat } from './openrouter-chat.js';
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_RE = /^[^\s@/:]+@[^\s@/:]+\.[^\s@/:]+$/;
 const INLINE_EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const URL_RE = /https?:\/\/[^\s<>()]+/gi;
 const DISCORD_MENTION_RE = /^<@!?(\d{17,22})>$/;
@@ -281,16 +281,16 @@ function parseSinglePerson(
   const clean = trimTrailingPunctuation(trimmed);
   if (!clean) return null;
 
-  if (EMAIL_RE.test(clean)) {
-    return { raw: clean, platform: 'email', email: clean.toLowerCase() };
-  }
-
   if (/^https?:\/\//i.test(clean)) {
     return parseUrlPerson(clean, clean);
   }
 
   if (/^(?:www\.)?(?:x\.com|twitter\.com|github\.com|linkedin\.com|instagram\.com|bsky\.app|lu\.ma)\/\S+$/i.test(clean)) {
     return parseUrlPerson(clean, `https://${clean}`);
+  }
+
+  if (EMAIL_RE.test(clean)) {
+    return { raw: clean, platform: 'email', email: clean.toLowerCase() };
   }
 
   const prefixed = /^(x|twitter|gh|github|li|linkedin|ig|instagram|bsky|bluesky):@?([A-Za-z0-9_.-]+)$/i.exec(clean);
