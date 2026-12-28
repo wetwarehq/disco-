@@ -13,6 +13,7 @@ export interface RollInput {
   count: number;
   style?: RollStyle;
   medium?: RollMedium;
+  director?: boolean | { seed?: string; scramble?: boolean };
   directorSeed?: string;
 }
 
@@ -184,8 +185,15 @@ export async function rollImages(input: RollInput, opts: RollOpts): Promise<stri
   const medium: RollMedium = input.medium ?? 'image';
   const description = await describe({ ...input, text, imageUrl }, opts);
   const styles = await stylesFor(description, count, style, medium, opts);
-  const directorBatch = input.directorSeed
-    ? sampleDirectorBatch({ sessionId: input.directorSeed, sceneIndex: 0, concept: description, style, medium }, count)
+  const directorSeed =
+    input.directorSeed ??
+    (input.director
+      ? typeof input.director === 'object' && input.director.seed
+        ? input.director.seed
+        : `roll:${style}:${medium}:${description}`
+      : undefined);
+  const directorBatch = directorSeed
+    ? sampleDirectorBatch({ sessionId: directorSeed, sceneIndex: 0, concept: description, style, medium }, count)
     : undefined;
   return styles.slice(0, count).map((stylePhrase, index) => {
     const sample = directorBatch?.samples[index];

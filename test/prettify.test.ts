@@ -82,7 +82,13 @@ describe('prettify block DSLs', () => {
 });
 
 describe('prettify tables', () => {
-  it('renders Markdown tables inside aligned monospaced code blocks', () => {
+  const expectTable = (input: string, expected: string) => {
+    const output = prettify(input);
+    expect(output).toBe(expected);
+    expect(prettify(output)).toBe(output);
+  };
+
+  it('renders Markdown tables as bullets of inline-code cells', () => {
     const input = [
       'Summary:',
       '',
@@ -93,58 +99,53 @@ describe('prettify tables', () => {
       '',
       'Done.',
     ].join('\n');
-    const expected = [
-      'Summary:',
-      '',
-      block(
-        '',
-        [
-          'Item  | Qty |  Price',
-          '------+-----+-------',
-          'Apple |  2  |  $1.50',
-          'Pear  | 10  | $12.00',
-        ].join('\n'),
-      ),
-      '',
-      'Done.',
-    ].join('\n');
-    expect(prettify(input)).toBe(expected);
-    expect(prettify(expected)).toBe(expected);
+    expectTable(
+      input,
+      'Summary:\n\n- **Apple** · `Qty: 2` · `Price: $1.50`\n- **Pear** · `Qty: 10` · `Price: $12.00`\n\nDone.',
+    );
   });
 
   it('handles tables without outer pipes, escaped pipes, and header-only tables', () => {
     const input = 'a | b\n---|---\nx \\| y | z';
-    const expected = block('', ['a     | b', '------+----', 'x | y | z'].join('\n'));
-    expect(prettify(input)).toBe(expected);
-    expect(prettify(expected)).toBe(expected);
+    expectTable(input, '- **x | y** · `b: z`');
 
     const headerOnly = '- a\n- b\n\n| a | b |\n|---|---|';
-    expect(prettify(headerOnly)).toBe(`- a\n- b\n\n${block('', 'a   | b\n----+----')}`);
+    expectTable(headerOnly, '- a\n- b\n\n- `a` · `b`');
   });
 
   it('preserves quoted tables and leaves already-fenced tables alone', () => {
     const quoted = '> | k | v |\n> |---|---|\n> | x | 1 |';
-    expect(prettify(quoted)).toBe('> ```\n> k   | v\n> ----+----\n> x   | 1\n> ```');
+    expectTable(quoted, '> - **x** · `v: 1`');
 
     const fenced = '```md\n| a | b |\n|---|---|\n| 1 | 2 |\n```';
-    expect(prettify(fenced)).toBe(fenced);
+    expectTable(fenced, fenced);
   });
 
   it('stops tables before adjacent headings containing pipes and keeps single-cell rows inside', () => {
     const withHeading = '| a | b |\n|---|---|\n| 1 | 2 |\n## Next | Section | Extra';
-    expect(prettify(withHeading)).toBe(
-      `${block('', 'a   | b\n----+----\n1   | 2')}\n## Next | Section | Extra`,
-    );
+    expectTable(withHeading, '- **1** · `b: 2`\n## Next | Section | Extra');
 
     const withSingleCell = '| a | b |\n|---|---|\nsolo\n| c | d |';
-    expect(prettify(withSingleCell)).toBe(
-      block('', ['a    | b', '-----+----', 'solo |', 'c    | d'].join('\n')),
-    );
+    expectTable(withSingleCell, '- **solo**\n- **c** · `b: d`');
 
     const withCrlfBreak = '| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n---\r\nNext section';
-    expect(prettify(withCrlfBreak)).toBe(
-      `${block('', 'a   | b\n----+----\n1   | 2')}\n---\r\nNext section`,
+    expectTable(withCrlfBreak, '- **1** · `b: 2`\n---\r\nNext section');
+  });
+
+  it('quotes cell backticks and skips empty cells and rows while keeping extra cells', () => {
+    expectTable('| k | v |\n|---|---|\n| x | a`b |', '- **x** · ``v: a`b``');
+    expectTable('| f | v |\n|---|---|\n| $\\frac{a}{b}$ | 1 |', '- `$\\frac{a}{b}$` · `v: 1`');
+    expectTable(
+      '| k | v |\n|---|---|\n| [Price $5](https://x.y) | 1 |',
+      '- **[Price $5](https://x.y)** · `v: 1`',
     );
+    expectTable('| k | v |\n|---|---|\n| $$ | pid=$$ |', '- `$$` · `v: pid=$$`');
+    expectTable('| a | b |\n|---|---|\n|  |  |', '- `a` · `b`');
+    expectTable(
+      '| a | b |\n|---|---|\n| one | |\n| | |\n| two | three | extra |',
+      '- **one**\n- **two** · `b: three` · `extra`',
+    );
+    expectTable('| a |\n|---|\n| *star* |', '- **\\*star\\***');
   });
 });
 

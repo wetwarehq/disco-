@@ -302,6 +302,21 @@ describe('POST /hook', () => {
     expect(research).toHaveBeenNthCalledWith(2, 'terminal agents', { depth: 'quick' });
   });
 
+  it('runs investigate through its own runner and reports it unavailable without a key', async () => {
+    const investigate = vi.fn(async (subject: string, _options?: ResearchOptions) => ({ text: `review of ${subject}` }));
+    const research = vi.fn(async () => ({ text: 'must not run' }));
+    const { url } = await listen({ hook: { research, investigate } });
+    const ok = await postHook(url, { cmd: 'investigate', args: { subject: 'gene drives', depth: 'quick' } });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true, cmd: 'investigate', report: 'review of gene drives' });
+    expect(investigate).toHaveBeenCalledWith('gene drives', { depth: 'quick' });
+    expect(research).not.toHaveBeenCalled();
+
+    const missing = await listen({ hook: { research } });
+    const unavailable = await postHook(missing.url, { cmd: 'investigate', args: { subject: 'gene drives' } });
+    expect(unavailable.status).toBeGreaterThanOrEqual(400);
+  });
+
   it('attributes optional research comments through LinearOps', async () => {
     const linearOps = { comment: vi.fn(async () => ({ url: 'https://linear.app/comment/2' })) } as unknown as LinearOps;
     const { url } = await listen({
@@ -680,9 +695,19 @@ describe('POST /hook', () => {
     await jsonError(
       await postHook(url, { cmd: 'recurse', args: { feature: 'skills', source: 'other' } }),
       400,
-      'source must be antigravity or prime-intellect',
+      'source must be antigravity, prime-intellect, or agora',
     );
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it('passes Agora through to recurse', async () => {
+    const start = vi.fn(async () => ({ status: 'started' }) as const);
+    const { url } = await listen({
+      hook: { recurse: { start, preflight: vi.fn(() => null) }, openRecurseThread: vi.fn() },
+    });
+    const response = await postHook(url, { cmd: 'recurse', args: { feature: 'skills', source: 'agora' } });
+    expect(response.status).toBe(202);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ source: 'agora' }), expect.any(Function));
   });
 
   it('returns Midjourney prompt JSON and echoes the copypasta as text', async () => {

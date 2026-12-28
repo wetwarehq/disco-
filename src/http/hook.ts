@@ -45,9 +45,10 @@ import { WalletError } from '../tools/wallet/policy.js';
 import { formatUsdc } from '../tools/wallet/payments.js';
 import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { InvestRequest } from '../tools/wallet/autoinvest/index.js';
-import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
+import { isRecurseSource, type RecurseService, type RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
+import { investigateFileName } from '../tools/investigate.js';
 import {
   formatGuildEmojiTable,
   formatReactionsTable,
@@ -85,6 +86,7 @@ export interface HookEmote {
 export interface HookDeps {
   token?: string;
   research: HookResearch | null;
+  investigate?: HookResearch | null;
   analyze: AnalyzeRunners | null;
   analyse?: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null;
   linear: HookLinear | null;
@@ -291,7 +293,8 @@ async function runCommand(
     };
   }
 
-  if (cmd === 'research') {
+  if (cmd === 'research' || cmd === 'investigate') {
+    const runner = cmd === 'investigate' ? deps.investigate : deps.research;
     const subject = requiredString(args, 'subject', 500);
     const rawDepth = args.depth;
     if (rawDepth !== undefined && rawDepth !== 'quick' && rawDepth !== 'deep') {
@@ -299,10 +302,10 @@ async function runCommand(
     }
     const depth = rawDepth === 'quick' ? 'quick' : 'deep';
     const issue = args.issue === undefined ? undefined : issueId(args, 'issue');
-    if (!deps.research || (issue && !deps.linear && !deps.linearOps)) toolUnavailable(cmd);
+    if (!runner || (issue && !deps.linear && !deps.linearOps)) toolUnavailable(cmd);
     let report: ParsedTextResult;
     try {
-      report = await deps.research(subject, { depth });
+      report = await runner(subject, { depth });
     } catch (error) {
       return toolFailed(cmd, error);
     }
@@ -317,7 +320,7 @@ async function runCommand(
           : await deps.linear!.comment(issue, `${report.text}\n\n— requested via disco hook`);
         fields.linear = { url: comment.url };
       } catch (error) {
-        logFailure('http /hook research Linear comment failed:', error);
+        logFailure(`http /hook ${cmd} Linear comment failed:`, error);
         fields.linearError = 'Linear comment failed';
       }
     }
@@ -328,9 +331,9 @@ async function runCommand(
       ...(channel
         ? {
             echo: (channelId: string) =>
-              echoFile(deps, channelId, `**Research (hook):** ${subject.slice(0, 150)}`, {
+              echoFile(deps, channelId, `**${cmd === 'investigate' ? 'Investigation' : 'Research'} (hook):** ${subject.slice(0, 150)}`, {
                 attachment: Buffer.from(report.text, 'utf8'),
-                name: researchFileName(subject),
+                name: cmd === 'investigate' ? investigateFileName(subject) : researchFileName(subject),
               }),
           }
         : {}),
@@ -604,8 +607,8 @@ async function runCommand(
   if (cmd === 'recurse') {
     const feature = requiredString(args, 'feature', 500);
     const source = requiredString(args, 'source', 32);
-    if (source !== 'antigravity' && source !== 'prime-intellect') {
-      throw new HttpError(400, 'source must be antigravity or prime-intellect');
+    if (!isRecurseSource(source)) {
+      throw new HttpError(400, 'source must be antigravity, prime-intellect, or agora');
     }
     const repo = optionalString(args, 'repo', 200)?.trim() || undefined;
     const channelId = channel ?? askDeps.fleet.integrations?.github?.eventsChannelId;
@@ -641,7 +644,7 @@ async function runCommand(
     let started;
     try {
       started = await deps.recurse.start(
-        { feature, source: source as RecurseSource, repo, username: 'hook', channelId, envelope },
+        { feature, source, repo, username: 'hook', channelId, envelope },
         (name, header, spec) => deps.openRecurseThread!(channelId, name, header, spec),
       );
     } catch (error) {
@@ -1478,6 +1481,7 @@ export async function handleHookRequest(
     ![
       'ask',
       'research',
+      'investigate',
       'explain',
       'check',
       'confirm',
@@ -1503,7 +1507,7 @@ export async function handleHookRequest(
     throw new HttpError(400, 'unknown command');
   }
   const exclusive =
-    cmd === 'research' || cmd === 'recurse' || cmd === 'confirm' || cmd === 'rubric' || cmd === 'image' || cmd === 'video';
+    cmd === 'research' || cmd === 'investigate' || cmd === 'recurse' || cmd === 'confirm' || cmd === 'rubric' || cmd === 'image' || cmd === 'video';
   const key = `hook:${cmd}`;
   if (exclusive && busy.has(key)) {
     sendJson(res, 409, { error: 'busy' });
