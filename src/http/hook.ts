@@ -38,6 +38,11 @@ import {
   type LumaGuestStatus,
   type LumaVisibility,
 } from '../tools/luma.js';
+import {
+  runEventsCommand,
+  type EventsCommandInput,
+  type EventsCommandResult,
+} from '../tools/events.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
 import type { GitHubBuilds } from '../tools/build.js';
@@ -112,6 +117,7 @@ export interface HookDeps {
   updates?: UpdateLoopService | null;
   publishEnsembleSurface?: ((dir: string, roomId: string, channelId?: string) => Promise<{ id: string; url: string }>) | null;
   luma?: LumaClient | null;
+  events?: ((input: EventsCommandInput) => Promise<EventsCommandResult>) | null;
   emote?: HookEmote | null;
   notify: ((channelId: string, content: string) => Promise<void>) | null;
   notifyFile: ((channelId: string, content: string, file: HookFile) => Promise<void>) | null;
@@ -938,6 +944,79 @@ async function runCommand(
     };
   }
 
+  if (cmd === 'events') {
+    if (!deps.luma && !deps.events) throw new HttpError(503, 'luma is not configured');
+    const context = optionalString(args, 'context', 4000)?.trim() || undefined;
+    const people = optionalString(args, 'people', 2000)?.trim() || undefined;
+    const allowAutoRetrieve =
+      args.allowAutoRetrieve === undefined
+        ? true
+        : typeof args.allowAutoRetrieve === 'boolean'
+          ? args.allowAutoRetrieve
+          : (() => {
+              throw new HttpError(400, 'allowAutoRetrieve must be a boolean');
+            })();
+    const scrape =
+      args.scrape === undefined
+        ? true
+        : typeof args.scrape === 'boolean'
+          ? args.scrape
+          : (() => {
+              throw new HttpError(400, 'scrape must be a boolean');
+            })();
+    const memorySnippets: string[] = [];
+    if (allowAutoRetrieve && deps.memory && channel) {
+      try {
+        const hits = deps.memory.search([`channel:${channel}`], {
+          query: context ?? 'event meetup salon dinner',
+          mode: 'hybrid',
+          limit: 5,
+          includeRelated: true,
+        });
+        for (const hit of hits) {
+          if (hit.text.trim()) memorySnippets.push(hit.text.trim().slice(0, 300));
+        }
+      } catch {
+        // Best-effort auto-retrieve.
+      }
+    }
+    try {
+      const input: EventsCommandInput = {
+        ...(context ? { context } : {}),
+        ...(people ? { people } : {}),
+        allowAutoRetrieve,
+        scrape,
+        allowWrites: true,
+        ...(memorySnippets.length > 0 ? { memorySnippets } : {}),
+      };
+      const result = deps.events
+        ? await deps.events(input)
+        : await runEventsCommand(input, { luma: deps.luma! });
+      return {
+        status: 200,
+        fields: {
+          action: result.action,
+          plan: result.plan,
+          people: result.people,
+          ...(result.event ? { event: result.event } : {}),
+          ...(result.events ? { events: result.events } : {}),
+          ...(result.guests ? { guests: result.guests } : {}),
+          ...(result.invited !== undefined ? { invited: result.invited } : {}),
+          ...(result.skipped ? { skipped: result.skipped } : {}),
+          output: result.output,
+        },
+        primary: result.output,
+        ...(channel && !result.ephemeral ? { echo: (channelId: string) => echoText(deps, channelId, result.output) } : {}),
+      };
+    } catch (error) {
+      if (error instanceof LumaResolveError) throw new HttpError(400, error.message);
+      if (error instanceof LumaApiError) {
+        throw new HttpError(error.status >= 400 && error.status < 500 ? error.status : 502, error.message);
+      }
+      throw error;
+    }
+  }
+
   if (cmd === 'event') {
     if (!deps.luma) throw new HttpError(503, 'luma is not configured');
     const op = requiredString(args, 'op', 32).trim().toLowerCase();
@@ -1596,6 +1675,7 @@ export async function handleHookRequest(
       'comment',
       'linear',
       'build',
+      'events',
       'event',
       'recurse',
       'improve',

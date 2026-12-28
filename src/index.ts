@@ -49,6 +49,7 @@ import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
 import { planLinearWrites } from './tools/linear-intent.js';
 import { LumaClient } from './tools/luma.js';
+import { runEventsCommand, type EventsCommandInput } from './tools/events.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
 import { investigate } from './tools/investigate.js';
@@ -154,6 +155,15 @@ const lumaClient = rt.lumaApiKey
       calendarId: lumaConfig?.calendarId ?? rt.lumaCalendarId,
       defaultTimezone: lumaConfig?.defaultTimezone,
     })
+  : null;
+const eventsModel = (fleet.defaults.models?.conversation ?? fleet.defaults.model).replace(/^openrouter\//, '');
+const eventsRunner = lumaClient
+  ? (input: EventsCommandInput) =>
+      runEventsCommand(input, {
+        luma: lumaClient,
+        ...(rt.openrouterApiKey ? { openrouterApiKey: rt.openrouterApiKey, model: eventsModel } : {}),
+        ...(rt.xBearerToken ? { xBearerToken: rt.xBearerToken } : {}),
+      })
   : null;
 const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
 const researchRunner = rt.openrouterApiKey
@@ -531,6 +541,7 @@ const bots = new Map(
       updatesService,
       investigateRunner,
       improveRunner,
+      eventsRunner,
     );
     return [b.name, bot] as const;
   }),
@@ -1053,6 +1064,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       updates: updatesService,
       publishEnsembleSurface,
       luma: lumaClient,
+      events: eventsRunner,
       emote: bots.get(firstBotName)!,
     },
     ...(linearWebhook ? { linearWebhook } : {}),
