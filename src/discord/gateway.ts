@@ -1756,7 +1756,9 @@ export class BotClient {
     const memorySnippets: string[] = [];
     if (this.memory) {
       try {
-        const namespaces = [`user:${interaction.user.id}`, `channel:${interaction.channelId}`];
+        const namespaces = interaction.guildId
+          ? [`channel:${interaction.channelId}`]
+          : [`user:${interaction.user.id}`, `channel:${interaction.channelId}`];
         const query = context ?? 'event meetup salon dinner';
         const hits = this.memory.search(namespaces, { query, mode: 'hybrid', limit: 5, includeRelated: true });
         for (const hit of hits) {
