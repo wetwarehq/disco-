@@ -54,7 +54,7 @@ export interface RollTraceEvent {
   universe_id?: string;
   concept?: string;
   model?: string;
-  stagings?: RollStageTrace[];
+  stagings?: (Omit<RollStageTrace, 'physics'> & { physics?: string })[];
   cast?: RollStageCandidate['cast'];
   world?: 'machine' | 'reader' | 'engine';
   control?: string;
