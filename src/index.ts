@@ -1161,6 +1161,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       image: imagesRunner,
       video: videosRunner,
       taste,
+      optionScope: (channelId) => bots.get(firstBotName)!.optionScope(channelId),
       postOptions: (channelId, set, files) => bots.get(firstBotName)!.postHookOptions(channelId, set, files),
       requestPayment: (channelId, url) => bots.get(firstBotName)!.requestPayment(channelId, url),
       requestInvest: (channelId, request) => bots.get(firstBotName)!.requestInvest(channelId, request),

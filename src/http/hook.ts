@@ -45,7 +45,7 @@ import {
 } from '../tools/events.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { VideoInput, VideoOptionsResult } from '../tools/video.js';
-import { HOOK_REQUESTER, type OptionSet, type TasteService } from '../taste/index.js';
+import { HOOK_REQUESTER, type OptionScope, type OptionSet, type TasteService } from '../taste/index.js';
 import type { OptionMedium } from '../taste/options.js';
 import type { GitHubBuilds } from '../tools/build.js';
 import { WalletError } from '../tools/wallet/policy.js';
@@ -114,6 +114,7 @@ export interface HookDeps {
   image: HookImage | null;
   video: HookVideo | null;
   taste?: TasteService | null;
+  optionScope?: ((channelId: string) => Promise<OptionScope>) | null;
   postOptions?: ((channelId: string, set: OptionSet, options: HookOption[]) => Promise<void>) | null;
   canNotify: ((channelId: string) => Promise<boolean>) | null;
   rubric: HookRubric | null;
@@ -289,7 +290,7 @@ function reserveOptions(cmd: OptionMedium, deps: HookDeps): TasteService {
 }
 
 /** Option 1 also fills the top-level fields, which older clients read. */
-function optionsOutcome(
+async function optionsOutcome(
   deps: HookDeps,
   taste: TasteService,
   medium: 'image' | 'video',
@@ -297,13 +298,17 @@ function optionsOutcome(
   result: { style: string; model: string },
   options: HookOption[],
   fields: Record<string, unknown>,
-): HookOutcome {
+  channel: string | undefined,
+): Promise<HookOutcome> {
+  const hidden: OptionScope = { guildId: null, persist: false };
+  const scope = channel
+    ? ((await deps.optionScope?.(channel).catch(() => hidden)) ?? hidden)
+    : { guildId: null, persist: true };
   const set = taste.open({
     medium,
     request,
     requesterId: HOOK_REQUESTER,
-    guildId: null,
-    persist: true,
+    ...scope,
     model: result.model,
     style: result.style,
     options: options.map(({ label, prompt }) => ({ label, prompt })),
@@ -923,7 +928,7 @@ async function runCommand(
     } catch (error) {
       return toolFailed(cmd, error);
     }
-    return optionsOutcome(deps, taste, cmd, prompt, result, result.options, { style: result.style });
+    return optionsOutcome(deps, taste, cmd, prompt, result, result.options, { style: result.style }, channel);
   }
 
   if (cmd === 'video') {
@@ -941,12 +946,12 @@ async function runCommand(
     const options = result.options.map((option) => ({ ...option, contentType: 'video/mp4' }));
     const first = options[0]!;
     return {
-      ...optionsOutcome(deps, taste, cmd, prompt, result, options, {
+      ...(await optionsOutcome(deps, taste, cmd, prompt, result, options, {
         model: result.model,
         duration: result.duration,
         mime: first.contentType,
         base64: first.bytes.toString('base64'),
-      }),
+      }, channel)),
       media: { bytes: first.bytes, mime: first.contentType, filename: mediaFilename('video', 'mp4') },
     };
   }

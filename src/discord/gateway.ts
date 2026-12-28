@@ -103,7 +103,7 @@ import {
 } from './emote.js';
 import { Telemeter } from './telemetry.js';
 import type { EmoteGenInput, GeneratedEmojis } from '../tools/emote-gen.js';
-import { TasteService, type NewOptionSet, type OptionSet } from '../taste/index.js';
+import { TasteService, type NewOptionSet, type OptionScope, type OptionSet } from '../taste/index.js';
 import type { OptionMedium } from '../taste/options.js';
 import { collectReplyChain, type ReplySummarizer } from './reply-chain.js';
 import { fallbackThreadName } from './thread-name.js';
@@ -134,7 +134,6 @@ type VideoReply = (content: string, ephemeral?: boolean) => Promise<unknown>;
 type ImageGuardBlock = { retryAfter: number };
 export type OptionFile = { attachment: Buffer; name: string };
 type PublishVideos = (clips: { label: string; bytes: Buffer }[]) => Promise<{ id: string; url: string }>;
-type OptionScope = { guildId: string | null; persist: boolean };
 
 const DAILY_LIMIT_MESSAGE = 'Today’s render limit for this server is used up. Try again after 00:00 UTC.';
 
@@ -1123,7 +1122,7 @@ export class BotClient {
     }
   }
 
-  private async optionScope(channelId: string): Promise<OptionScope> {
+  async optionScope(channelId: string): Promise<OptionScope> {
     const channel = await this.client.channels.fetch(channelId);
     const guildId = channel && 'guildId' in channel ? (channel.guildId ?? null) : null;
     const hidden =
@@ -3487,7 +3486,6 @@ export class BotClient {
 
   /** Posts a set made through the HTTP hook, so critics can pick from it in Discord. */
   async postHookOptions(channelId: string, set: OptionSet, files: { label: string; bytes: Buffer; contentType: string }[]): Promise<void> {
-    this.taste.setGuild(set.id, (await this.optionScope(channelId)).guildId);
     if (set.medium === 'video') return this.postVideoOptions(channelId, set, 'Video', files);
     await this.postOptions(
       channelId,

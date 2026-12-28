@@ -76,8 +76,7 @@ describe('TasteService', () => {
 
   it('settles a hook set once every critic has picked', () => {
     const taste = service({ critics: ['9'] }).open();
-    const { id } = taste.open(newSet({ requesterId: HOOK_REQUESTER, guildId: null }));
-    taste.setGuild(id, 'g');
+    const { id } = taste.open(newSet({ requesterId: HOOK_REQUESTER }));
     taste.pick(id, '9', 1);
     expect(taste.settled(id)).toBe(true);
   });

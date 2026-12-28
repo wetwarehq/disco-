@@ -33,13 +33,16 @@ export interface OptionSet {
   options: StoredOption[];
 }
 
-export interface NewOptionSet {
+/** Where a set is shown. `persist: false` keeps it in memory only (DMs, voice and private threads). */
+export interface OptionScope {
+  guildId: string | null;
+  persist: boolean;
+}
+
+export interface NewOptionSet extends OptionScope {
   medium: OptionMedium;
   request: string;
   requesterId: string;
-  guildId: string | null;
-  /** False keeps the set in memory only (DMs, voice and private threads). */
-  persist: boolean;
   model: string;
   style?: string;
   emojiName?: string;
@@ -133,11 +136,6 @@ export class TasteService {
       throw error;
     }
     return this.get(id)!;
-  }
-
-  /** Records the server a hook-made set was posted to. */
-  setGuild(id: string, guildId: string | null): void {
-    this.dbOf(id)?.prepare('UPDATE option_sets SET guild_id = ? WHERE id = ?').run(guildId, id);
   }
 
   get(id: string): OptionSet | null {

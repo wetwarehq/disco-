@@ -777,7 +777,9 @@ describe('POST /hook', () => {
     }));
     const postOptions = vi.fn(async () => {});
     const taste = new TasteService({ dbPath: ':memory:', config: { maxDailyRenders: 4 } });
-    const { url } = await listen({ hook: { image, taste, postOptions, canNotify: async () => true } });
+    const open = vi.spyOn(taste, 'open');
+    const optionScope = async () => ({ guildId: 'g', persist: false });
+    const { url } = await listen({ hook: { image, taste, optionScope, postOptions, canNotify: async () => true } });
 
     const response = await postHook(url, {
       cmd: 'image',
@@ -794,6 +796,7 @@ describe('POST /hook', () => {
       mime: 'image/webp',
       base64: Buffer.from('far').toString('base64'),
     });
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ guildId: 'g', persist: false }));
     expect(postOptions).toHaveBeenCalledWith(defaultChannel, expect.objectContaining({ id: json.set }), expect.any(Array));
 
     const choose = (option: string) => postHook(url, { cmd: 'choose', args: { set: json.set, option } });
