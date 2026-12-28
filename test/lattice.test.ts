@@ -70,10 +70,24 @@ export function helperB(cmd: string) {
 `,
       );
       await writeFile(
+        join(dir, 'scripts/helper.py'),
+        `def infer(model):
+    model.eval()
+    return 1
+`,
+      );
+      await writeFile(
         join(dir, 'scripts/run.py'),
         `import subprocess
+from .helper import infer
 def run_job(x):
     return subprocess.run(["echo", x])
+`,
+      );
+      await writeFile(
+        join(dir, 'scripts/common.sh'),
+        `#!/usr/bin/env bash
+log_step() { echo "$1"; }
 `,
       );
       await writeFile(
@@ -95,10 +109,10 @@ deploy_all() {
       await symlink('/etc/hosts', join(dir, 'src/escape.ts'));
 
       const module = await lowerRepository(dir, { name: 'test/repo' });
-      expect(module.stats.files).toBe(5);
+      expect(module.stats.files).toBe(7);
       expect(module.stats.dialects.ts).toBe(2);
-      expect(module.stats.dialects.py).toBe(1);
-      expect(module.stats.dialects.sh).toBe(1);
+      expect(module.stats.dialects.py).toBe(2);
+      expect(module.stats.dialects.sh).toBe(2);
       expect(module.stats.dialects.doc).toBe(1);
       expect(module.files.some((f) => f.path.includes('escape.ts'))).toBe(false);
       expect(module.files.some((f) => f.path.includes('blob.bin'))).toBe(false);
@@ -109,6 +123,9 @@ deploy_all() {
       expect(analysis.propagatedEffects['src/a.ts']?.tags).toContain('exec' satisfies EffectTag);
       expect(analysis.taintFindings.some((f) => f.file === 'src/a.ts' && f.rule === 'untrusted-reaches-exec')).toBe(true);
       expect(analysis.taintFindings.some((f) => f.file === 'src/b.ts' && f.rule === 'secret-near-exec')).toBe(true);
+      expect(analysis.taintFindings.some((f) => f.file === 'scripts/helper.py' && f.rule === 'dynamic-eval')).toBe(false);
+      expect(analysis.importsByFile['scripts/run.py']).toContain('scripts/helper.py');
+      expect(analysis.importsByFile['scripts/deploy.sh']).toContain('scripts/common.sh');
       expect(analysis.unusedExports.some((s) => s.symName === 'unusedExportA')).toBe(true);
 
       const dah1 = projectLatticeToDah(module, analysis);
@@ -124,11 +141,18 @@ deploy_all() {
       expect(mlir).toContain('sh.file');
       expect(mlir).toContain('effect.sink');
 
-      const truncated = printMlir(module, { maxBytes: 120 });
+      const truncated = printMlir(module, { maxBytes: 280 });
       expect(truncated).toContain('[mlir truncated');
+      expect(truncated.trimEnd().split('\n').at(-1)).toMatch(/^\} loc\(/);
+      expect((truncated.match(/\{/g) ?? []).length).toBe((truncated.match(/\}/g) ?? []).length);
+
+      const pyOnly = printMlir(module, { dialect: 'py' });
+      expect(pyOnly).toContain('py.file');
+      expect(pyOnly).not.toContain('ts.file');
+      expect(pyOnly).not.toContain('sh.file');
 
       const summary = printModuleSummary(module);
-      expect(summary).toContain('| Files lowered | 5');
+      expect(summary).toContain('| Files lowered | 7');
 
       const tools = Object.fromEntries(
         latticeTools(module, analysis, dah1.rootHex).map((tool) => [tool.name, tool]),
