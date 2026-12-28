@@ -1294,9 +1294,16 @@ export async function runEventsCommand(
   }
 
   if (plan.action === 'update') {
+    let baseDescription = plan.description;
+    if (baseDescription === undefined && scrapedPeople.length > 0) {
+      const existing = await deps.luma.getEvent(plan.event);
+      baseDescription = existing.description_md ?? existing.description ?? undefined;
+    }
     const joinedDescription =
-      plan.description !== undefined || scrapedPeople.length > 0
-        ? buildJoinedDescription(plan.description, scrapedPeople)
+      baseDescription !== undefined || scrapedPeople.length > 0
+        ? baseDescription === '' && scrapedPeople.length === 0
+          ? ''
+          : buildJoinedDescription(baseDescription, scrapedPeople)
         : undefined;
     const hasEventFieldUpdate = Boolean(
       plan.name ||
