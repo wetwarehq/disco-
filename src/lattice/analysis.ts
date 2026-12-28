@@ -1,5 +1,10 @@
 import { fileOps, walkOps, type ModuleOp, type SymbolEntry } from './ir.js';
 
+interface AbstractionConfig {
+  generation: number;
+  symbolScopedFiles: string[];
+}
+
 export interface JoinSemilattice<T> {
   bottom(): T;
   top(): T;
@@ -15,6 +20,7 @@ export interface EffectLatticeValue {
 }
 
 const ALL_EFFECT_TAGS: EffectTag[] = ['eval', 'exec', 'fs-write', 'network', 'secret', 'untrusted'];
+const DEFAULT_ABSTRACTION: AbstractionConfig = { generation: 0, symbolScopedFiles: [] };
 
 export const EffectLattice: JoinSemilattice<EffectLatticeValue> = {
   bottom: () => ({ kind: 'bottom', tags: [] }),
@@ -103,6 +109,11 @@ export interface LatticeAnalysis {
   fixpointIterations: number;
   fixpointConverged: boolean;
   taintFindings: TaintFinding[];
+  refinement: {
+    generation: number;
+    symbolScopedFiles: string[];
+    suppressed: TaintFinding[];
+  };
   unusedExports: SymbolEntry[];
   hotspots: HotspotEntry[];
 }
@@ -185,7 +196,83 @@ const ENTRYPOINT_BASENAMES = new Set([
   'src/keystore/cli.ts',
 ]);
 
-export function analyzeModule(module: ModuleOp): LatticeAnalysis {
+function symbolScopesForFile(
+  fOp: ReturnType<typeof fileOps>[number],
+): { nodes: string[]; states: Record<string, EffectLatticeValue> } | null {
+  if (fOp.dialect !== 'ts') return null;
+  const symbols = fOp.regions.flatMap((region) => region.blocks.flatMap((block) =>
+    block.ops.filter((op) => op.dialect === 'sym'),
+  ));
+  if (symbols.length === 0) return null;
+
+  const moduleTags = new Set<EffectTag>();
+  const directByNode: Record<string, EffectLatticeValue> = {};
+  const callsByNode: Record<string, string[]> = {};
+  const nodesByName = new Map<string, string[]>();
+  const allNodes = symbols.map((sym) => sym.id);
+  for (const sym of symbols) {
+    if (!sym.symName) continue;
+    const nodes = nodesByName.get(sym.symName) ?? [];
+    nodes.push(sym.id);
+    nodesByName.set(sym.symName, nodes);
+  }
+  for (const sym of symbols) {
+    const node = sym.id;
+    const tags = new Set<EffectTag>();
+    const calls = new Set<string>();
+    for (const op of walkOps(sym)) {
+      if (op.dialect === 'effect') {
+        const kind = typeof op.attrs.kind === 'string' ? op.attrs.kind : '';
+        const tag = mapEffectAttr(op.name, kind);
+        if (!tag) continue;
+        if (op.attrs.scope === 'module' || typeof op.attrs.symbol !== 'string') moduleTags.add(tag);
+        else tags.add(tag);
+      } else if (op.dialect === 'call' && op.symName) {
+        for (const callee of nodesByName.get(op.symName) ?? []) calls.add(callee);
+      }
+    }
+    if (sym.attrs.callsTruncated === true) {
+      for (const target of allNodes) calls.add(target);
+    }
+    directByNode[node] = effectValueFromTags(tags);
+    callsByNode[node] = [...calls].sort();
+  }
+
+  // Module-level effect ops sit beside symbols and therefore join every scope.
+  for (const op of walkOps(fOp)) {
+    if (op.dialect !== 'effect' || typeof op.attrs.symbol === 'string') continue;
+    const kind = typeof op.attrs.kind === 'string' ? op.attrs.kind : '';
+    const tag = mapEffectAttr(op.name, kind);
+    if (tag) moduleTags.add(tag);
+  }
+  if (moduleTags.size > 0) {
+    for (const node of Object.keys(directByNode)) {
+      directByNode[node] = effectValueFromTags([...directByNode[node]!.tags, ...moduleTags]);
+    }
+  }
+
+  const nodes = Object.keys(directByNode).sort();
+  const fixpoint = solveFixpoint(nodes, EffectLattice, directByNode, (node, current) => {
+    let value = directByNode[node] ?? EffectLattice.bottom();
+    for (const callee of callsByNode[node] ?? []) {
+      value = EffectLattice.join(value, current[callee] ?? EffectLattice.bottom());
+    }
+    return value;
+  });
+  return { nodes, states: fixpoint.states };
+}
+
+function isRefinableFile(module: ModuleOp, file: string): boolean {
+  const op = fileOps(module).find((candidate) => candidate.loc.file === file);
+  return Boolean(op && op.dialect === 'ts' && op.regions.some((region) =>
+    region.blocks.some((block) => block.ops.some((child) => child.dialect === 'sym')),
+  ));
+}
+
+export function analyzeModule(
+  module: ModuleOp,
+  abstraction: AbstractionConfig = DEFAULT_ABSTRACTION,
+): LatticeAnalysis {
   const files = module.files.map((f) => f.path).sort();
   const importsByFile: Record<string, string[]> = {};
   const importersByFile: Record<string, string[]> = {};
@@ -248,12 +335,26 @@ export function analyzeModule(module: ModuleOp): LatticeAnalysis {
   });
 
   const taintFindings: TaintFinding[] = [];
+  const suppressed: TaintFinding[] = [];
+  const appliedScopedFiles: string[] = [];
+  const scopedFiles = new Set(abstraction.symbolScopedFiles);
   for (const file of files) {
     if (file.startsWith('test/') || file.endsWith('.test.ts')) continue;
     const direct = directEffects[file]!;
     const prop = fixpoint.states[file]!;
     const directSet = new Set(direct.tags);
     const propSet = new Set(prop.tags);
+    const scopes = scopedFiles.has(file)
+      ? symbolScopesForFile(fileOps(module).find((op) => op.loc.file === file)!)
+      : null;
+    if (scopes) appliedScopedFiles.push(file);
+    const scopeValues = scopes ? Object.values(scopes.states) : [];
+    const hasUntrustedExec = scopes
+      ? scopeValues.some((value) => value.tags.includes('untrusted') && value.tags.includes('exec'))
+      : directSet.has('untrusted') && directSet.has('exec');
+    const hasSecretExec = scopes
+      ? scopeValues.some((value) => value.tags.includes('secret') && value.tags.includes('exec'))
+      : directSet.has('secret') && directSet.has('exec');
 
     if (directSet.has('eval')) {
       taintFindings.push({
@@ -264,7 +365,7 @@ export function analyzeModule(module: ModuleOp): LatticeAnalysis {
         detail: 'Direct dynamic eval/Function sink detected.',
       });
     }
-    if (directSet.has('untrusted') && directSet.has('exec')) {
+    if (hasUntrustedExec) {
       taintFindings.push({
         file,
         severity: 'high',
@@ -281,8 +382,26 @@ export function analyzeModule(module: ModuleOp): LatticeAnalysis {
         detail: 'Untrusted input file transitively imports a process-exec sink.',
       });
     }
-    if (directSet.has('secret') && directSet.has('exec')) {
+    if (hasSecretExec) {
       taintFindings.push({
+        file,
+        severity: 'medium',
+        rule: 'secret-near-exec',
+        tags: [...direct.tags],
+        detail: 'Credential access and process execution coexist in this file; verify child env isolation.',
+      });
+    }
+    if (scopes && directSet.has('untrusted') && directSet.has('exec') && !hasUntrustedExec) {
+      suppressed.push({
+        file,
+        severity: 'high',
+        rule: 'untrusted-to-exec',
+        tags: [...direct.tags],
+        detail: 'Untrusted input and process execution coexist directly in this file.',
+      });
+    }
+    if (scopes && directSet.has('secret') && directSet.has('exec') && !hasSecretExec) {
+      suppressed.push({
         file,
         severity: 'medium',
         rule: 'secret-near-exec',
@@ -333,9 +452,26 @@ export function analyzeModule(module: ModuleOp): LatticeAnalysis {
     fixpointIterations: fixpoint.iterations,
     fixpointConverged: fixpoint.converged,
     taintFindings,
+    refinement: {
+      generation: abstraction.generation,
+      symbolScopedFiles: appliedScopedFiles.sort(),
+      suppressed,
+    },
     unusedExports,
     hotspots,
   };
+}
+
+export function symbolScopeOracle(module: ModuleOp, finding: TaintFinding): 'real' | 'spurious' | 'unknown' {
+  if (finding.rule !== 'untrusted-to-exec' && finding.rule !== 'secret-near-exec') return 'unknown';
+  if (!isRefinableFile(module, finding.file)) return 'unknown';
+  const refined = analyzeModule(module, {
+    generation: 1,
+    symbolScopedFiles: [finding.file],
+  });
+  return refined.refinement.suppressed.some(
+    (candidate) => candidate.file === finding.file && candidate.rule === finding.rule,
+  ) ? 'spurious' : 'real';
 }
 
 export function diffLattice(

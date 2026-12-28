@@ -1,0 +1,396 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { BackgroundRsiService, type BackgroundRsiConfig, type BackgroundRsiDeps } from '../src/tools/background-rsi.js';
+import type { ImproveService, ImproveSnapshot } from '../src/tools/improve.js';
+import type { RecurseService } from '../src/tools/recurse.js';
+
+type ImprovePreflight = ReturnType<ImproveService['preflight']>;
+
+function snapshot(root: string, loss = 0, cegarStatus: ImproveSnapshot['cegarStatus'] = 'converged'): ImproveSnapshot {
+  return {
+    repo: 'owner/repo',
+    cegarStatus,
+    sourceRoot: root,
+    dahRoot: `${root}dah`,
+    stats: {
+      files: 3,
+      skippedFiles: 0,
+      totalLines: 20,
+      totalBytes: 200,
+      ops: 20,
+      symbols: 4,
+      imports: 3,
+      calls: 2,
+      effects: 1,
+      dialects: { ts: 3 },
+    },
+    cycles: 0,
+    coarseFindings: 1,
+    real: 0,
+    spurious: loss > 0 ? 1 : 0,
+    loss: {
+      falsePositiveRate: loss,
+      coarseness: 0,
+      loss,
+      verified: loss > 0 ? 1 : 0,
+      real: 0,
+      spurious: loss > 0 ? 1 : 0,
+    },
+    abstraction: { generation: 0, symbolScopedFiles: [] },
+    implications: [],
+    traceRoot: 'f'.repeat(64),
+    goal: 'Audit the lattice without changing behavior.',
+  };
+}
+
+async function makeService(
+  roots: string[],
+  overrides: {
+    config?: BackgroundRsiConfig;
+    preflight?: () => ImprovePreflight;
+    snapshotFn?: (index: number) => Promise<ImproveSnapshot> | ImproveSnapshot;
+    runResult?: Awaited<ReturnType<ImproveService['run']>>;
+    runError?: Error;
+    recurseResult?: Awaited<ReturnType<RecurseService['start']>>;
+    recurseError?: Error;
+    now?: () => number;
+  } = {},
+) {
+  const dir = await mkdtemp(join(tmpdir(), 'disco-background-rsi-'));
+  let index = 0;
+  const snapshotFn = overrides.snapshotFn ?? ((i: number) => snapshot(roots[Math.min(i, roots.length - 1)] ?? 'root'));
+  const improve = {
+    resolveRepo: () => 'owner/repo',
+    preflight: vi.fn((): ImprovePreflight => overrides.preflight?.() ?? null),
+    snapshot: vi.fn(async () => snapshotFn(index++)),
+    run: vi.fn(async (_request: Parameters<ImproveService['run']>[0]) => {
+      if (overrides.runError) throw overrides.runError;
+      return overrides.runResult ?? { status: 'started' as const };
+    }),
+  };
+  const recurse = {
+    preflight: vi.fn(() => null),
+    start: vi.fn(async (_request: Parameters<RecurseService['start']>[0]) => {
+      if (overrides.recurseError) throw overrides.recurseError;
+      return overrides.recurseResult ?? { status: 'started' as const };
+    }),
+  };
+  const deps: BackgroundRsiDeps = {
+    improve,
+    recurse,
+    openImproveThread: async (_channel, _name, _header, _spec, _mlir) => ({ channelId: 'thread', send: async () => {} }),
+    openRecurseThread: async (_channel, _name, _header, _spec) => ({ channelId: 'thread', send: async () => {} }),
+    channelId: '123456789012345678',
+    botName: 'disco',
+    dbPath: join(dir, 'rsi.db'),
+    ...(overrides.now ? { now: overrides.now } : {}),
+    config: { repos: ['owner/repo'], ...overrides.config },
+    log: vi.fn(),
+  };
+  const service = new BackgroundRsiService(deps);
+  return {
+    dir,
+    service,
+    improve,
+    recurse,
+    deps,
+    close: async () => {
+      service.close();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('BackgroundRsiService', () => {
+  it('tracks warming, growing, and stalling velocity phases', async () => {
+    const fixture = await makeService(['a', 'b', 'b'], { config: { autoApply: false, stallTicks: 2 } });
+    try {
+      await fixture.service.tick();
+      expect(fixture.service.status().velocity.phase).toBe('warming');
+      await fixture.service.tick();
+      expect(fixture.service.status().velocity.phase).toBe('growing');
+      await fixture.service.tick();
+      expect(fixture.service.status().velocity.phase).toBe('stalling');
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('clamps the recurring timer delay to Node’s maximum', async () => {
+    vi.useFakeTimers();
+    const fixture = await makeService(['a'], { config: { intervalMinutes: Number.MAX_SAFE_INTEGER } });
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      fixture.service.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 2_147_483_647);
+    } finally {
+      await fixture.service.stop();
+      await fixture.close();
+      setIntervalSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies on growing velocity and passes the background request flag', async () => {
+    const fixture = await makeService(['a', 'b'], { config: { stallTicks: 2 } });
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.improve.run).toHaveBeenCalledOnce();
+      expect(fixture.improve.run.mock.calls[0]?.[0]).toMatchObject({ mode: 'apply', background: true, username: 'disco' });
+      expect(fixture.service.status().lastAction).toMatchObject({ kind: 'apply', status: 'started' });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('recurses on stalling velocity', async () => {
+    const fixture = await makeService(['a', 'a'], { config: { stallTicks: 2 } });
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.recurse.start).toHaveBeenCalledOnce();
+      expect(fixture.recurse.start.mock.calls[0]?.[0]).toMatchObject({
+        source: 'agora',
+        feature: 'Audit the lattice without changing behavior.',
+      });
+      expect(fixture.service.status().lastAction?.kind).toBe('recurse');
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('keeps refining when CEGAR reaches its round limit and yields quietly when preflight is busy', async () => {
+    const refining = await makeService(['a'], {
+      config: { lossThreshold: 0.2 },
+      snapshotFn: () => snapshot('a', 0, 'max-rounds'),
+    });
+    try {
+      await refining.service.tick();
+      expect(refining.service.status().decision).toBe('refining');
+      expect(refining.improve.run).not.toHaveBeenCalled();
+    } finally {
+      await refining.close();
+    }
+
+    const busy = await makeService(['a'], { preflight: () => ({ status: 'busy' }) });
+    try {
+      await busy.service.tick();
+      expect(busy.service.status().decision).toBe('busy');
+      expect(busy.improve.run).not.toHaveBeenCalled();
+    } finally {
+      await busy.close();
+    }
+  });
+
+  it('lets converged high-loss snapshots proceed and blocks unsound results', async () => {
+    const converged = await makeService(['a', 'b'], {
+      config: { stallTicks: 2, lossThreshold: 0.2 },
+      snapshotFn: (index) => snapshot(index === 0 ? 'a' : 'b', 0.5, 'converged'),
+    });
+    try {
+      await converged.service.tick();
+      await converged.service.tick();
+      expect(converged.improve.run).toHaveBeenCalledOnce();
+      expect(converged.service.status().decision).toBe('apply');
+      expect(converged.service.status().cegarStatus).toBe('converged');
+      expect(converged.deps.log).toHaveBeenCalledTimes(2);
+      expect(converged.deps.log).toHaveBeenCalledWith(
+        'background RSI converged with irreducible abstraction loss',
+        expect.objectContaining({ cegarStatus: 'converged', loss: 0.5 }),
+      );
+    } finally {
+      await converged.close();
+    }
+
+    const blocked = await makeService(['a'], {
+      snapshotFn: () => snapshot('a', 0, 'unsound'),
+    });
+    try {
+      await blocked.service.tick();
+      expect(blocked.service.status().decision).toBe('blocked');
+      expect(blocked.service.status().cegarStatus).toBe('unsound');
+      expect(blocked.improve.run).not.toHaveBeenCalled();
+      expect(blocked.deps.log).toHaveBeenCalledWith(
+        'background RSI CEGAR stopped without a sound admissible result',
+        expect.objectContaining({ cegarStatus: 'unsound' }),
+      );
+    } finally {
+      await blocked.close();
+    }
+  });
+
+  it('blocks apply through cooldown, daily cap, and source-root deduplication', async () => {
+    const cooldown = await makeService(['a', 'b', 'c'], {
+      config: { stallTicks: 2, cooldownMinutes: 360 },
+    });
+    try {
+      await cooldown.service.tick();
+      await cooldown.service.tick();
+      await cooldown.service.tick();
+      expect(cooldown.improve.run).toHaveBeenCalledOnce();
+      expect(cooldown.service.status().decision).toBe('observing');
+    } finally {
+      await cooldown.close();
+    }
+
+    const daily = await makeService(['a', 'b', 'c'], {
+      config: { stallTicks: 2, cooldownMinutes: 0, maxPrsPerDay: 1 },
+    });
+    try {
+      await daily.service.tick();
+      await daily.service.tick();
+      await daily.service.tick();
+      expect(daily.improve.run).toHaveBeenCalledOnce();
+      expect(daily.service.status().actionsToday).toBe(1);
+    } finally {
+      await daily.close();
+    }
+
+    const dedup = await makeService(['a', 'b', 'c', 'c'], {
+      config: { stallTicks: 3, cooldownMinutes: 0, maxPrsPerDay: 5 },
+    });
+    try {
+      await dedup.service.tick();
+      await dedup.service.tick();
+      await dedup.service.tick();
+      await dedup.service.tick();
+      expect(dedup.improve.run).toHaveBeenCalledOnce();
+      expect(dedup.service.status().decision).toBe('observing');
+    } finally {
+      await dedup.close();
+    }
+  });
+
+  it('observes when the channel is missing', async () => {
+    const fixture = await makeService(['a', 'b'], { config: { stallTicks: 2 } });
+    fixture.deps.channelId = undefined;
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.service.status().decision).toBe('observing');
+      expect(fixture.improve.run).not.toHaveBeenCalled();
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('does not record a busy apply result', async () => {
+    const fixture = await makeService(['a', 'b', 'c'], {
+      config: { stallTicks: 2 },
+      runResult: { status: 'busy' },
+    });
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.improve.run).toHaveBeenCalledTimes(2);
+      expect(fixture.service.status().decision).toBe('busy');
+      expect(fixture.service.status().lastAction).toBeNull();
+      expect(fixture.service.status().actionsToday).toBe(0);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('records thrown action errors and lets the cooldown block the next retry', async () => {
+    let now = 1_700_000_000_000;
+    const fixture = await makeService(['a', 'b', 'c'], {
+      config: { stallTicks: 2, cooldownMinutes: 360 },
+      now: () => now,
+      runError: new Error('x'.repeat(800)),
+    });
+    try {
+      await fixture.service.tick();
+      now += 60_000;
+      await fixture.service.tick();
+      expect(fixture.service.status().lastAction).toMatchObject({ kind: 'apply', status: 'error' });
+      expect(fixture.service.status().lastAction?.detail).toHaveLength(500);
+      now += 60_000;
+      await fixture.service.tick();
+      expect(fixture.improve.run).toHaveBeenCalledOnce();
+      expect(fixture.service.status().decision).toBe('observing');
+      expect(fixture.service.status().actionsToday).toBe(1);
+      expect(fixture.deps.log).toHaveBeenCalledWith(
+        'background RSI apply action failed',
+        expect.objectContaining({ error: 'x'.repeat(500) }),
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('does not record non-started recurse results', async () => {
+    const fixture = await makeService(['a', 'a'], {
+      config: { stallTicks: 2 },
+      recurseResult: { status: 'busy' },
+    });
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.recurse.start).toHaveBeenCalledOnce();
+      expect(fixture.service.status().decision).toBe('busy');
+      expect(fixture.service.status().lastAction).toBeNull();
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('shares one in-flight tick promise and snapshots only once', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fixture = await makeService(['a'], {
+      snapshotFn: async () => {
+        await gate;
+        return snapshot('a');
+      },
+    });
+    try {
+      const first = fixture.service.tick();
+      const second = fixture.service.tick();
+      expect(second).toBe(first);
+      expect(fixture.improve.snapshot).toHaveBeenCalledOnce();
+      release();
+      await Promise.all([first, second]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('stop waits for an in-flight tick and repo errors do not escape', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const pending = await makeService(['a'], {
+      snapshotFn: async () => {
+        await gate;
+        return snapshot('a');
+      },
+    });
+    try {
+      const tick = pending.service.tick();
+      let stopped = false;
+      const stopping = pending.service.stop().then(() => { stopped = true; });
+      await Promise.resolve();
+      expect(stopped).toBe(false);
+      release();
+      await Promise.all([tick, stopping]);
+      expect(stopped).toBe(true);
+    } finally {
+      await pending.close();
+    }
+
+    const failed = await makeService(['a'], {
+      snapshotFn: () => { throw new Error('offline'); },
+    });
+    try {
+      await expect(failed.service.tick()).resolves.toBeUndefined();
+      expect(failed.service.status().decision).toBe('error');
+      expect(failed.deps.log).toHaveBeenCalled();
+    } finally {
+      await failed.close();
+    }
+  });
+});

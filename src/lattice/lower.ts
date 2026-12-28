@@ -373,6 +373,7 @@ function lowerTsFile(
         pattern.kind === 'var' && /=>/.test(maskedLines.slice(idx, Math.min(idx + 3, maskedLines.length)).join(' '));
       const kind: SymbolEntry['kind'] = isArrowFn ? 'func' : pattern.kind;
       const bodyOps: Operation[] = [];
+      let callsTruncated = false;
 
       if (kind === 'func' || kind === 'class') {
         const seenCalls = new Set<string>();
@@ -384,8 +385,13 @@ function lowerTsFile(
             const callee = callMatch[1]!;
             if (JS_CALL_KEYWORDS.has(callee) || callee === symName) continue;
             const callKey = `${callee}@${b + 1}`;
-            if (seenCalls.has(callKey) || seenCalls.size >= 40) continue;
+            if (seenCalls.has(callKey)) continue;
+            if (seenCalls.size >= 40) {
+              callsTruncated = true;
+              continue;
+            }
             seenCalls.add(callKey);
+            if (seenCalls.size >= 40) callsTruncated = true;
             callCount += 1;
             bodyOps.push(
               createOp({
@@ -427,6 +433,7 @@ function lowerTsFile(
           attrs: {
             exported,
             lines: spanLines,
+            ...(callsTruncated ? { callsTruncated: true } : {}),
             ...(kind === 'func' && /\basync\b/.test(rawLine) ? { async: true } : {}),
           },
           regions: bodyOps.length > 0 ? [createRegion(bodyOps)] : [],

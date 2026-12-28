@@ -75,8 +75,8 @@ import type { VideoInput, VideoOptionsResult, VideoResult, VideoStyle } from '..
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import type { ExploreThread, PromptBookMedium, Queue } from '../queue/queue.js';
-import { isRecurseSource, type RecurseService, type RecurseThread } from '../tools/recurse.js';
-import type { ImproveMode, ImproveService, ImproveThread } from '../tools/improve.js';
+import type { RecurseThread } from '../tools/recurse.js';
+import type { ImproveThread } from '../tools/improve.js';
 import { chunk, DISCORD_LIMIT } from './chunk.js';
 import { prettifyOutgoing } from './prettify.js';
 import {
@@ -577,7 +577,6 @@ export class BotClient {
     private messageOwner = true,
     private parse: ((url: string) => Promise<ParseResult>) | null = null,
     private rollStory: RollStoryService | null = null,
-    private recurse: Pick<RecurseService, 'start' | 'preflight'> | null = null,
     private exploreThreads: Pick<
       Queue,
       'startExploreThread' | 'getExploreThread' | 'touchExploreThread' | 'stopExploreThread'
@@ -600,7 +599,6 @@ export class BotClient {
     private generateEmote: ((input: EmoteGenInput) => Promise<GeneratedEmojis>) | null = null,
     private updates: UpdateLoopService | null = null,
     private investigate: ((subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>) | null = null,
-    private improve: Pick<ImproveService, 'run' | 'preflight' | 'resolveRepo'> | null = null,
     private runEvents: ((input: EventsCommandInput) => Promise<EventsCommandResult>) | null = null,
     private taste: TasteService = new TasteService({ dbPath: ':memory:' }),
   ) {
@@ -2431,19 +2429,7 @@ export class BotClient {
     }
 
     if (interaction.commandName === 'build') {
-      if (interaction.options.getString('source')) {
-        await this.handleRecurseCommand(interaction);
-        return;
-      }
       await this.handleBuildCommand(interaction);
-      return;
-    }
-    if (interaction.commandName === 'recurse') {
-      await this.handleRecurseCommand(interaction);
-      return;
-    }
-    if (interaction.commandName === 'improve') {
-      await this.handleImproveCommand(interaction);
       return;
     }
     if (interaction.commandName === 'news') {
@@ -3159,7 +3145,7 @@ export class BotClient {
     const repo = interaction.options.getString('repo')?.trim() ?? '';
     if (!repo) {
       await interaction.reply({
-        content: 'Specify a `repo` (owner/repo) for `/build`, or pass `source` to distil a feature.',
+        content: 'Specify a `repo` (owner/repo) for `/build`.',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
@@ -3200,249 +3186,6 @@ export class BotClient {
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
-  }
-
-  private async handleRecurseCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    const recurse = this.recurse;
-    if (!recurse) {
-      await interaction.reply({
-        content: "/recurse isn't configured.",
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    if (interaction.guildId == null || interaction.channel?.isVoiceBased()) {
-      await interaction.reply({
-        content: 'not available in temp mode',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-
-    const feature = (interaction.options.getString('feature') ?? interaction.options.getString('task', true)).trim();
-    if (!feature || feature.length > 500) {
-      await interaction.reply({
-        content: 'With `source` set, `task` must be 1–500 characters.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    const source = interaction.options.getString('source', true);
-    if (!isRecurseSource(source)) {
-      await interaction.reply({
-        content: 'Unknown recurse source.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    const repo = interaction.options.getString('repo')?.trim() || undefined;
-    const preflight = recurse.preflight(repo);
-    if (preflight) {
-      const content =
-        preflight.status === 'busy'
-          ? 'A build is already running.'
-          : preflight.status === 'unconfigured'
-            ? "GitHub builds aren't configured."
-            : `Allowed repos: ${preflight.allowed.join(', ') || '(none)'}`;
-      await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-      return;
-    }
-
-    await interaction.deferReply();
-    const channel = interaction.channel?.isThread() ? interaction.channel : null;
-    const envelope: Envelope = {
-      id: `${this.bot.name}:recurse:${interaction.id}`,
-      bot: this.bot.name,
-      guildId: interaction.guildId,
-      channelId: interaction.channelId,
-      parentChannelId: channel?.parentId ?? interaction.channelId,
-      threadId: channel?.id ?? null,
-      userId: interaction.user.id,
-      userName: interaction.user.username,
-      text: feature,
-      attachments: [],
-      hops: 0,
-    };
-    let header = `**/recurse:** ${feature} from ${source}`;
-    try {
-      const result = await recurse.start(
-        {
-          feature,
-          source,
-          repo,
-          username: interaction.user.username,
-          channelId: interaction.channelId,
-          envelope,
-          tempMode: interaction.guildId == null,
-        },
-        async (name, threadHeader, spec) => {
-          header = threadHeader;
-          const attachment = { attachment: Buffer.from(spec, 'utf8'), name: 'spec.md' };
-          if (canStartResearchThread(interaction)) {
-            await interaction.editReply({
-              content: `${threadHeader} — full spec in thread`,
-              allowedMentions: { parse: [] },
-            });
-            const message = await interaction.fetchReply();
-            const thread = await message.startThread({ name: name.slice(0, 100), autoArchiveDuration: 1440 });
-            await thread.send({ files: [attachment], allowedMentions: { parse: [] } });
-            return {
-              channelId: thread.id,
-              send: async (content: string) => {
-                await thread.send({ content, allowedMentions: { parse: [] } });
-              },
-            };
-          }
-          await interaction.editReply({
-            content: threadHeader,
-            files: [attachment],
-            allowedMentions: { parse: [] },
-          });
-          return {
-            channelId: interaction.channelId,
-            send: async (content: string) => {
-              await interaction.followUp({ content, allowedMentions: { parse: [] } });
-            },
-          };
-        },
-      );
-      if (result.status === 'started') {
-        await interaction.editReply({ content: `${header} — spec posted; build running`, allowedMentions: { parse: [] } });
-        return;
-      }
-      const content =
-        result.status === 'busy'
-          ? 'A build is already running.'
-          : result.status === 'unconfigured'
-            ? "GitHub builds aren't configured."
-            : result.status === 'disallowed'
-              ? `Allowed repos: ${result.allowed.join(', ') || '(none)'}`
-              : result.status === 'temp'
-                ? 'not available in temp mode'
-                : result.error;
-      await interaction.editReply({ content, allowedMentions: { parse: [] } });
-    } catch (error) {
-      log('recurse failed', { bot: this.bot.name, error: errorMessage(error) });
-      await interaction.editReply({ content: 'Recurse failed.', allowedMentions: { parse: [] } });
-    }
-  }
-
-  private async handleImproveCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    const improve = this.improve;
-    if (!improve) {
-      await interaction.reply({
-        content: "/improve isn't configured.",
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-    const goal = interaction.options.getString('goal')?.trim() || undefined;
-    const mode = (interaction.options.getString('mode')?.trim() || 'introspect') as ImproveMode;
-    const repo = interaction.options.getString('repo')?.trim() || undefined;
-    const pathPrefix = interaction.options.getString('path')?.trim() || undefined;
-    const dialect = interaction.options.getString('dialect')?.trim() || undefined;
-    const tempMode = interaction.guildId == null || Boolean(interaction.channel?.isVoiceBased());
-    const isVoice = Boolean(interaction.channel?.isVoiceBased());
-
-    if (mode === 'apply' && (tempMode || !interaction.inGuild() || isVoice)) {
-      await interaction.reply({
-        content: '/improve mode:apply is not available in DMs, voice channels, or temp mode. Use mode:introspect instead.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-      return;
-    }
-
-    const preflight = improve.preflight(repo, mode);
-    if (preflight) {
-      const content =
-        preflight.status === 'busy'
-          ? 'A build is already running.'
-          : preflight.status === 'unconfigured'
-            ? "/improve isn't configured."
-            : `Repo isn't allowed. Allowed: ${preflight.allowed.join(', ') || '(none)'}`;
-      await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-      return;
-    }
-
-    await interaction.deferReply();
-    const channel = interaction.channel?.isThread() ? interaction.channel : null;
-    const envelope: Envelope = {
-      id: `${this.bot.name}:improve:${interaction.id}`,
-      bot: this.bot.name,
-      guildId: interaction.guildId,
-      channelId: interaction.channelId,
-      parentChannelId: channel?.parentId ?? interaction.channelId,
-      threadId: channel?.id ?? null,
-      userId: interaction.user.id,
-      userName: interaction.user.username,
-      text: goal ?? 'introspect',
-      attachments: [],
-      hops: 0,
-      ...(tempMode ? { ephemeral: true } : {}),
-      ...(isVoice ? { voice: true } : {}),
-    };
-
-    try {
-      const result = await improve.run(
-        {
-          ...(goal ? { goal } : {}),
-          ...(repo ? { repo } : {}),
-          mode,
-          ...(pathPrefix ? { pathPrefix } : {}),
-          ...(dialect ? { dialect } : {}),
-          username: interaction.user.username,
-          channelId: interaction.channelId,
-          envelope,
-          tempMode,
-        },
-        mode === 'apply'
-          ? (name, header, spec, mlir) => this.startImproveThread(interaction.channelId, name, header, spec, mlir)
-          : undefined,
-      );
-
-      if (result.status === 'ok') {
-        const parts = chunk(result.report, DISCORD_LIMIT);
-        const files = [{ attachment: Buffer.from(result.mlir, 'utf8'), name: 'lattice.mlir' }];
-        await interaction.editReply({
-          content: parts[0] ?? 'Introspection complete.',
-          files,
-          allowedMentions: { parse: [] },
-        });
-        for (const extra of parts.slice(1)) {
-          await interaction.followUp({ content: extra, allowedMentions: { parse: [] } });
-        }
-        return;
-      }
-
-      if (result.status === 'started') {
-        await interaction.editReply({
-          content: `Started \`/improve apply\` on \`${improve.resolveRepo(repo)}\`. Watch the thread for spec, lattice diff, and PR link.`,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-
-      const content =
-        result.status === 'busy'
-          ? 'A build is already running.'
-          : result.status === 'unconfigured'
-            ? "/improve isn't configured."
-            : result.status === 'disallowed'
-              ? `Repo isn't allowed. Allowed: ${result.allowed.join(', ') || '(none)'}`
-              : result.status === 'temp'
-                ? 'not available in temp mode'
-                : result.error;
-      await interaction.editReply({ content, allowedMentions: { parse: [] } });
-    } catch (error) {
-      log('improve failed', { bot: this.bot.name, error: errorMessage(error) });
-      await interaction.editReply({ content: 'Improve failed.', allowedMentions: { parse: [] } });
-    }
   }
 
   private async handleAnalyseCommand(interaction: ChatInputCommandInteraction): Promise<void> {

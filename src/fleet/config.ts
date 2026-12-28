@@ -98,9 +98,24 @@ export interface LumaIntegrationConfig {
 }
 
 export interface ImproveIntegrationConfig {
+  enabled?: boolean;
   defaultRepo?: string;
+  repos?: string[];
+  intervalMinutes?: number;
+  autoApply?: boolean;
+  lossThreshold?: number;
+  maxRefinementRounds?: number;
+  velocityWindowTicks?: number;
+  stallTicks?: number;
+  cooldownMinutes?: number;
+  maxPrsPerDay?: number;
   maxFiles?: number;
   maxFileBytes?: number;
+}
+
+export interface RecurseIntegrationConfig {
+  enabled?: boolean;
+  source?: 'antigravity' | 'prime-intellect' | 'agora';
 }
 
 export interface FleetConfig {
@@ -117,6 +132,7 @@ export interface FleetConfig {
     wallet?: WalletIntegrationConfig;
     improve?: ImproveIntegrationConfig;
     taste?: TasteConfig;
+    recurse?: RecurseIntegrationConfig;
   };
   defaults: {
     model: string;
@@ -447,16 +463,83 @@ export function parseFleet(raw: unknown): FleetConfig {
     throw new Error('fleet: "integrations.improve" must be an object');
   }
   if (
+    improveIntegration?.enabled !== undefined &&
+    typeof improveIntegration.enabled !== 'boolean'
+  ) {
+    throw new Error('fleet: "integrations.improve.enabled" must be a boolean');
+  }
+  if (
     improveIntegration?.defaultRepo !== undefined &&
     (typeof improveIntegration.defaultRepo !== 'string' || !isGitHubRepo(improveIntegration.defaultRepo))
   ) {
     throw new Error('fleet: "integrations.improve.defaultRepo" must be a GitHub owner/repo');
+  }
+  if (
+    improveIntegration?.repos !== undefined &&
+    (!Array.isArray(improveIntegration.repos) || improveIntegration.repos.some((repo) => !isGitHubRepo(repo)))
+  ) {
+    throw new Error('fleet: "integrations.improve.repos" must contain GitHub owner/repo values');
+  }
+  if (improveIntegration?.autoApply !== undefined && typeof improveIntegration.autoApply !== 'boolean') {
+    throw new Error('fleet: "integrations.improve.autoApply" must be a boolean');
+  }
+  if (
+    improveIntegration?.lossThreshold !== undefined &&
+    (typeof improveIntegration.lossThreshold !== 'number' ||
+      !Number.isFinite(improveIntegration.lossThreshold) ||
+      improveIntegration.lossThreshold < 0 ||
+      improveIntegration.lossThreshold > 1)
+  ) {
+    throw new Error('fleet: "integrations.improve.lossThreshold" must be a number between 0 and 1');
+  }
+  const intervalMinutes = improveIntegration?.intervalMinutes;
+  if (
+    intervalMinutes !== undefined &&
+    !(Number.isInteger(intervalMinutes) && intervalMinutes >= 1 && intervalMinutes <= 35_791)
+  ) {
+    throw new Error('fleet: "integrations.improve.intervalMinutes" must be an integer from 1 to 35791');
+  }
+  for (const key of ['maxRefinementRounds', 'velocityWindowTicks', 'stallTicks'] as const) {
+    const value = improveIntegration?.[key];
+    if (value !== undefined && !(Number.isInteger(value) && value > 0)) {
+      throw new Error(`fleet: "integrations.improve.${key}" must be a positive integer`);
+    }
+  }
+  for (const key of ['cooldownMinutes', 'maxPrsPerDay'] as const) {
+    const value = improveIntegration?.[key];
+    if (value !== undefined && !(Number.isInteger(value) && value >= 0)) {
+      throw new Error(`fleet: "integrations.improve.${key}" must be a non-negative integer`);
+    }
+  }
+  const velocityWindowTicks = improveIntegration?.velocityWindowTicks ?? 6;
+  const stallTicks = improveIntegration?.stallTicks ?? 3;
+  if (stallTicks < 2) {
+    throw new Error('fleet: "integrations.improve.stallTicks" must be at least 2');
+  }
+  if (stallTicks > velocityWindowTicks) {
+    throw new Error('fleet: "integrations.improve.stallTicks" must not exceed velocityWindowTicks');
   }
   for (const key of ['maxFiles', 'maxFileBytes'] as const) {
     const value = improveIntegration?.[key];
     if (value !== undefined && !(typeof value === 'number' && Number.isInteger(value) && value > 0)) {
       throw new Error(`fleet: "integrations.improve.${key}" must be a positive integer`);
     }
+  }
+  const recurseIntegration = r.integrations?.recurse;
+  if (
+    recurseIntegration !== undefined &&
+    (!recurseIntegration || typeof recurseIntegration !== 'object' || Array.isArray(recurseIntegration))
+  ) {
+    throw new Error('fleet: "integrations.recurse" must be an object');
+  }
+  if (recurseIntegration?.enabled !== undefined && typeof recurseIntegration.enabled !== 'boolean') {
+    throw new Error('fleet: "integrations.recurse.enabled" must be a boolean');
+  }
+  if (
+    recurseIntegration?.source !== undefined &&
+    !['antigravity', 'prime-intellect', 'agora'].includes(recurseIntegration.source)
+  ) {
+    throw new Error('fleet: "integrations.recurse.source" must be antigravity, prime-intellect, or agora');
   }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],
@@ -484,6 +567,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
     ...(improveIntegration !== undefined ? { improve: improveIntegration } : {}),
     ...(tasteIntegration !== undefined ? { taste: tasteIntegration } : {}),
+    ...(recurseIntegration !== undefined ? { recurse: recurseIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
     if (value !== undefined && !HARNESSES.includes(value as HarnessName)) {

@@ -54,6 +54,7 @@ import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { InvestRequest } from '../tools/wallet/autoinvest/index.js';
 import { isRecurseSource, type RecurseService, type RecurseThread } from '../tools/recurse.js';
 import type { ImproveMode, ImproveService, ImproveThread } from '../tools/improve.js';
+import type { BackgroundRsiService } from '../tools/background-rsi.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
 import { investigateFileName } from '../tools/investigate.js';
@@ -106,6 +107,7 @@ export interface HookDeps {
   recurse: HookRecurse | null;
   openRecurseThread: HookRecurseThread | null;
   improve?: Pick<ImproveService, 'run' | 'preflight'> | null;
+  rsi?: Pick<BackgroundRsiService, 'status'> | null;
   openImproveThread?:
     | ((channelId: string, name: string, header: string, spec: string, mlir: string) => Promise<ImproveThread>)
     | null;
@@ -740,6 +742,32 @@ async function runCommand(
   }
 
   if (cmd === 'improve') {
+    const rawOp = optionalString(args, 'op', 32)?.trim();
+    if (rawOp !== undefined) {
+      if (rawOp !== 'status' && rawOp !== 'loss') {
+        throw new HttpError(400, 'op must be status or loss');
+      }
+      const repo = optionalString(args, 'repo', 200)?.trim() || undefined;
+      if (!deps.rsi) toolUnavailable(cmd);
+      const status = deps.rsi.status(repo);
+      if (rawOp === 'status') {
+        return {
+          status: 200,
+          fields: status,
+          primary: JSON.stringify(status),
+        };
+      }
+      const fields = {
+        repo: repo ?? status.lastSnapshot?.repo,
+        loss: status.lastSnapshot?.loss ?? null,
+        abstraction: status.abstraction,
+      };
+      return {
+        status: 200,
+        fields,
+        primary: JSON.stringify(fields),
+      };
+    }
     const goal = optionalString(args, 'goal', 2000)?.trim() || undefined;
     const rawMode = optionalString(args, 'mode', 32)?.trim() || 'introspect';
     if (rawMode !== 'introspect' && rawMode !== 'apply') {

@@ -293,7 +293,6 @@ describe('/explore and active explore threads', () => {
       true,
       null,
       null,
-      null,
       store,
       routesWithoutMention ?? (() => false),
     );
@@ -1544,41 +1543,6 @@ describe('/build', () => {
     });
   });
 });
-describe('/recurse temp mode', () => {
-  let client: BotClient | undefined;
-
-  afterEach(async () => {
-    if (client) await client.destroy();
-    client = undefined;
-    vi.restoreAllMocks();
-  });
-
-  it('refuses DMs and voice channels with the temp-mode message', async () => {
-    const start = vi.fn();
-    const recurse = { start, preflight: vi.fn(() => null) };
-    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
-    (client as unknown as { recurse: typeof recurse }).recurse = recurse;
-    const handle = (
-      client as unknown as {
-        handleRecurseCommand: (interaction: ChatInputCommandInteraction) => Promise<void>;
-      }
-    ).handleRecurseCommand.bind(client);
-    for (const interaction of [
-      { guildId: null, channel: { isVoiceBased: () => false } },
-      { guildId: 'guild-1', channel: { isVoiceBased: () => true } },
-    ]) {
-      const reply = vi.fn(async () => {});
-      await handle({ ...interaction, reply } as unknown as ChatInputCommandInteraction);
-      expect(reply).toHaveBeenCalledWith({
-        content: 'not available in temp mode',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-    }
-    expect(start).not.toHaveBeenCalled();
-  });
-});
-
 describe('Linear notification delivery', () => {
   let client: BotClient | undefined;
 
@@ -3808,7 +3772,6 @@ describe('Discord.Replies continuity', () => {
       true,
       null,
       null,
-      null,
       exploreStore,
     );
     Object.defineProperty(client.client, 'user', { configurable: true, value: { id: 'bot-1' } });
@@ -3880,7 +3843,6 @@ describe('Discord.Replies continuity', () => {
       null,
       null,
       true,
-      null,
       null,
       null,
       null,

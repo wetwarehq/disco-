@@ -165,6 +165,7 @@ describe('Midjourney image prompts', () => {
   it('renders 4 options at the chosen aspect ratio and retries failures once', async () => {
     let renders = 0;
     const ratios = new Set<unknown>();
+    const flaked = new Set<string>();
     const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith('/images/models')) return new Response('{}');
@@ -172,7 +173,7 @@ describe('Midjourney image prompts', () => {
         ratios.add(JSON.parse(String(init?.body)).aspect_ratio);
         renders += 1;
         const { prompt } = JSON.parse(String(init?.body));
-        return prompt.endsWith('fox a') || renders === 2
+        return prompt.endsWith('fox a') || (prompt.endsWith('fox b') && !flaked.has(prompt) && flaked.add(prompt))
           ? new Response('{}', { status: 500 })
           : Response.json({ data: [{ b64_json: PNG.toString('base64') }] });
       }
