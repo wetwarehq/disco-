@@ -36,6 +36,9 @@ describe('normalizeEmojiSlug', () => {
     const long = normalizeEmojiSlug('a tiny wetware butterfly dancing under a mirror ball at midnight');
     expect(long.name).toBe('tiny_wetware_butterfly_dancing');
     expect(long.concept).toBe('a tiny wetware butterfly dancing under a mirror ball at midnight');
+    expect(normalizeEmojiSlug('a-team')).toEqual({ name: 'a_team', concept: 'a team' });
+    expect(normalizeEmojiSlug('an-x')).toEqual({ name: 'an_x', concept: 'an x' });
+    expect(normalizeEmojiSlug('a cat with a -_- face')).toEqual({ name: 'cat_with_a_face', concept: 'a cat with a -_- face' });
     expect(() => normalizeEmojiSlug('🔥')).toThrow(/at least 2 letters or digits/);
   });
 });

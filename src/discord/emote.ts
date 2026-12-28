@@ -70,7 +70,8 @@ export function normalizeEmojiSlug(raw: string): { name: string; concept: string
     .replace(/['\u2019]/g, '')
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean);
-  if (words.length > 1 && /^(?:a|an|the)$/i.test(words[0]!)) words.shift();
+  const phrase = /\s/.test(cleaned);
+  if (phrase && words.length > 1 && /^(?:a|an|the)$/i.test(words[0]!)) words.shift();
   let name = '';
   for (const word of words) {
     const next = name ? `${name}_${word}` : word;
@@ -81,7 +82,8 @@ export function normalizeEmojiSlug(raw: string): { name: string; concept: string
   if (!EMOJI_NAME_RE.test(name)) {
     throw new Error('Describe the emoji in words: at least 2 letters or digits are needed to name it.');
   }
-  return { name, concept: conceptOf(cleaned).slice(0, 200) || name };
+  const concept = phrase ? cleaned.replace(/\s+/g, ' ') : conceptOf(cleaned);
+  return { name, concept: concept.slice(0, 200) || name };
 }
 
 export function parseEmojiInput(raw: string): ParsedEmoji {
