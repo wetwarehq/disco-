@@ -82,7 +82,7 @@ export function normalizeEmojiSlug(raw: string): { name: string; concept: string
   }
   name = name.replace(/_+$/, '');
   // Discord names are ASCII-only, so a description with nothing to transliterate gets a stable generated name.
-  if (!words.length && /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(cleaned)) {
+  if (!words.length && /[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(cleaned)) {
     name = `emoji_${createHash('sha256').update(cleaned).digest('hex').slice(0, 8)}`;
   }
   if (!EMOJI_NAME_RE.test(name)) {
