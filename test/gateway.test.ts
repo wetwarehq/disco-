@@ -3221,6 +3221,43 @@ describe('deliverVideo', () => {
     vi.restoreAllMocks();
   });
 
+  const runMentionVideo = async (options: {
+    attachments?: Map<string, { url: string; name: string; contentType?: string | null }>;
+    reference?: { messageId: string } | null;
+    fetchReference?: () => Promise<unknown>;
+  }) => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    Object.defineProperty(client.client, 'user', { configurable: true, value: { id: '123456' } });
+    const runVideoRequest = vi.fn(async (
+      _userId: string,
+      _input: VideoInput,
+      _channelId: string,
+      _acknowledge: () => Promise<unknown>,
+      _reply: (content: string, ephemeral?: boolean) => Promise<unknown>,
+    ) => {});
+    (client as unknown as { runVideoRequest: typeof runVideoRequest }).runVideoRequest = runVideoRequest;
+    const message = {
+      id: 'video-reference-reply',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      author: { id: 'reader-1', bot: false, username: 'alice' },
+      content: '<@123456> video make it move',
+      cleanContent: 'video make it move',
+      system: false,
+      mentions: { has: () => true },
+      attachments: options.attachments ?? new Map(),
+      reference: options.reference ?? null,
+      ...(options.fetchReference ? { fetchReference: options.fetchReference } : {}),
+      channel: { isSendable: () => true, isThread: () => false },
+      reply: vi.fn(async () => ({})),
+    };
+
+    client.client.emit(Events.MessageCreate, message as never);
+    await vi.waitFor(() => expect(runVideoRequest).toHaveBeenCalledOnce());
+    return { input: runVideoRequest.mock.calls[0]![1], onMessage };
+  };
+
   it('sets the channel Activity to the published video before sending launch controls', async () => {
     const events: string[] = [];
     const publishVideo = vi.fn(async () => {
@@ -3338,6 +3375,97 @@ describe('deliverVideo', () => {
       files: [{ attachment: result.bytes, name: 'video.mp4' }],
       allowedMentions: { parse: [] },
     });
+  });
+
+  it('uses a Midjourney reply attachment as a character reference before normal reply handling', async () => {
+    const repliedAttachment = {
+      url: 'https://cdn.discordapp.com/mj-image.png',
+      name: 'image.png',
+      contentType: null,
+    };
+    const fetchReference = vi.fn(async () => ({
+      author: { id: '936929561302675456' },
+      attachments: new Map([['image', repliedAttachment]]),
+      embeds: [],
+    }));
+    const { input, onMessage } = await runMentionVideo({
+      reference: { messageId: 'midjourney-message' },
+      fetchReference,
+    });
+
+    expect(fetchReference).toHaveBeenCalledOnce();
+    expect(input.references?.[0]).toMatchObject({
+      url: repliedAttachment.url,
+      name: 'image.png',
+      role: 'character',
+    });
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('uses HTTPS image and thumbnail URLs from a replied embed', async () => {
+    const { input } = await runMentionVideo({
+      reference: { messageId: 'embed-message' },
+      fetchReference: async () => ({
+        author: { id: 'other-bot' },
+        attachments: new Map(),
+        embeds: [
+          {
+            image: { url: 'https://cdn.example/image.png' },
+            thumbnail: { url: 'https://cdn.example/thumbnail.png' },
+          },
+        ],
+      }),
+    });
+
+    expect(input.references).toEqual([
+      { url: 'https://cdn.example/image.png', name: 'midjourney-1.png' },
+      { url: 'https://cdn.example/thumbnail.png', name: 'midjourney-2.png' },
+    ]);
+  });
+
+  it('deduplicates replied and own attachments with replied images first and a four-reference cap', async () => {
+    const { input } = await runMentionVideo({
+      reference: { messageId: 'reply-with-images' },
+      fetchReference: async () => ({
+        author: { id: 'other-user' },
+        attachments: new Map([
+          ['first', { url: 'https://cdn.example/first.png', name: 'first.png' }],
+          ['second', { url: 'https://cdn.example/shared.png', name: 'shared.png' }],
+        ]),
+        embeds: [],
+      }),
+      attachments: new Map([
+        ['duplicate', { url: 'https://cdn.example/shared.png', name: 'shared.png' }],
+        ['third', { url: 'https://cdn.example/third.png', name: 'third.png' }],
+        ['fourth', { url: 'https://cdn.example/fourth.png', name: 'fourth.png' }],
+        ['fifth', { url: 'https://cdn.example/fifth.png', name: 'fifth.png' }],
+      ]),
+    });
+
+    expect(input.references?.map(({ url }) => url)).toEqual([
+      'https://cdn.example/first.png',
+      'https://cdn.example/shared.png',
+      'https://cdn.example/third.png',
+      'https://cdn.example/fourth.png',
+    ]);
+  });
+
+  it('continues with own image attachments when fetching the replied message fails', async () => {
+    const fetchReference = vi.fn(async () => {
+      throw new Error('message unavailable');
+    });
+    const { input } = await runMentionVideo({
+      reference: { messageId: 'missing-message' },
+      fetchReference,
+      attachments: new Map([
+        ['own', { url: 'https://cdn.example/own.png', name: 'own.png', contentType: 'image/png' }],
+      ]),
+    });
+
+    expect(fetchReference).toHaveBeenCalledOnce();
+    expect(input.references).toEqual([
+      { url: 'https://cdn.example/own.png', name: 'own.png', contentType: 'image/png' },
+    ]);
   });
 });
 

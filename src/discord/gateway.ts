@@ -74,6 +74,7 @@ import { formatDirectorEmbedSummary } from '../tools/roll-director.js';
 import type { ParseResult } from '../tools/parse.js';
 import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } from '../tools/parse-run.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
+import { inferRole } from '../references/ingest.js';
 import type { SpeechConfig } from '../voice/speech.js';
 import { VoiceSession } from '../voice/session.js';
 import type { ExploreThread, PromptBookMedium, Queue } from '../queue/queue.js';
@@ -790,25 +791,67 @@ export class BotClient {
         const videoInput = mentioned ? videoCommand(m.content) : null;
         if (videoInput !== null) {
           if (!m.channel.isSendable()) return;
-          const references = [...m.attachments.values()]
-            .filter((attachment) => attachment.contentType?.startsWith('image/'))
-            .slice(0, 4)
-            .map((attachment) => ({
-              url: attachment.url,
-              name: attachment.name,
-              contentType: attachment.contentType ?? undefined,
-            }));
-          const input: VideoInput = {
-            ...videoInput,
-            ...(references.length ? { references } : {}),
-          };
-          const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
-          const acknowledge = () =>
-            m.reply({
-              content: `Producing ${input.style ?? 'auto'} video…`,
-              allowedMentions: { parse: [] },
-            });
-          return void this.runVideoRequest(m.author.id, input, m.channelId, acknowledge, reply).catch(this.onError);
+          void (async () => {
+            const references: NonNullable<VideoInput['references']> = [];
+            const seenUrls = new Set<string>();
+            const addReference = (
+              url: string,
+              name: string,
+              contentType?: string | null,
+              fromMidjourney = false,
+            ) => {
+              if (references.length >= 4 || !/^https:\/\//i.test(url) || seenUrls.has(url)) return;
+              seenUrls.add(url);
+              const reference: NonNullable<VideoInput['references']>[number] = { url, name };
+              if (contentType) reference.contentType = contentType;
+              if (fromMidjourney && inferRole(name) === 'object') reference.role = 'character';
+              references.push(reference);
+            };
+            if (m.reference?.messageId) {
+              try {
+                const repliedMessage = await m.fetchReference();
+                const fromMidjourney = repliedMessage.author.id === '936929561302675456';
+                for (const attachment of repliedMessage.attachments.values()) {
+                  if (
+                    attachment.contentType?.startsWith('image/') ||
+                    /\.(?:png|jpe?g|webp|gif)$/i.test(attachment.name)
+                  ) {
+                    addReference(attachment.url, attachment.name, attachment.contentType, fromMidjourney);
+                  }
+                }
+                let embedImageNumber = 0;
+                for (const embed of repliedMessage.embeds) {
+                  for (const url of [embed.image?.url, embed.thumbnail?.url]) {
+                    if (!url) continue;
+                    embedImageNumber += 1;
+                    addReference(url, `midjourney-${embedImageNumber}.png`, undefined, fromMidjourney);
+                  }
+                }
+              } catch {
+                // Reference fetch failures should not block the mention's own attachments.
+              }
+            }
+            for (const attachment of m.attachments.values()) {
+              if (
+                attachment.contentType?.startsWith('image/') ||
+                /\.(?:png|jpe?g|webp|gif)$/i.test(attachment.name)
+              ) {
+                addReference(attachment.url, attachment.name, attachment.contentType);
+              }
+            }
+            const input: VideoInput = {
+              ...videoInput,
+              ...(references.length ? { references } : {}),
+            };
+            const reply = (content: string) => m.reply({ content, allowedMentions: { parse: [] } });
+            const acknowledge = () =>
+              m.reply({
+                content: `Producing ${input.style ?? 'auto'} video…`,
+                allowedMentions: { parse: [] },
+              });
+            await this.runVideoRequest(m.author.id, input, m.channelId, acknowledge, reply);
+          })().catch(this.onError);
+          return;
         }
         const imageInput = mentioned ? imageCommand(m.content) : null;
         if (imageInput !== null) {
