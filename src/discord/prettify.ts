@@ -229,7 +229,11 @@ function renderListTable(header: string[], rows: string[][]): string {
     .map((row) => {
       const parts = row.flatMap((cell, i) => {
         if (!cell) return [];
-        if (i === 0) return [`**${cell.replace(/\*/g, '\\*')}**`];
+        if (i === 0) {
+          return [
+            cell.includes('$') || cell.includes('\\') ? inlineCode(cell) : `**${cell.replace(/\*/g, '\\*')}**`,
+          ];
+        }
         const heading = header[i];
         return [inlineCode(heading ? `${heading}: ${cell}` : cell)];
       });
