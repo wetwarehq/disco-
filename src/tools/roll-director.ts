@@ -201,9 +201,12 @@ export function formatStagingDirectorBrief(sample: DirectorSample): string {
     `setting=${c.setting?.label ?? 'location'}`,
     `interior=${c.interior?.id ?? 'EXT'}`,
     `time=${c.time?.label ?? 'DAY'}`,
+    `atmosphere=${c.atmosphere?.label ?? 'drifting mist'}`,
+    `surface=${c.surfaceTexture?.label ?? 'weathered concrete'}`,
     `lighting=${c.lighting?.label ?? 'motivated daylight'}`,
     `framing=${c.framing?.label ?? 'wide master'}`,
     `camera=${c.cameraMove?.label ?? 'static'}`,
+    `character=${[c.characterSilhouette?.label, c.characterExpression?.label, c.characterPosture?.label].filter(Boolean).join(' / ') || 'poised figure'}`,
     `tone=${c.tone?.label ?? 'tense restraint'}`,
     `tempo=${q.motionTempo?.regime ?? 'steady motion'}`,
   ];
@@ -213,15 +216,23 @@ export function formatStagingDirectorBrief(sample: DirectorSample): string {
 /** Format visual/cinematic Director cues for image/video shot prompts (no SI physics). */
 export function formatShotDirectorCues(
   sample: DirectorSample,
-  opts?: { style?: GlossaryStyle; medium?: GlossaryMedium },
+  opts?: { style?: GlossaryStyle; medium?: GlossaryMedium; includeStyleRef?: boolean; includeCharacter?: boolean },
 ): string {
   const c = sample.categorical;
   const q = sample.quantitative;
   const includeMotion = opts?.medium !== 'image';
+  const includeStyleRef = opts?.includeStyleRef ?? true;
+  const includeCharacter = opts?.includeCharacter ?? true;
   const cues = [
+    includeStyleRef ? c.styleRef?.promptCue : undefined,
     c.framing?.promptCue,
     includeMotion ? c.cameraMove?.promptCue : undefined,
     q.lens?.shotCue ?? q.lens?.regime,
+    c.atmosphere?.promptCue,
+    c.surfaceTexture?.promptCue,
+    includeCharacter ? c.characterSilhouette?.promptCue : undefined,
+    includeCharacter ? c.characterExpression?.promptCue : undefined,
+    includeCharacter ? c.characterPosture?.promptCue : undefined,
     c.lighting?.promptCue,
     c.palette?.promptCue,
     q.contrastBias?.regime,
@@ -243,10 +254,12 @@ export function formatDirectorEmbedSummary(sample: DirectorSample): string {
   const c = sample.categorical;
   const q = sample.quantitative;
   return [
+    c.styleRef?.label,
     c.framing?.label,
+    c.atmosphere?.label,
+    c.characterSilhouette?.label,
     c.lighting?.label,
     c.palette?.label,
-    c.tone?.label,
     q.lens?.regime,
   ]
     .filter(Boolean)

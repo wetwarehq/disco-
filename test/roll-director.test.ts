@@ -80,4 +80,29 @@ describe('Scene Generation Glossaries & Sobol Director', () => {
       expect(cues).toContain(s.categorical.cameraMove!.promptCue);
     }
   });
+
+  it('surfaces hardened environment, character, and specific anime styleRef cues in briefs and shot prompts', () => {
+    const batch = sampleDirectorBatch(
+      { sessionId: 'sess-hardened', sceneIndex: 0, concept: 'rooftop duel', style: 'anime', medium: 'image' },
+      4,
+    );
+    const styleRefs = new Set<string>();
+    for (const s of batch.samples) {
+      const brief = formatStagingDirectorBrief(s);
+      expect(brief).toContain(`atmosphere=${s.categorical.atmosphere!.label}`);
+      expect(brief).toContain(`surface=${s.categorical.surfaceTexture!.label}`);
+      expect(brief).toContain(`character=${s.categorical.characterSilhouette!.label}`);
+
+      const cues = formatShotDirectorCues(s, { style: 'anime', medium: 'image' });
+      expect(cues).toContain(s.categorical.styleRef!.promptCue);
+      expect(cues).toContain(s.categorical.atmosphere!.promptCue);
+      expect(cues).toContain(s.categorical.surfaceTexture!.promptCue);
+      expect(cues).toContain(s.categorical.characterSilhouette!.promptCue);
+      expect(cues).toContain(s.categorical.characterExpression!.promptCue);
+      expect(cues).toContain(s.categorical.characterPosture!.promptCue);
+      expect(cues).not.toMatch(/\b(?:expressive cel shading|cinematic anime lighting)\b/i);
+      styleRefs.add(s.categorical.styleRef!.id);
+    }
+    expect(styleRefs.size).toBeGreaterThanOrEqual(2);
+  });
 });

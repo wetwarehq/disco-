@@ -66,14 +66,15 @@ describe('rollImages', () => {
   });
 
   it('pads short style results with unused fallback styles', async () => {
+    const duplicate = FALLBACK_STYLES[1]!.toLowerCase();
     const { fetchFn } = stubFetch([
       response('a koi umbrella'),
-      response('["studio trigger bold cel shading", "Style B"]'),
+      response(JSON.stringify([duplicate, 'Style B'])),
     ]);
     const prompts = await rollImages({ text: 'subject', count: 4 }, opts(fetchFn));
 
     expect(prompts).toEqual([
-      'a koi umbrella, studio trigger bold cel shading --niji --ar 2:3',
+      `a koi umbrella, ${duplicate} --niji --ar 2:3`,
       'a koi umbrella, Style B --niji --ar 2:3',
       `a koi umbrella, ${FALLBACK_STYLES[0]} --niji --ar 2:3`,
       `a koi umbrella, ${FALLBACK_STYLES[2]} --niji --ar 2:3`,
@@ -153,5 +154,20 @@ describe('rollImages', () => {
     const [vid] = await run('video');
     expect(vid).not.toMatch(/--(?:ar|niji|s|c|w)\b/);
     expect(vid).toContain('smooth cinematic camera motion');
+  });
+
+  it('rejects generic anime LLM styles and replaces them with specific named studio/director references', async () => {
+    const { fetchFn } = stubFetch([
+      response('rainy overpass'),
+      response('["anime style", "modern anime", "expressive cel shading", "Satoshi Kon Madhouse thriller"]'),
+    ]);
+    const prompts = await rollImages({ text: 'rainy overpass', count: 3, style: 'anime' }, opts(fetchFn));
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).toContain('Satoshi Kon Madhouse thriller');
+    expect(prompts[1]).toContain(FALLBACK_STYLES[0]);
+    expect(prompts[2]).toContain(FALLBACK_STYLES[1]);
+    for (const prompt of prompts) {
+      expect(prompt).not.toMatch(/\b(?:anime style|modern anime|expressive cel shading)\b/i);
+    }
   });
 });
