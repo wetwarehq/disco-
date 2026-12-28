@@ -19,7 +19,23 @@
     },
     "github": {
       "eventsChannelId": "000000000000000000",
-      "repos": ["wetwareorg/helix"]
+      "repos": ["wetwareorg/helix", "wetwarehq/disco-"]
+    },
+    "improve": {
+      "enabled": true,
+      "repos": ["wetwarehq/disco-"],
+      "intervalMinutes": 60,
+      "autoApply": true,
+      "lossThreshold": 0.25,
+      "maxRefinementRounds": 4,
+      "velocityWindowTicks": 6,
+      "stallTicks": 3,
+      "cooldownMinutes": 360,
+      "maxPrsPerDay": 1
+    },
+    "recurse": {
+      "enabled": true,
+      "source": "agora"
     },
     "luma": {
       "eventsChannelId": "000000000000000000",

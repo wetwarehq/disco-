@@ -71,6 +71,7 @@ import { requestRollStagings, repairRollStagingPhysics } from './tools/roll-stag
 import { runWaterRoll, runWaterVocabulary, type WaterRollInput } from './tools/water-roll.js';
 import { RecurseService } from './tools/recurse.js';
 import { ImproveService } from './tools/improve.js';
+import { BackgroundRsiService } from './tools/background-rsi.js';
 
 await applyKeystore(process.env);
 const rt = loadRuntime();
@@ -371,6 +372,9 @@ const improveRunner = new ImproveService({
   ...(fleet.integrations?.improve?.defaultRepo ? { defaultRepo: fleet.integrations.improve.defaultRepo } : {}),
   ...(fleet.integrations?.improve?.maxFiles ? { maxFiles: fleet.integrations.improve.maxFiles } : {}),
   ...(fleet.integrations?.improve?.maxFileBytes ? { maxFileBytes: fleet.integrations.improve.maxFileBytes } : {}),
+  ...(fleet.integrations?.improve?.maxRefinementRounds
+    ? { maxRefinementRounds: fleet.integrations.improve.maxRefinementRounds }
+    : {}),
   fetchFn: fetch,
   builds: githubBuilds,
   ...(analyzeRunners ? { check: analyzeRunners.check } : {}),
@@ -528,7 +532,6 @@ const bots = new Map(
       b.name === firstBotName,
       parseUrl,
       rollStory,
-      recurseRunner,
       queue,
       (e) => route(e, fleet, false) !== null,
       createPromptBook,
@@ -540,12 +543,37 @@ const bots = new Map(
       generateEmoteRunner,
       updatesService,
       investigateRunner,
-      improveRunner,
       eventsRunner,
     );
     return [b.name, bot] as const;
   }),
 );
+const backgroundRsi = new BackgroundRsiService({
+  improve: improveRunner,
+  recurse: recurseRunner,
+  openImproveThread: (channelId, name, header, spec, mlir) =>
+    bots.get(firstBotName)!.startImproveThread(channelId, name, header, spec, mlir),
+  openRecurseThread: (channelId, name, header, spec) =>
+    bots.get(firstBotName)!.startRecurseThread(channelId, name, header, spec),
+  channelId: fleet.integrations?.github?.eventsChannelId,
+  botName: firstBotName,
+  dbPath: join(rt.dataDir, 'rsi.db'),
+  config: {
+    enabled: fleet.integrations?.improve?.enabled ?? true,
+    repos: fleet.integrations?.improve?.repos,
+    intervalMinutes: fleet.integrations?.improve?.intervalMinutes,
+    autoApply: fleet.integrations?.improve?.autoApply,
+    lossThreshold: fleet.integrations?.improve?.lossThreshold,
+    maxRefinementRounds: fleet.integrations?.improve?.maxRefinementRounds,
+    velocityWindowTicks: fleet.integrations?.improve?.velocityWindowTicks,
+    stallTicks: fleet.integrations?.improve?.stallTicks,
+    cooldownMinutes: fleet.integrations?.improve?.cooldownMinutes,
+    maxPrsPerDay: fleet.integrations?.improve?.maxPrsPerDay,
+    recurse: fleet.integrations?.recurse,
+  },
+  log: (message, extra) => log(message, extra),
+});
+if (fleet.integrations?.improve?.enabled !== false) backgroundRsi.start();
 
 async function deliverText(
   job: Job,
@@ -1083,6 +1111,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       openRecurseThread: (channelId, name, header, spec) =>
         bots.get(firstBotName)!.startRecurseThread(channelId, name, header, spec),
       improve: improveRunner,
+      rsi: backgroundRsi,
       openImproveThread: (channelId, name, header, spec, mlir) =>
         bots.get(firstBotName)!.startImproveThread(channelId, name, header, spec, mlir),
       image: imageRunner,
@@ -1158,12 +1187,20 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       if (!httpServer) return resolve();
       httpServer.close(() => resolve());
     });
-    void Promise.all([...bots.values()].map((b) => b.destroy()).concat(closeHttp, sheafService.flush(), updatesService?.close() ?? Promise.resolve())).finally(() => {
+    void Promise.all(
+      [...bots.values()].map((b) => b.destroy()).concat(
+        closeHttp,
+        sheafService.flush(),
+        updatesService?.close() ?? Promise.resolve(),
+        backgroundRsi.stop(),
+      ),
+    ).finally(() => {
       sheafService.close();
       memoryService?.close();
       ensemble.closeDb();
       queue.close();
       walletService.close();
+      backgroundRsi.close();
       process.exit(0);
     });
   });

@@ -1,4 +1,7 @@
 import { createServer } from 'node:http';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { prettify } from '../src/discord/prettify.js';
 import type { Envelope } from '../src/envelope.js';
@@ -6,6 +9,9 @@ import { parseFleet, type FleetConfig } from '../src/fleet/config.js';
 import { handleHookRequest, type HookDeps } from '../src/http/hook.js';
 import { HttpError, sendJson } from '../src/http/shared.js';
 import { ImproveService, type ImproveIntrospectResult } from '../src/tools/improve.js';
+import type { BuildRequest } from '../src/tools/build.js';
+import type { BackgroundRsiService } from '../src/tools/background-rsi.js';
+import type { RepoGitContext } from '../src/tools/repo-tools.js';
 
 const envelope: Envelope = {
   id: 'test:improve:1',
@@ -58,6 +64,111 @@ describe('ImproveService', () => {
     });
     expect(tempResult).toEqual({ status: 'temp' });
   });
+
+  it('derives snapshot goals from real high findings, cycles, hotspots, then audit', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'disco-improve-snapshot-'));
+    try {
+      await mkdir(join(dir, 'src'), { recursive: true });
+      const checkout = async <T>(
+        _repo: { owner: string; name: string },
+        _opts: { token?: string; workDir: string; timeoutMs?: number },
+        fn: (root: string, context: RepoGitContext) => Promise<T>,
+      ) => fn(dir, { env: {} });
+      const service = new ImproveService({
+        researchModel: 'test/model',
+        conversationModel: 'test/model',
+        builds: makeBuildsStub(),
+        checkout,
+      });
+      await writeFile(join(dir, 'src/app.ts'), `import { execFile } from 'node:child_process';
+export function input(req: { body: string }) {
+  return run(req.body);
+}
+export function run(value: string) {
+  return execFile('echo', [value]);
+}
+`);
+      const real = await service.snapshot('wetwarehq/disco-');
+      expect(real.goal).toBe('Remove the real untrusted-to-exec risk in src/app.ts without changing behavior.');
+
+      await rm(join(dir, 'src/app.ts'));
+      await writeFile(join(dir, 'src/a.ts'), `import './b.js';
+export function a() { return 1; }
+`);
+      await writeFile(join(dir, 'src/b.ts'), `import './a.js';
+export function b() { return 1; }
+`);
+      const cycle = await service.snapshot('wetwarehq/disco-');
+      expect(cycle.goal).toBe('Break the dependency cycle src/a.ts -> src/b.ts without changing behavior.');
+
+      await rm(join(dir, 'src/a.ts'));
+      await rm(join(dir, 'src/b.ts'));
+      await writeFile(join(dir, 'src/hot.ts'), `export function hot() {
+${Array.from({ length: 50 }, () => '  const value = 1;').join('\n')}
+  return 1;
+}
+`);
+      const hotspot = await service.snapshot('wetwarehq/disco-');
+      expect(hotspot.goal).toBe('Reduce complexity in src/hot.ts without changing behavior.');
+
+      await rm(join(dir, 'src/hot.ts'));
+      await mkdir(join(dir, 'test'), { recursive: true });
+      await writeFile(join(dir, 'test/only.test.ts'), 'export const testValue = 1;\n');
+      const audit = await service.snapshot('wetwarehq/disco-');
+      expect(audit.goal).toBe('Complete a full lattice audit without changing behavior.');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps beforeCommit regression checks on coarse findings', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'disco-improve-coarse-gate-'));
+    try {
+      await mkdir(join(dir, 'src'), { recursive: true });
+      await writeFile(join(dir, 'src/original.ts'), `import { execFile } from 'node:child_process';
+export function input(req: { body: string }) { return req.body; }
+export function run() { return execFile('echo', ['safe']); }
+`);
+      const checkout = async <T>(
+        _repo: { owner: string; name: string },
+        _opts: { token?: string; workDir: string; timeoutMs?: number },
+        fn: (root: string, context: RepoGitContext) => Promise<T>,
+      ) => fn(dir, { env: {} });
+      const builds = {
+        ...makeBuildsStub(),
+        reserve: () => ({ status: 'reserved' as const, reservation: Symbol('reservation') }),
+        start: async (request: BuildRequest) => {
+          await writeFile(join(dir, 'src/new.ts'), `import { execFile } from 'node:child_process';
+export function input(req: { body: string }) { return req.body; }
+export function run() { return execFile('echo', ['safe']); }
+`);
+          await request.beforeCommit?.(dir, ['src/new.ts'], async () => null);
+          return { status: 'started' as const };
+        },
+      };
+      const service = new ImproveService({
+        apiKey: 'test-key',
+        researchModel: 'test/model',
+        conversationModel: 'test/model',
+        builds,
+        checkout,
+        fetchFn: (async () => new Response(JSON.stringify({
+          choices: [{ message: { content: 'minimal spec' } }],
+          usage: { cost: 0 },
+        }), { headers: { 'content-type': 'application/json' } })) as typeof fetch,
+      });
+      await expect(service.run({
+        mode: 'apply',
+        username: 'tester',
+        channelId: '222',
+        envelope,
+      }, async () => ({ channelId: '999', send: async () => {} }))).rejects.toThrow(
+        /lattice regression blocked commit: 0 new cycle\(s\), 1 new high-severity taint finding\(s\)/,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('POST /hook improve', () => {
@@ -68,7 +179,11 @@ describe('POST /hook improve', () => {
     concurrency: 1,
   });
 
-  async function callHook(body: Record<string, unknown>, improve: HookDeps['improve']) {
+  async function callHook(
+    body: Record<string, unknown>,
+    improve: HookDeps['improve'],
+    rsi?: HookDeps['rsi'],
+  ) {
     const deps: HookDeps = {
       token: 'secret-token',
       research: null,
@@ -79,6 +194,7 @@ describe('POST /hook improve', () => {
       openRecurseThread: null,
       improve,
       openImproveThread: async () => ({ channelId: '999', send: async () => {} }),
+      rsi,
       image: null,
       video: null,
       canNotify: async () => true,
@@ -165,6 +281,57 @@ describe('POST /hook improve', () => {
     );
     expect(res.status).toBe(400);
   });
+
+  it('returns background status and loss snapshots from the improve hook', async () => {
+    const state = {
+      enabled: true,
+      autoApply: true,
+      phase: 'growing',
+      velocity: { phase: 'growing', rootChanges: 2, window: 6 },
+      lastSnapshot: {
+        repo: 'wetwarehq/disco-',
+        at: 1,
+        cegarStatus: 'converged',
+        sourceRoot: 'source',
+        dahRoot: 'dah',
+        loss: 0.125,
+        real: 2,
+        spurious: 1,
+        cycles: 0,
+        files: 3,
+        lines: 100,
+      },
+      cegarStatus: 'converged',
+      abstraction: { generation: 1, symbolScopedFiles: ['src/app.ts'] },
+      lastAction: null,
+      actionsToday: 0,
+      decision: 'apply',
+    } as const satisfies ReturnType<BackgroundRsiService['status']>;
+    const status = vi.fn(() => state);
+    const rsi = { status };
+
+    const full = await callHook(
+      { cmd: 'improve', args: { op: 'status', repo: 'wetwarehq/disco-' } },
+      null,
+      rsi,
+    );
+    expect(full.status).toBe(200);
+    expect(full.json.lastSnapshot).toEqual(state.lastSnapshot);
+    expect(status).toHaveBeenCalledWith('wetwarehq/disco-');
+
+    const loss = await callHook({ cmd: 'improve', args: { op: 'loss' } }, null, rsi);
+    expect(loss.status).toBe(200);
+    expect(loss.json).toMatchObject({
+      repo: 'wetwarehq/disco-',
+      loss: 0.125,
+      abstraction: { generation: 1, symbolScopedFiles: ['src/app.ts'] },
+    });
+  });
+
+  it('rejects invalid improve operations and reports missing RSI status as unavailable', async () => {
+    expect((await callHook({ cmd: 'improve', args: { op: 'apply' } }, null)).status).toBe(400);
+    expect((await callHook({ cmd: 'improve', args: { op: 'status' } }, null)).status).toBe(503);
+  });
 });
 
 describe('MLIR prettify and fleet config', () => {
@@ -177,12 +344,29 @@ describe('MLIR prettify and fleet config', () => {
     const parsed = parseFleet({
       bots: [{ name: 'disco', tokenEnv: 'DISCO_TOKEN', role: 'assistant', rules: [] }],
       integrations: {
-        improve: { defaultRepo: 'wetwarehq/disco-', maxFiles: 500, maxFileBytes: 131072 },
+        improve: {
+          enabled: true,
+          defaultRepo: 'wetwarehq/disco-',
+          repos: ['org/repo'],
+          intervalMinutes: 60,
+          autoApply: true,
+          lossThreshold: 0.25,
+          maxRefinementRounds: 4,
+          velocityWindowTicks: 6,
+          stallTicks: 3,
+          cooldownMinutes: 360,
+          maxPrsPerDay: 1,
+          maxFiles: 500,
+          maxFileBytes: 131072,
+        },
+        recurse: { enabled: true, source: 'agora' },
       },
       defaults: { model: 'openrouter/test', specbases: [], linearTeam: null },
       concurrency: 1,
     });
     expect(parsed.integrations?.improve?.defaultRepo).toBe('wetwarehq/disco-');
+    expect(parsed.integrations?.improve?.maxRefinementRounds).toBe(4);
+    expect(parsed.integrations?.recurse).toEqual({ enabled: true, source: 'agora' });
 
     expect(() =>
       parseFleet({
@@ -192,5 +376,28 @@ describe('MLIR prettify and fleet config', () => {
         concurrency: 1,
       }),
     ).toThrow(/defaultRepo/);
+
+    const invalidIntegrations = [
+      { improve: { repos: ['not a repo'] } },
+      { improve: { lossThreshold: 1.1 } },
+      { improve: { intervalMinutes: 0 } },
+      { improve: { intervalMinutes: 35_792 } },
+      { improve: { cooldownMinutes: -1 } },
+      { improve: { stallTicks: 1 } },
+      { improve: { velocityWindowTicks: 1 } },
+      { improve: { velocityWindowTicks: 2 } },
+      { improve: { stallTicks: 7, velocityWindowTicks: 6 } },
+      { recurse: { source: 'unknown' } },
+    ];
+    for (const integrations of invalidIntegrations) {
+      expect(() =>
+        parseFleet({
+          bots: [{ name: 'disco', tokenEnv: 'DISCO_TOKEN', role: 'assistant', rules: [] }],
+          integrations,
+          defaults: { model: 'openrouter/test', specbases: [], linearTeam: null },
+          concurrency: 1,
+        }),
+      ).toThrow(/integrations\.(improve|recurse)/);
+    }
   });
 });

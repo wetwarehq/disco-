@@ -28,7 +28,6 @@ describe('COMMANDS', () => {
       'emote',
       'news',
       'investigate',
-      'improve',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
@@ -142,15 +141,6 @@ describe('COMMANDS', () => {
     expect(COMMANDS[7]!.options).toMatchObject([
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
       { name: 'repo', type: ApplicationCommandOptionType.String },
-      {
-        name: 'source',
-        type: ApplicationCommandOptionType.String,
-        choices: [
-          { name: 'Antigravity', value: 'antigravity' },
-          { name: 'Prime Intellect', value: 'prime-intellect' },
-          { name: 'Agora (verifiers + lattice RSI)', value: 'agora' },
-        ],
-      },
     ]);
     expect(COMMANDS[8]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
@@ -178,7 +168,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(16);
+    expect(registrar.create).toHaveBeenCalledTimes(15);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -188,7 +178,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(16);
+    expect(create).toHaveBeenCalledTimes(15);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -215,6 +205,7 @@ describe('registerCommands', () => {
           ['old-stop', { id: 'old-stop', name: 'stop' }],
           ['old-recurse', { id: 'old-recurse', name: 'recurse' }],
           ['old-memory', { id: 'old-memory', name: 'memory' }],
+          ['old-improve', { id: 'old-improve', name: 'improve' }],
           ['active-emote', { id: 'active-emote', name: 'emote' }],
           ['launch', { id: 'launch', name: 'launch' }],
         ]),
@@ -235,8 +226,9 @@ describe('registerCommands', () => {
       ['old-stop'],
       ['old-recurse'],
       ['old-memory'],
+      ['old-improve'],
     ]);
-    expect(create).toHaveBeenCalledTimes(16);
+    expect(create).toHaveBeenCalledTimes(15);
   });
 });
 

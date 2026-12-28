@@ -19,6 +19,7 @@ const RETIRED_COMMANDS = new Set([
   'recurse',
   'memory',
   'event',
+  'improve',
 ]);
 
 export const COMMANDS = [
@@ -160,25 +161,15 @@ export const COMMANDS = [
     ),
   new SlashCommandBuilder()
     .setName('build')
-    .setDescription('Build a repository change or distil a source feature into a pull request')
+    .setDescription('Build a repository change')
     .addStringOption((option) =>
       option
         .setName('task')
-        .setDescription('Change to make, or feature to distil (max 500 chars with source)')
+        .setDescription('Change to make')
         .setRequired(true)
         .setMaxLength(4000),
     )
-    .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo'))
-    .addStringOption((option) =>
-      option
-        .setName('source')
-        .setDescription('Optional upstream source to distil from (recurse mode)')
-        .addChoices(
-          { name: 'Antigravity', value: 'antigravity' },
-          { name: 'Prime Intellect', value: 'prime-intellect' },
-          { name: 'Agora (verifiers + lattice RSI)', value: 'agora' },
-        ),
-    ),
+    .addStringOption((option) => option.setName('repo').setDescription('Allowed GitHub repository, owner/repo')),
   new SlashCommandBuilder()
     .setName('analyse')
     .setDescription('Germinate an interactive collaborative notebook Activity (Tables, Graphs, Diagrams)')
@@ -313,50 +304,6 @@ export const COMMANDS = [
         .addChoices(
           { name: 'quick', value: 'quick' },
           { name: 'deep', value: 'deep' },
-        ),
-    ),
-  new SlashCommandBuilder()
-    .setName('improve')
-    .setDescription('🪩 Represent & introspect source code as an MLIR lattice for recursive self-improvement')
-    .addStringOption((option) =>
-      option
-        .setName('goal')
-        .setDescription('What to introspect or improve (optional; defaults to full lattice audit)')
-        .setMaxLength(2000),
-    )
-    .addStringOption((option) =>
-      option
-        .setName('mode')
-        .setDescription('introspect (read-only MLIR report, default) or apply (sandboxed PR)')
-        .addChoices(
-          { name: 'introspect', value: 'introspect' },
-          { name: 'apply', value: 'apply' },
-        ),
-    )
-    .addStringOption((option) =>
-      option
-        .setName('repo')
-        .setDescription('GitHub owner/repo (defaults to wetwarehq/disco-)')
-        .setMaxLength(200),
-    )
-    .addStringOption((option) =>
-      option
-        .setName('path')
-        .setDescription('Optional relative path prefix to focus lowering (e.g. src/tools/)')
-        .setMaxLength(200),
-    )
-    .addStringOption((option) =>
-      option
-        .setName('dialect')
-        .setDescription('Optional MLIR dialect filter for printed IR')
-        .addChoices(
-          { name: 'ts', value: 'ts' },
-          { name: 'py', value: 'py' },
-          { name: 'sh', value: 'sh' },
-          { name: 'doc', value: 'doc' },
-          { name: 'dep', value: 'dep' },
-          { name: 'call', value: 'call' },
-          { name: 'effect', value: 'effect' },
         ),
     ),
 ].map((command) => command.toJSON());

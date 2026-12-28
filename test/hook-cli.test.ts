@@ -146,6 +146,21 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(requests).toHaveLength(3);
   });
 
+  it('sends improve status and loss operations with an optional repository', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-improve-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const status = await runCli(url, tempDir, ['improve', 'status', '--repo', 'wetwarehq/disco-', '--json']);
+    expect(status.code).toBe(0);
+    expect(requests[0]?.body).toEqual({
+      cmd: 'improve',
+      args: { op: 'status', repo: 'wetwarehq/disco-' },
+    });
+    const loss = await runCli(url, tempDir, ['improve', 'loss']);
+    expect(loss.code).toBe(0);
+    expect(requests[1]?.body).toEqual({ cmd: 'improve', args: { op: 'loss' } });
+  });
+
   it('round-trips escaped and Unicode arguments, sends the token in a header, and saves file output', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-'));
     tempDirs.push(tempDir);
