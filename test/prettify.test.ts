@@ -85,10 +85,11 @@ describe('prettify tables', () => {
   const expectTable = (input: string, expected: string) => {
     const output = prettify(input);
     expect(output).toBe(expected);
+    expect(output).not.toContain('`');
     expect(prettify(output)).toBe(output);
   };
 
-  it('renders Markdown tables as bullets of inline-code cells', () => {
+  it('renders Markdown tables as natural-language bullets', () => {
     const input = [
       'Summary:',
       '',
@@ -101,51 +102,64 @@ describe('prettify tables', () => {
     ].join('\n');
     expectTable(
       input,
-      'Summary:\n\n- **Apple** · `Qty: 2` · `Price: $1.50`\n- **Pear** · `Qty: 10` · `Price: $12.00`\n\nDone.',
+      'Summary:\n\n- **Apple**: Qty is 2 and Price is $1.50\n- **Pear**: Qty is 10 and Price is $12.00\n\nDone.',
     );
   });
 
   it('handles tables without outer pipes, escaped pipes, and header-only tables', () => {
     const input = 'a | b\n---|---\nx \\| y | z';
-    expectTable(input, '- **x | y** · `b: z`');
+    expectTable(input, '- **x | y**: b is z');
 
     const headerOnly = '- a\n- b\n\n| a | b |\n|---|---|';
-    expectTable(headerOnly, '- a\n- b\n\n- `a` · `b`');
+    expectTable(headerOnly, '- a\n- b\n\n- Columns: a and b');
+    expectTable('| a | b |\n|---|---|\n|  |  |', '- Columns: a and b');
+    expectTable('|  |\n|---|', '');
   });
 
-  it('preserves quoted tables and leaves already-fenced tables alone', () => {
-    const quoted = '> | k | v |\n> |---|---|\n> | x | 1 |';
-    expectTable(quoted, '> - **x** · `v: 1`');
+  it('preserves quotes and leaves already-fenced tables alone', () => {
+    expectTable('> | k | v |\n> |---|---|\n> | x | 1 |', '> - **x**: v is 1');
 
     const fenced = '```md\n| a | b |\n|---|---|\n| 1 | 2 |\n```';
-    expectTable(fenced, fenced);
+    expect(prettify(fenced)).toBe(fenced);
+    expect(prettify(fenced)).toBe(prettify(prettify(fenced)));
   });
 
   it('stops tables before adjacent headings containing pipes and keeps single-cell rows inside', () => {
     const withHeading = '| a | b |\n|---|---|\n| 1 | 2 |\n## Next | Section | Extra';
-    expectTable(withHeading, '- **1** · `b: 2`\n## Next | Section | Extra');
+    expectTable(withHeading, '- **1**: b is 2\n## Next | Section | Extra');
 
     const withSingleCell = '| a | b |\n|---|---|\nsolo\n| c | d |';
-    expectTable(withSingleCell, '- **solo**\n- **c** · `b: d`');
+    expectTable(withSingleCell, '- **solo**\n- **c**: b is d');
 
     const withCrlfBreak = '| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n---\r\nNext section';
-    expectTable(withCrlfBreak, '- **1** · `b: 2`\n---\r\nNext section');
+    expectTable(withCrlfBreak, '- **1**: b is 2\n---\r\nNext section');
   });
 
-  it('quotes cell backticks and skips empty cells and rows while keeping extra cells', () => {
-    expectTable('| k | v |\n|---|---|\n| x | a`b |', '- **x** · ``v: a`b``');
-    expectTable('| f | v |\n|---|---|\n| $\\frac{a}{b}$ | 1 |', '- `$\\frac{a}{b}$` · `v: 1`');
+  it('joins clauses naturally, skips empty cells and rows, and keeps extra cells', () => {
     expectTable(
-      '| k | v |\n|---|---|\n| [Price $5](https://x.y) | 1 |',
-      '- **[Price $5](https://x.y)** · `v: 1`',
+      '| label | A | B | C |\n|---|---|---|---|\n|  | a | b | c |',
+      '- A is a, B is b, and C is c',
     );
-    expectTable('| k | v |\n|---|---|\n| $$ | pid=$$ |', '- `$$` · `v: pid=$$`');
-    expectTable('| a | b |\n|---|---|\n|  |  |', '- `a` · `b`');
     expectTable(
       '| a | b |\n|---|---|\n| one | |\n| | |\n| two | three | extra |',
-      '- **one**\n- **two** · `b: three` · `extra`',
+      '- **one**\n- **two**: b is three and extra',
     );
     expectTable('| a |\n|---|\n| *star* |', '- **\\*star\\***');
+  });
+
+  it('escapes math-triggering cells without changing non-math prices and links', () => {
+    expectTable(
+      '| f | v |\n|---|---|\n| $\\frac{a}{b}$ | 1 |',
+      '- **\\$\\\\frac{a}{b}\\$**: v is 1',
+    );
+    expectTable(
+      '| k | v |\n|---|---|\n| $$ | pid=$$ |',
+      '- **\\$\\$**: v is pid=\\$\\$',
+    );
+    expectTable(
+      '| k | v |\n|---|---|\n| [Price $5](https://x.y) | 1 |',
+      '- **[Price $5](https://x.y)**: v is 1',
+    );
   });
 });
 
