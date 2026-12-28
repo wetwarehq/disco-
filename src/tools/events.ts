@@ -741,6 +741,12 @@ function asOptionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+function asClearableString(value: unknown): string | undefined {
+  if (value === null) return '';
+  if (typeof value === 'string') return value.trim();
+  return undefined;
+}
+
 function asOptionalPositiveInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined;
 }
@@ -841,6 +847,8 @@ export function parseEventActionPlan(raw: string): EventActionPlan | null {
           ? (visibility as LumaVisibility)
           : undefined;
       const inviteEmails = asEmailArray(parsed.inviteEmails);
+      const meetingUrl = asClearableString(parsed.meetingUrl);
+      const description = asClearableString(parsed.description);
       return {
         action: 'update',
         event,
@@ -849,8 +857,8 @@ export function parseEventActionPlan(raw: string): EventActionPlan | null {
         ...(asOptionalString(parsed.endAt) ? { endAt: asOptionalString(parsed.endAt) } : {}),
         ...(asOptionalString(parsed.timezone) ? { timezone: asOptionalString(parsed.timezone) } : {}),
         ...(asOptionalString(parsed.location) ? { location: asOptionalString(parsed.location) } : {}),
-        ...(asOptionalString(parsed.meetingUrl) ? { meetingUrl: asOptionalString(parsed.meetingUrl) } : {}),
-        ...(asOptionalString(parsed.description) ? { description: asOptionalString(parsed.description) } : {}),
+        ...(meetingUrl !== undefined ? { meetingUrl } : {}),
+        ...(description !== undefined ? { description } : {}),
         ...(validVis ? { visibility: validVis } : {}),
         ...(asOptionalPositiveInt(parsed.maxCapacity) ? { maxCapacity: asOptionalPositiveInt(parsed.maxCapacity) } : {}),
         ...(inviteEmails ? { inviteEmails } : {}),
@@ -1337,8 +1345,8 @@ export async function runEventsCommand(
         plan.endAt ||
         plan.timezone ||
         plan.location ||
-        plan.meetingUrl ||
-        joinedDescription ||
+        plan.meetingUrl !== undefined ||
+        joinedDescription !== undefined ||
         plan.visibility ||
         plan.maxCapacity !== undefined,
     );
