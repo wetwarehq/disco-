@@ -23,7 +23,7 @@ describe('COMMANDS', () => {
       'analyse',
       'explore',
       'wallet',
-      'event',
+      'events',
       'emote',
       'news',
       'investigate',
@@ -138,8 +138,9 @@ describe('COMMANDS', () => {
     ]);
     expect(COMMANDS[7]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
     expect(COMMANDS[8]!.options?.map((option) => option.name)).toEqual(['pay', 'invest', 'retrieve', 'balance', 'receive', 'connect', 'status', 'disconnect']);
-    expect(COMMANDS[9]!.options?.map((option) => option.name)).toEqual([
-      'list', 'view', 'create', 'update', 'guests', 'invite',
+    expect(COMMANDS[9]!.options).toMatchObject([
+      { name: 'context', type: ApplicationCommandOptionType.String, max_length: 4000 },
+      { name: 'people', type: ApplicationCommandOptionType.String, max_length: 2000 },
     ]);
     expect(ISSUE_ID.test('WET-198')).toBe(true);
     expect(ISSUE_ID.test('wet198')).toBe(false);

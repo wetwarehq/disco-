@@ -24,6 +24,7 @@ Usage:
   disco improve ["goal"] [--repo owner/repo] [--mode introspect|apply] [--path PREFIX] [--dialect D]
   disco wallet pay URL --channel ID
   disco wallet invest TICKER --usd USD --channel ID
+  disco events ["context"] [--people P] [--no-scrape] [--no-auto-retrieve]
   disco event <list|view|create|update|guests|invite|add-guest|guest-status|calendar> [event] [--name N] [--start S] [--end E] [--timezone TZ] [--location L] [--meeting-url U] [--description D] [--visibility V] [--capacity N] [--filter F] [--status S] [--emails E] [--email E] [--guest G] [--message M]
   disco news [poll|status]
   disco memory <add|search|profile|forget|merge|root|stats> [namespace] [--text T] [--apply]
@@ -101,6 +102,9 @@ event_guest=
 event_message=
 event_cursor=
 event_limit=
+events_people=
+events_no_scrape=0
+events_no_auto_retrieve=0
 memory_apply=0
 emote_guild=
 emote_name=
@@ -294,6 +298,21 @@ while [ "$#" -gt 0 ]; do
       fi
       shift 2
       ;;
+    --people)
+      [ "$command" = events ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --people requires a value for events' >&2; exit 2; }
+      events_people=$2
+      shift 2
+      ;;
+    --no-scrape)
+      [ "$command" = events ] || { printf '%s\n' 'disco: --no-scrape is only valid for events' >&2; exit 2; }
+      events_no_scrape=1
+      shift
+      ;;
+    --no-auto-retrieve)
+      [ "$command" = events ] || { printf '%s\n' 'disco: --no-auto-retrieve is only valid for events' >&2; exit 2; }
+      events_no_auto_retrieve=1
+      shift
+      ;;
     --start|--end|--timezone|--location|--meeting-url|--visibility|--capacity|--filter|--emails|--email|--guest|--cursor|--limit)
       [ "$command" = event ] && [ "$#" -ge 2 ] || { printf 'disco: %s requires a value for event\n' "$1" >&2; exit 2; }
       case "$1" in
@@ -411,6 +430,10 @@ case "$command" in
       status|stop|pad-read|pad-append) [ "$positional_count" -eq 2 ] || { usage >&2; exit 2; } ;;
       *) printf 'disco: unknown ensemble operation: %s\n' "$positional_one" >&2; exit 2 ;;
     esac
+    expected_count=$positional_count
+    ;;
+  events)
+    [ "$positional_count" -le 1 ] || { usage >&2; exit 2; }
     expected_count=$positional_count
     ;;
   event)
@@ -567,6 +590,12 @@ case "$command" in
     [ "$positional_count" -lt 2 ] || append_arg room "$positional_two"
     [ -z "$topic" ] || append_arg topic "$topic"
     [ -z "$linear_text" ] || append_arg text "$linear_text"
+    ;;
+  events)
+    [ "$positional_count" -lt 1 ] || append_arg context "$positional_one"
+    [ -z "$events_people" ] || append_arg people "$events_people"
+    [ "$events_no_scrape" -eq 0 ] || append_json_arg scrape false
+    [ "$events_no_auto_retrieve" -eq 0 ] || append_json_arg allowAutoRetrieve false
     ;;
   event)
     append_arg op "$positional_one"
