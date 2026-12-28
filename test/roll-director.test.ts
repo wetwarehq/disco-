@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import {
+  directorTraceSummary,
+  formatShotDirectorCues,
+  formatStagingDirectorBrief,
+  sampleDirectorBatch,
+} from '../src/tools/roll-director.js';
+import { CATEGORICAL_GLOSSARY, QUANTITATIVE_GLOSSARY, qualitativeChoiceLabel } from '../src/tools/roll-glossaries.js';
+
+const SI_LEAK_RE = /\b\d+(?:\.\d+)?\s*(?:kg|m\/s|m\b|N\/m|degrees?|rad|J\b|s\b)/i;
+
+describe('Scene Generation Glossaries & Sobol Director', () => {
+  it('stratifies categorical and quantitative knobs across N=4 scene stagings', () => {
+    const batch = sampleDirectorBatch({ sessionId: 'sess-1', sceneIndex: 0, concept: 'two crates on a pier' }, 4);
+    expect(batch.samples).toHaveLength(4);
+    expect(batch.spec.dim).toBe(CATEGORICAL_GLOSSARY.length + QUANTITATIVE_GLOSSARY.length);
+
+    // 4-point Sobol net hits all 4 quartiles on every 1D marginal (including 2-category interior: 2 EXT, 2 INT)
+    const interiors = batch.samples.map((s) => s.categorical.interior!.id);
+    expect(interiors.filter((x) => x === 'EXT')).toHaveLength(2);
+    expect(interiors.filter((x) => x === 'INT')).toHaveLength(2);
+
+    // 8-entry glossaries produce 4 distinct picks in a 4-point Sobol batch
+    const lightings = new Set(batch.samples.map((s) => s.categorical.lighting!.id));
+    expect(lightings.size).toBe(4);
+    const framings = new Set(batch.samples.map((s) => s.categorical.framing!.id));
+    expect(framings.size).toBe(4);
+  });
+
+  it('replays identically from the same scene context', () => {
+    const ctx = { sessionId: 'sess-42', sceneIndex: 2, universeId: 'sha256:abc', concept: 'pendulum' };
+    const b1 = sampleDirectorBatch(ctx, 4);
+    const b2 = sampleDirectorBatch(ctx, 4);
+    expect(b1.seed).toBe(b2.seed);
+    expect(b1.samples).toEqual(b2.samples);
+  });
+
+  it('keeps staging briefs, shot cues, trace summaries, and choice labels free of SI physics leaks', () => {
+    const batch = sampleDirectorBatch({ sessionId: 'sess-9', sceneIndex: 1, concept: 'falling crate' }, 4);
+    for (const s of batch.samples) {
+      expect(formatStagingDirectorBrief(s)).not.toMatch(SI_LEAK_RE);
+      expect(formatShotDirectorCues(s)).not.toMatch(SI_LEAK_RE);
+      expect(JSON.stringify(directorTraceSummary(s))).not.toMatch(SI_LEAK_RE);
+    }
+    for (const ctrl of ['angle', 'speed', 'height', 'mass', 'length', 'stiffness']) {
+      for (let i = 0; i < 4; i++) {
+        expect(qualitativeChoiceLabel(ctrl, i, 4)).not.toMatch(SI_LEAK_RE);
+      }
+    }
+  });
+});

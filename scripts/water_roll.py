@@ -11,6 +11,13 @@ from water.mechanics import simulate
 from water.read import read
 from water.tree import bodies, tree_id, validate
 
+try:
+    from water.compile import compile_scene
+    from water.critic import critique
+except ImportError:
+    compile_scene = None
+    critique = None
+
 CONTROL_ORDER = ("angle", "speed", "height", "mass", "length", "stiffness")
 ANGLE_OPTIONS = (15, 35, 55, 75)
 SCALE_OPTIONS = (0.5, 0.75, 1.5, 2)
@@ -133,6 +140,9 @@ def run(request):
         tree = rewrite(tree, body_id, control, float(rewritten_value), words)
         _validate(tree)
 
+    if compile_scene is not None and request.get("compile") is True:
+        tree, _compile_report = compile_scene(tree, settle_time=0.0, annotate_support=True)
+
     observations, _samples = simulate(tree)
     result = {
         "universe_id": tree_id(tree),
@@ -144,6 +154,8 @@ def run(request):
         "environment": _environment_info(tree),
         "controls": _usable_controls(tree, body_id),
     }
+    if critique is not None:
+        result["critic"] = critique(tree, observations, expect_motion=False)
 
     hinge = request.get("hinge")
     if hinge is not None:
@@ -153,8 +165,16 @@ def run(request):
         available = next((item for item in result["controls"] if item["control"] == control), None)
         if available is None:
             raise ValueError("hinge control is not usable")
+        custom_values = hinge.get("values")
+        if isinstance(custom_values, list) and custom_values and all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+            for v in custom_values
+        ):
+            opt_values = tuple(float(f"{float(v):.3g}") for v in custom_values)
+        else:
+            opt_values = _option_values(control, available["value"])
         options = []
-        for option_value in _option_values(control, available["value"]):
+        for option_value in opt_values:
             candidate = rewrite(
                 tree,
                 body_id,

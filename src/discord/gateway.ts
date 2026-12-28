@@ -31,6 +31,7 @@ import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
 import type { RollInput, RollMedium, RollStyle } from '../tools/roll.js';
+import { qualitativeChoiceLabel } from '../tools/roll-glossaries.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
   LinearOps,
@@ -73,6 +74,7 @@ import {
   type RollStageTrace,
   type RollStoryService,
 } from '../tools/roll-story.js';
+import { formatDirectorEmbedSummary } from '../tools/roll-director.js';
 import type { ParseResult } from '../tools/parse.js';
 import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } from '../tools/parse-run.js';
 import type { VideoInput, VideoResult } from '../tools/video.js';
@@ -93,6 +95,7 @@ import {
   videoCommand,
 } from './commands.js';
 import { researchFileName } from './research-file.js';
+import { investigateFileName } from '../tools/investigate.js';
 import {
   fetchEmojiImage,
   findGuildEmoji,
@@ -264,7 +267,7 @@ function rollButtons(sessionId: string, beat: RollBeat): ActionRowBuilder<Button
   const buttons = beat.options.map((option, index) =>
     new ButtonBuilder()
       .setCustomId(`roll:${sessionId}:${index}`)
-      .setLabel(`${option.value} ${beat.unit ?? ''}`.trim())
+      .setLabel((option.label ?? qualitativeChoiceLabel(beat.control!, index, beat.options.length)).slice(0, 80))
       .setStyle(ButtonStyle.Primary),
   );
   buttons.push(
@@ -404,6 +407,9 @@ export function rollBeatPayload(sessionId: string, beat: RollBeat): RollMessageP
     .addFields(
       { name: 'Bits', value: `${beat.bits} / ${beat.totalBits} bits`, inline: true },
       { name: 'Universe', value: beat.universe_id.replace(/^sha256:/, '').slice(0, 12), inline: true },
+      ...(beat.director
+        ? [{ name: 'Director 🎛️', value: formatDirectorEmbedSummary(beat.director), inline: false }]
+        : []),
     );
   return {
     content,
@@ -670,6 +676,7 @@ export class BotClient {
     private luma: LumaClient | null = null,
     private generateEmote: ((input: EmoteGenInput) => Promise<GeneratedEmoji>) | null = null,
     private updates: UpdateLoopService | null = null,
+    private investigate: ((subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>) | null = null,
     private improve: Pick<ImproveService, 'run' | 'preflight' | 'resolveRepo'> | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
@@ -2641,6 +2648,11 @@ export class BotClient {
       return;
     }
 
+    if (interaction.commandName === 'investigate') {
+      await this.handleResearchCommand(interaction, 'investigate');
+      return;
+    }
+
     if (interaction.commandName === 'build') {
       if (interaction.options.getString('source')) {
         await this.handleRecurseCommand(interaction);
@@ -3212,7 +3224,20 @@ export class BotClient {
     });
   }
 
-  private async handleResearchCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+  private async handleResearchCommand(
+    interaction: ChatInputCommandInteraction,
+    command: 'research' | 'investigate' = 'research',
+  ): Promise<void> {
+    const runner = command === 'investigate' ? this.investigate : this.research;
+    const label = command === 'investigate' ? 'Investigation' : 'Research';
+    if (command === 'investigate' && !runner) {
+      await interaction.reply({
+        content: "Abliteration isn't configured.",
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const requestedIssue = interaction.options.getString('issue');
     const issue = requestedIssue === null ? null : requestedIssue.trim().toUpperCase();
     if (issue !== null && !ISSUE_ID.test(issue)) {
@@ -3236,20 +3261,20 @@ export class BotClient {
     const requestedDepth = interaction.options.getString('depth');
     const depth = requestedDepth === 'quick' || requestedDepth === 'deep' ? requestedDepth : 'deep';
     try {
-      if (!this.research) throw new Error('research unavailable');
+      if (!runner) throw new Error('research unavailable');
       const subject = interaction.options.getString('subject', true).trim();
       const namePromise = canStartThread && this.nameThread
         ? this.nameThread(subject)
         : Promise.resolve(fallbackThreadName(subject));
       void namePromise.catch(() => {});
-      const result = await this.research(subject, { depth });
+      const result = await runner(subject, { depth });
       const report = result.text;
       const chunks = chunk(report, DISCORD_LIMIT);
       if (chunks.length === 0) throw new Error('empty research response');
       researchResult = { subject, report, chunks, namePromise, ...(result.context ? { context: result.context } : {}) };
     } catch {
-      log('research failed', { bot: this.bot.name, command: 'research' });
-      await interaction.editReply({ content: 'Research failed.', allowedMentions: { parse: [] } });
+      log(`${command} failed`, { bot: this.bot.name, command });
+      await interaction.editReply({ content: `${label} failed.`, allowedMentions: { parse: [] } });
       return;
     }
     const { subject, report, chunks, namePromise, context } = researchResult;
@@ -3281,7 +3306,7 @@ export class BotClient {
     } else {
       try {
         await interaction.editReply({
-          content: `**Research:** ${stripMentions(subject).slice(0, 150)} — full report in thread`,
+          content: `**${label}:** ${stripMentions(subject).slice(0, 150)} — full report in thread`,
           allowedMentions: { parse: [] },
         });
         const message = await interaction.fetchReply();
@@ -3298,7 +3323,10 @@ export class BotClient {
         try {
           await thread.send({
             files: [
-              { attachment: Buffer.from(report, 'utf8'), name: researchFileName(subject) },
+              {
+                attachment: Buffer.from(report, 'utf8'),
+                name: command === 'investigate' ? investigateFileName(subject) : researchFileName(subject),
+              },
               ...(canAttach && context
                 ? [{ attachment: Buffer.from(context.markdown, 'utf8'), name: context.fileName }]
                 : []),
@@ -3325,7 +3353,7 @@ export class BotClient {
           ? await this.linear.ops.comment(actor, issue, report)
           : await this.linear.client.comment(issue, `${report}\n\n— requested by ${actor.name} via Discord`);
       } catch (error) {
-        log('research Linear comment failed', { bot: this.bot.name, issue, error: errorMessage(error) });
+        log(`${command} Linear comment failed`, { bot: this.bot.name, issue, error: errorMessage(error) });
         await sendLinearStatus('Linear comment failed.');
         return;
       }

@@ -135,4 +135,26 @@ describe('rollImages', () => {
     expect(video[0]).not.toContain('--ar');
     expect(video[0]).not.toContain('--niji');
   });
+
+  it('applies deterministic Sobol Director sampling when director is enabled', async () => {
+    const run = async (seed: string) => {
+      const { fetchFn } = stubFetch([
+        response('koi umbrella in rain'),
+        response('["Style A", "Style B", "Style C", "Style D"]'),
+      ]);
+      return rollImages(
+        { text: 'koi umbrella in rain', count: 4, style: 'photoreal', medium: 'image', director: { seed } },
+        opts(fetchFn),
+      );
+    };
+    const a1 = await run('seed-alpha');
+    const a2 = await run('seed-alpha');
+    const b = await run('seed-beta');
+
+    expect(a1).toEqual(a2);
+    expect(a1).not.toEqual(b);
+    for (const prompt of a1) {
+      expect(prompt).toContain('--ar 239:100 --raw');
+    }
+  });
 });

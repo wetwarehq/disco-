@@ -49,6 +49,7 @@ import { isRecurseSource, type RecurseService, type RecurseThread } from '../too
 import type { ImproveMode, ImproveService, ImproveThread } from '../tools/improve.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
+import { investigateFileName } from '../tools/investigate.js';
 import {
   formatGuildEmojiTable,
   formatReactionsTable,
@@ -86,6 +87,7 @@ export interface HookEmote {
 export interface HookDeps {
   token?: string;
   research: HookResearch | null;
+  investigate?: HookResearch | null;
   analyze: AnalyzeRunners | null;
   analyse?: ((input: AnalyseInput) => Promise<PublishedNotebook>) | null;
   linear: HookLinear | null;
@@ -296,7 +298,8 @@ async function runCommand(
     };
   }
 
-  if (cmd === 'research') {
+  if (cmd === 'research' || cmd === 'investigate') {
+    const runner = cmd === 'investigate' ? deps.investigate : deps.research;
     const subject = requiredString(args, 'subject', 500);
     const rawDepth = args.depth;
     if (rawDepth !== undefined && rawDepth !== 'quick' && rawDepth !== 'deep') {
@@ -304,10 +307,10 @@ async function runCommand(
     }
     const depth = rawDepth === 'quick' ? 'quick' : 'deep';
     const issue = args.issue === undefined ? undefined : issueId(args, 'issue');
-    if (!deps.research || (issue && !deps.linear && !deps.linearOps)) toolUnavailable(cmd);
+    if (!runner || (issue && !deps.linear && !deps.linearOps)) toolUnavailable(cmd);
     let report: ParsedTextResult;
     try {
-      report = await deps.research(subject, { depth });
+      report = await runner(subject, { depth });
     } catch (error) {
       return toolFailed(cmd, error);
     }
@@ -322,7 +325,7 @@ async function runCommand(
           : await deps.linear!.comment(issue, `${report.text}\n\n— requested via disco hook`);
         fields.linear = { url: comment.url };
       } catch (error) {
-        logFailure('http /hook research Linear comment failed:', error);
+        logFailure(`http /hook ${cmd} Linear comment failed:`, error);
         fields.linearError = 'Linear comment failed';
       }
     }
@@ -333,9 +336,9 @@ async function runCommand(
       ...(channel
         ? {
             echo: (channelId: string) =>
-              echoFile(deps, channelId, `**Research (hook):** ${subject.slice(0, 150)}`, {
+              echoFile(deps, channelId, `**${cmd === 'investigate' ? 'Investigation' : 'Research'} (hook):** ${subject.slice(0, 150)}`, {
                 attachment: Buffer.from(report.text, 'utf8'),
-                name: researchFileName(subject),
+                name: cmd === 'investigate' ? investigateFileName(subject) : researchFileName(subject),
               }),
           }
         : {}),
@@ -1582,6 +1585,7 @@ export async function handleHookRequest(
     ![
       'ask',
       'research',
+      'investigate',
       'explain',
       'check',
       'confirm',
@@ -1609,6 +1613,7 @@ export async function handleHookRequest(
   }
   const exclusive =
     cmd === 'research' ||
+    cmd === 'investigate' ||
     cmd === 'recurse' ||
     cmd === 'improve' ||
     cmd === 'confirm' ||

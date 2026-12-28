@@ -43,6 +43,7 @@ describe('piCommand', () => {
     const rt = runtime({
       githubToken: 'github-secret',
       alphaxivApiKey: 'alphaxiv-secret',
+      abliterationApiKey: 'abliteration-secret',
       xBearerToken: 'x-bearer-secret',
     });
     const commands = [piCommand(rt, run()), agyCommand(rt, run(), 120_000)];
@@ -52,6 +53,8 @@ describe('piCommand', () => {
       expect(command.env).not.toHaveProperty('X_BEARER_TOKEN');
       expect(JSON.stringify(command.env)).not.toContain('github-secret');
       expect(JSON.stringify(command.env)).not.toContain('alphaxiv-secret');
+      expect(command.env).not.toHaveProperty('ABLITERATION_API_KEY');
+      expect(JSON.stringify(command.env)).not.toContain('abliteration-secret');
       expect(JSON.stringify(command.env)).not.toContain('x-bearer-secret');
     }
   });

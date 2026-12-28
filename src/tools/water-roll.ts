@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 export interface WaterRollInput {
   scene: string;
   rewrites: { body: string; control: string; value: number }[];
-  hinge?: { control: string };
+  hinge?: { control: string; values?: number[] };
+  compile?: boolean;
 }
 
 export interface WaterVocabulary {
@@ -46,6 +47,24 @@ export interface WaterEnvironment {
 export interface WaterOption {
   value: number;
   universe_id: string;
+  /** Qualitative dramatic choice label (user-facing; zero SI physics). */
+  label?: string;
+}
+
+export interface WaterCriticFailure {
+  code: string;
+  body?: string;
+  joint?: string;
+  value?: number;
+  message: string;
+  suggestion: string;
+}
+
+export interface WaterCriticVerdict {
+  ok: boolean;
+  score: number;
+  signals: Record<string, unknown>;
+  failures: WaterCriticFailure[];
 }
 
 export interface WaterRollResult {
@@ -58,6 +77,7 @@ export interface WaterRollResult {
   environment?: WaterEnvironment;
   controls: WaterControl[];
   options?: WaterOption[];
+  critic?: WaterCriticVerdict;
 }
 
 export class NoDynamicBodyError extends Error {

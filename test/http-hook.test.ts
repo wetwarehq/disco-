@@ -302,6 +302,21 @@ describe('POST /hook', () => {
     expect(research).toHaveBeenNthCalledWith(2, 'terminal agents', { depth: 'quick' });
   });
 
+  it('runs investigate through its own runner and reports it unavailable without a key', async () => {
+    const investigate = vi.fn(async (subject: string, _options?: ResearchOptions) => ({ text: `review of ${subject}` }));
+    const research = vi.fn(async () => ({ text: 'must not run' }));
+    const { url } = await listen({ hook: { research, investigate } });
+    const ok = await postHook(url, { cmd: 'investigate', args: { subject: 'gene drives', depth: 'quick' } });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true, cmd: 'investigate', report: 'review of gene drives' });
+    expect(investigate).toHaveBeenCalledWith('gene drives', { depth: 'quick' });
+    expect(research).not.toHaveBeenCalled();
+
+    const missing = await listen({ hook: { research } });
+    const unavailable = await postHook(missing.url, { cmd: 'investigate', args: { subject: 'gene drives' } });
+    expect(unavailable.status).toBeGreaterThanOrEqual(400);
+  });
+
   it('attributes optional research comments through LinearOps', async () => {
     const linearOps = { comment: vi.fn(async () => ({ url: 'https://linear.app/comment/2' })) } as unknown as LinearOps;
     const { url } = await listen({

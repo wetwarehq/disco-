@@ -383,6 +383,22 @@ export const COMMANDS = [
       option.setName('limit').setDescription('Maximum updates to show (1-25, default 10)').setMinValue(1).setMaxValue(25),
     ),
   new SlashCommandBuilder()
+    .setName('investigate')
+    .setDescription('Academic review of a dual-use technology: mechanisms, misuse potential, defences')
+    .addStringOption((option) =>
+      option.setName('subject').setDescription('Technology or question to investigate').setRequired(true).setMaxLength(2000),
+    )
+    .addStringOption((option) => option.setName('issue').setDescription('Optionally add the report to a Linear issue'))
+    .addStringOption((option) =>
+      option
+        .setName('depth')
+        .setDescription('quick: abstracts only; deep: read top papers')
+        .addChoices(
+          { name: 'quick', value: 'quick' },
+          { name: 'deep', value: 'deep' },
+        ),
+    ),
+  new SlashCommandBuilder()
     .setName('improve')
     .setDescription('🪩 Represent & introspect source code as an MLIR lattice for recursive self-improvement')
     .addStringOption((option) =>
