@@ -1,3 +1,6 @@
+import { clipPage } from './apps/clip-page.js';
+import { TasteService } from './taste/index.js';
+import { createLimiter } from './taste/options.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { WalletService } from './tools/wallet/index.js';
@@ -48,8 +51,8 @@ import {
   type AnalyseRunOptions,
   type PublishedNotebook,
 } from './tools/analyse.js';
-import { makeImage, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
-import { generateEmoji, type EmoteGenInput } from './tools/emote-gen.js';
+import { makeImages, stripMidjourneyFlags, type ImageInput } from './tools/image.js';
+import { generateEmojis, type EmoteGenInput } from './tools/emote-gen.js';
 import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
@@ -69,7 +72,7 @@ import {
 import { research, type ResearchOptions } from './tools/research.js';
 import { investigate } from './tools/investigate.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
-import { makeVideo, type VideoInput } from './tools/video.js';
+import { makeVideo, makeVideos, type VideoInput } from './tools/video.js';
 import { parseUrl } from './tools/parse-run.js';
 import { RollStoryService, narrateRollFrame } from './tools/roll-story.js';
 import { requestRollStagings, repairRollStagingPhysics } from './tools/roll-staging.js';
@@ -386,6 +389,12 @@ const improveRunner = new ImproveService({
   log: (msg, extra) => log(msg, extra),
 });
 
+const taste = new TasteService({
+  dbPath: join(rt.dataDir, 'taste.db'),
+  ...(fleet.integrations?.taste ? { config: fleet.integrations.taste } : {}),
+});
+const clipLimit = createLimiter(4);
+
 const speech = rt.openrouterApiKey
   ? {
       apiKey: rt.openrouterApiKey,
@@ -415,6 +424,23 @@ const publishVideo = rt.appsToken
       }
   }
   : null;
+/** Clips go up one by one because a set can exceed the per-app size limit; the page plays them by path. */
+const publishVideos = publishVideo
+  ? async (clips: { label: string; bytes: Buffer }[]) => {
+      const urls: string[] = [];
+      for (const clip of clips) urls.push(new URL('video.mp4', (await publishVideo(clip.bytes)).url).pathname);
+      const appDir = join(rt.dataDir, 'tmp', `videos-${randomUUID()}`);
+      mkdirSync(appDir, { recursive: true });
+      try {
+        writeFileSync(join(appDir, 'index.html'), clipPage(clips.map((clip, index) => ({ label: clip.label, url: urls[index]! }))));
+        const hash = appHash(appDir);
+        if (!hash) throw new Error('video app is missing index.html');
+        return await publishApp(rt, 'disco-videos', appDir, hash);
+      } finally {
+        rmSync(appDir, { recursive: true, force: true });
+      }
+    }
+  : null;
 const createPromptBook = rt.appsToken
   ? async (input: {
       bot: string;
@@ -438,11 +464,27 @@ const videoRunner = rt.openrouterApiKey
         openartToken: rt.openartToken,
       })
   : null;
-const imageRunner = rt.openrouterApiKey
+const videosRunner = rt.openrouterApiKey
+  ? (input: VideoInput) =>
+      makeVideos(input, {
+        apiKey: rt.openrouterApiKey!,
+        klingApiKey: rt.klingApiKey,
+        models: fleet.defaults.video,
+        openartBin: rt.openartBin,
+        openartHome: rt.openartHome,
+        openartToken: rt.openartToken,
+        signal: stop.signal,
+        count: taste.count('video'),
+        limit: clipLimit,
+      })
+  : null;
+const imagesRunner = rt.openrouterApiKey
   ? (input: ImageInput) =>
-      makeImage(input, {
+      makeImages(input, {
         apiKey: rt.openrouterApiKey!,
         producerModel: fleet.defaults.video.producer,
+        signal: stop.signal,
+        count: taste.count('image'),
       })
   : null;
 const analyseRunner: ((input: AnalyseInput, opts?: AnalyseRunOptions) => Promise<PublishedNotebook>) | null =
@@ -468,7 +510,8 @@ const analyseRunner: ((input: AnalyseInput, opts?: AnalyseRunOptions) => Promise
 
 const generateEmoteRunner = rt.openrouterApiKey
   ? (input: EmoteGenInput) =>
-      generateEmoji(input, {
+      generateEmojis(input, {
+        count: taste.count('emote'),
         apiKey: rt.openrouterApiKey!,
         tulipModel: rollConversationModel,
         signal: stop.signal,
@@ -517,9 +560,9 @@ const bots = new Map(
       speech,
       (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) }),
       rt.appsUrl,
-      videoRunner,
-      imageRunner,
-      publishVideo,
+      videosRunner,
+      imagesRunner,
+      publishVideos,
       (channelId, appId) => setChannelApp(rt, channelId, appId),
       linearClient
         ? {
@@ -549,6 +592,7 @@ const bots = new Map(
       updatesService,
       investigateRunner,
       eventsRunner,
+      taste,
     );
     return [b.name, bot] as const;
   }),
@@ -1141,8 +1185,11 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       rsi: backgroundRsi,
       openImproveThread: (channelId, name, header, spec, mlir) =>
         bots.get(firstBotName)!.startImproveThread(channelId, name, header, spec, mlir),
-      image: imageRunner,
-      video: videoRunner,
+      image: imagesRunner,
+      video: videosRunner,
+      taste,
+      optionScope: (channelId) => bots.get(firstBotName)!.optionScope(channelId),
+      postOptions: (channelId, set, files) => bots.get(firstBotName)!.postHookOptions(channelId, set, files),
       requestPayment: (channelId, url) => bots.get(firstBotName)!.requestPayment(channelId, url),
       requestInvest: (channelId, request) => bots.get(firstBotName)!.requestInvest(channelId, request),
       canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),

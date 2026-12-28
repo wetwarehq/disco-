@@ -41,6 +41,11 @@
       "eventsChannelId": "000000000000000000",
       "defaultTimezone": "Australia/Sydney"
     },
+    "taste": {
+      "critics": ["000000000000000000"],
+      "options": { "image": 4, "video": 4, "emote": 4 },
+      "maxDailyRenders": 100
+    },
     "updates": {
       "pollMinutes": 30,
       "feeds": [

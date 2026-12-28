@@ -1,17 +1,34 @@
 import { describe, expect, it, vi } from 'vitest';
-import { makeImage, midjourneyFlags } from '../src/tools/image.js';
+import { makeImages, midjourneyFlags, type ImageInput, type ImageOpts } from '../src/tools/image.js';
 
-function producerResponse(value: unknown, status = 200): Response {
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Runs a 2-option set whose first option is the prompt under test. */
+async function makeImage(input: ImageInput, opts: Omit<ImageOpts, 'count'>) {
+  const { style, options } = await makeImages(input, { ...opts, count: 2 });
+  return { style, prompt: options.find((option) => option.label === 'first')!.prompt };
+}
+
+function producerResponse({ prompt, ...value }: { prompt: unknown; [key: string]: unknown }, status = 200): Response {
+  const options = [
+    { label: 'first', prompt },
+    { label: 'second', prompt: 'something else' },
+  ];
   return new Response(
     JSON.stringify({
-      choices: [{ message: { content: JSON.stringify(value) } }],
+      choices: [{ message: { content: JSON.stringify({ ...value, options }) } }],
     }),
     { status },
   );
 }
 
 function mockFetch(response: Response) {
-  return vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response);
+  return vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/images/models')) return new Response('{}');
+    if (url.endsWith('/images')) return Response.json({ data: [{ b64_json: PNG.toString('base64') }] });
+    return response;
+  });
 }
 
 function producerUserMessage(fetchFn: ReturnType<typeof mockFetch>): string | undefined {
@@ -135,7 +152,7 @@ describe('Midjourney image prompts', () => {
       prompt: 'a ˋglassˋ fox under moonlight --ar 9:16 --raw',
     });
     expect(producerUserMessage(fetchFn)).toBe('vertical fox');
-    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls.filter(([url]) => String(url).endsWith('/chat/completions'))).toHaveLength(1);
     expect(fetchFn).toHaveBeenCalledWith(
       'https://openrouter.ai/api/v1/chat/completions',
       expect.objectContaining({
@@ -143,6 +160,36 @@ describe('Midjourney image prompts', () => {
         body: expect.stringContaining('"model":"example/model"'),
       }),
     );
+  });
+
+  it('renders 4 options at the chosen aspect ratio and retries failures once', async () => {
+    let renders = 0;
+    const ratios = new Set<unknown>();
+    const flaked = new Set<string>();
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/images/models')) return new Response('{}');
+      if (url.endsWith('/images')) {
+        ratios.add(JSON.parse(String(init?.body)).aspect_ratio);
+        renders += 1;
+        const { prompt } = JSON.parse(String(init?.body));
+        return prompt.endsWith('fox a') || (prompt.endsWith('fox b') && !flaked.has(prompt) && flaked.add(prompt))
+          ? new Response('{}', { status: 500 })
+          : Response.json({ data: [{ b64_json: PNG.toString('base64') }] });
+      }
+      const options = ['a', 'b', 'c', 'd'].map((name) => ({ label: name, prompt: `fox ${name}` }));
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ style: 'anime', aspect_ratio: '9:16', options }) } }],
+      });
+    });
+    const result = await makeImages({ text: 'a fox' }, { apiKey: 'k', producerModel: 'p', count: 4, fetchFn });
+    expect(renders).toBe(6);
+    expect([...ratios]).toEqual(['9:16']);
+    expect(result.options).toHaveLength(3);
+    for (const option of result.options) {
+      expect(option.prompt).toBe(`fox ${option.label} --niji --ar 9:16`);
+      expect(option.contentType).toBe('image/png');
+    }
   });
 
   it('throws on producer HTTP errors and invalid JSON', async () => {

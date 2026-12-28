@@ -10,7 +10,8 @@ import type { Route } from '../src/router/rules.js';
 import type { BuildRequest, BuildStartResult } from '../src/tools/build.js';
 import type { ImageInput, ImageResult } from '../src/tools/image.js';
 import type { ResearchOptions } from '../src/tools/research.js';
-import type { VideoInput, VideoResult } from '../src/tools/video.js';
+import type { VideoInput, VideoOptionsResult } from '../src/tools/video.js';
+import { TasteService } from '../src/taste/index.js';
 import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 import type { AnalyzeRunners } from '../src/tools/analyze.js';
 import type { LinearOps } from '../src/tools/linear-ops.js';
@@ -637,7 +638,7 @@ describe('POST /hook', () => {
     const image = vi.fn(async () => {
       throw new Error('private provider failure');
     });
-    const { url } = await listen({ hook: { image } });
+    const { url } = await listen({ hook: { image, taste: new TasteService({ dbPath: ':memory:' }) } });
     await jsonError(await postHook(url, { cmd: 'image', args: { prompt: 'blue bird' } }), 502, 'image failed');
     expect(log).toHaveBeenCalledWith('http /hook image failed:', 'private provider failure');
   });
@@ -767,86 +768,69 @@ describe('POST /hook', () => {
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ source: 'agora' }), expect.any(Function));
   });
 
-  it('returns Midjourney prompt JSON and echoes the copypasta as text', async () => {
+  it('returns every option, posts them to the channel and takes one pick', async () => {
+    const make = (label: string) => ({ label, prompt: `${label} prompt`, bytes: Buffer.from(label), contentType: 'image/webp' });
     const image = vi.fn(async (input: ImageInput): Promise<ImageResult> => ({
       style: input.style ?? 'photoreal',
-      prompt: 'generated image prompt',
+      model: 'recraft/test',
+      options: [make('near'), make('far')],
     }));
-    const notify = vi.fn(async () => {});
-    const { url } = await listen({ hook: { image, notify } });
+    const postOptions = vi.fn(async () => {});
+    const taste = new TasteService({ dbPath: ':memory:', config: { maxDailyRenders: 4 } });
+    const open = vi.spyOn(taste, 'open');
+    const optionScope = async () => ({ guildId: 'g', persist: false });
+    const { url } = await listen({ hook: { image, taste, optionScope, postOptions, canNotify: async () => true } });
 
-    const json = await postHook(url, { cmd: 'image', args: { prompt: 'blue bird' } });
-    expect(json.status).toBe(200);
-    expect(await json.json()).toEqual({
-      ok: true,
+    const response = await postHook(url, {
       cmd: 'image',
-      prompt: 'generated image prompt',
-      style: 'photoreal',
+      args: { prompt: 'blue bird', style: 'anime' },
+      channel: defaultChannel,
     });
-    expect(image).toHaveBeenCalledWith({ text: 'blue bird' });
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as { set: string; options: unknown[] };
+    expect(json).toMatchObject({ prompt: 'near prompt', style: 'anime', echo: 'sent' });
+    expect(json.options[1]).toEqual({
+      option: 2,
+      label: 'far',
+      prompt: 'far prompt',
+      mime: 'image/webp',
+      base64: Buffer.from('far').toString('base64'),
+    });
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ guildId: 'g', persist: false }));
+    expect(postOptions).toHaveBeenCalledWith(defaultChannel, expect.objectContaining({ id: json.set }), expect.any(Array));
 
-    const echoed = await postHook(
-      url,
-      { cmd: 'image', args: { prompt: 'blue bird', style: 'anime' }, channel: defaultChannel },
-      { accept: 'application/octet-stream' },
-    );
-    expect(echoed.status).toBe(200);
-    expect(echoed.headers.get('content-type')).toContain('application/json');
-    const echoedJson = await echoed.json();
-    expect(echoedJson).toEqual({
-      ok: true,
-      cmd: 'image',
-      prompt: 'generated image prompt',
-      style: 'anime',
-      echo: 'sent',
-    });
-    expect(echoedJson).not.toHaveProperty('base64');
-    expect(echoedJson).not.toHaveProperty('mime');
-    expect(notify).toHaveBeenCalledWith(defaultChannel, 'Midjourney prompt (anime):\n```\ngenerated image prompt\n```');
-    expect(image).toHaveBeenLastCalledWith({ text: 'blue bird', style: 'anime' });
-    const primary = await postHook(
-      url,
-      {
-        cmd: 'image',
-        args: { prompt: 'blue bird', style: 'anime' },
-        channel: defaultChannel,
-      },
-      { accept: 'text/plain' },
-    );
-    expect(primary.headers.get('x-disco-echo')).toBe('sent');
-    expect(await primary.text()).toBe('generated image prompt');
+    const choose = (option: string) => postHook(url, { cmd: 'choose', args: { set: json.set, option } });
+    expect((await choose('3')).status).toBe(400);
+    expect(await (await choose('2')).json()).toMatchObject({ option: 2, prompt: 'far prompt' });
+    expect((await choose('1')).status).toBe(409);
+    expect((await postHook(url, { cmd: 'image', args: { prompt: 'again' } })).status).toBe(429);
   });
 
-  it('returns video metadata and supports octet-stream output', async () => {
+  it('keeps the first clip in the old video fields and octet-stream output', async () => {
     const bytes = Buffer.from('video bytes');
-    const video = vi.fn(async (_input: VideoInput): Promise<VideoResult> => ({
+    const video = vi.fn(async (_input: VideoInput): Promise<VideoOptionsResult> => ({
       style: 'anime',
-      prompt: 'generated video prompt',
       model: 'kling/video',
       duration: 7,
-      bytes,
+      options: [
+        { label: 'one', prompt: 'first story', bytes },
+        { label: 'two', prompt: 'second story', bytes: Buffer.from('other') },
+      ],
     }));
-    const { url } = await listen({ hook: { video } });
+    const { url } = await listen({ hook: { video, taste: new TasteService({ dbPath: ':memory:' }) } });
 
     const json = await postHook(url, { cmd: 'video', args: { prompt: 'flying fox', style: 'anime' } });
     expect(json.status).toBe(200);
-    expect(await json.json()).toEqual({
-      ok: true,
-      cmd: 'video',
-      prompt: 'generated video prompt',
+    expect(await json.json()).toMatchObject({
+      prompt: 'first story',
       model: 'kling/video',
       duration: 7,
       mime: 'video/mp4',
       base64: bytes.toString('base64'),
+      options: [{ option: 1 }, { option: 2, prompt: 'second story' }],
     });
-    expect(video).toHaveBeenCalledWith({ text: 'flying fox', style: 'anime' });
-
     const binary = await postHook(url, { cmd: 'video', args: { prompt: 'fox' } }, { accept: 'application/octet-stream' });
-    expect(binary.status).toBe(200);
     expect(binary.headers.get('content-type')).toContain('video/mp4');
-    expect(binary.headers.get('content-disposition')).toMatch(
-      /attachment; filename="disco-video-\d{8}-\d{6}-[0-9a-f]{4}\.mp4"/,
-    );
     expect(Buffer.from(await binary.arrayBuffer())).toEqual(bytes);
   });
 

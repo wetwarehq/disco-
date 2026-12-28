@@ -6,6 +6,7 @@ import type { SheafConfig } from '../sheaf/types.js';
 import { feedLabel, type UpdatesConfig } from '../updates/types.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
 import type { MemoryConfig } from '../memory/types.js';
+import type { TasteConfig } from '../taste/index.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
 
@@ -130,6 +131,7 @@ export interface FleetConfig {
     updates?: UpdatesConfig;
     wallet?: WalletIntegrationConfig;
     improve?: ImproveIntegrationConfig;
+    taste?: TasteConfig;
     recurse?: RecurseIntegrationConfig;
   };
   defaults: {
@@ -451,6 +453,8 @@ export function parseFleet(raw: unknown): FleetConfig {
   }
   validateAutoInvest(walletIntegration?.autoinvest, walletIntegration?.maxPaymentUsd ?? 50);
   validateChains(walletIntegration?.chains);
+  const tasteIntegration = r.integrations?.taste;
+  validateTaste(tasteIntegration);
   const improveIntegration = r.integrations?.improve;
   if (
     improveIntegration !== undefined &&
@@ -562,6 +566,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     ...(updatesIntegration !== undefined ? { updates: updatesIntegration } : {}),
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
     ...(improveIntegration !== undefined ? { improve: improveIntegration } : {}),
+    ...(tasteIntegration !== undefined ? { taste: tasteIntegration } : {}),
     ...(recurseIntegration !== undefined ? { recurse: recurseIntegration } : {}),
   };
   const validateHarness = (value: unknown) => {
@@ -805,5 +810,32 @@ function validateAutoInvest(config: unknown, maxPaymentUsd: number): void {
     ) {
       throw new Error(`${here}.auto" needs budgetUsd (above 0, at most maxPaymentUsd) and everyHours (at least 1)`);
     }
+  }
+}
+
+function validateTaste(taste: TasteConfig | undefined): void {
+  if (taste === undefined) return;
+  if (!taste || typeof taste !== 'object' || Array.isArray(taste)) {
+    throw new Error('fleet: "integrations.taste" must be an object');
+  }
+  if (
+    taste.critics !== undefined &&
+    (!Array.isArray(taste.critics) || taste.critics.some((id) => typeof id !== 'string' || !/^\d+$/.test(id)))
+  ) {
+    throw new Error('fleet: "integrations.taste.critics" must contain Discord user IDs (digits)');
+  }
+  if (taste.options !== undefined) {
+    if (!taste.options || typeof taste.options !== 'object' || Array.isArray(taste.options)) {
+      throw new Error('fleet: "integrations.taste.options" must be an object');
+    }
+    for (const [medium, count] of Object.entries(taste.options)) {
+      if (!['image', 'video', 'emote'].includes(medium) || (count !== 2 && count !== 4)) {
+        throw new Error('fleet: "integrations.taste.options" must set image, video or emote to 2 or 4');
+      }
+    }
+  }
+  const { maxDailyRenders } = taste;
+  if (maxDailyRenders !== undefined && (!Number.isInteger(maxDailyRenders) || maxDailyRenders < 1)) {
+    throw new Error('fleet: "integrations.taste.maxDailyRenders" must be a positive integer');
   }
 }

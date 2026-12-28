@@ -1,3 +1,5 @@
+import { parseDrafts, renderDrafts, shuffle, varyByTraits, type OptionCount, type OptionDraft } from '../taste/options.js';
+import { generateRecraftBytes, resolveLatestRecraftModel } from './emote-gen.js';
 import { midjourneyFlags } from './midjourney.js';
 
 export { midjourneyFlags, stripMidjourneyFlags } from './midjourney.js';
@@ -12,18 +14,26 @@ export interface ImageInput {
 export interface ImageOpts {
   apiKey: string;
   producerModel: string;
+  count: OptionCount;
   fetchFn?: typeof fetch;
   signal?: AbortSignal;
 }
 
+/** `prompt` is the option's Midjourney prompt; `bytes` is a preview rendered from the same text. */
+export interface ImageOption extends OptionDraft {
+  bytes: Buffer;
+  contentType: string;
+}
+
 export interface ImageResult {
   style: ImageStyle;
-  prompt: string;
+  model: string;
+  options: ImageOption[];
 }
 
 interface ProducerResult {
   style?: unknown;
-  prompt?: unknown;
+  options?: unknown;
   aspect_ratio?: unknown;
 }
 
@@ -31,7 +41,7 @@ const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const VALID_STYLES: readonly ImageStyle[] = ['photoreal', 'anime'];
 const VALID_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '2:3', '3:2'] as const;
 const IMAGE_PRODUCER_SYSTEM_PROMPT =
-  'You are writing one Midjourney prompt. Pick its style: photoreal (looks like a real photograph or film still) or anime (2D anime or cartoon). If the user names a style, keep it. Write the prompt as comma-separated descriptive phrases covering subject, setting, composition, lighting and mood, in at most 600 characters, with no meta text and no Midjourney parameters (no -- flags). Pick aspect_ratio from 16:9, 9:16, 1:1, 2:3 or 3:2 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","aspect_ratio":"16:9"}';
+  'You are writing Midjourney prompts. Pick one style for all of them: photoreal (looks like a real photograph or film still) or anime (2D anime or cartoon). If the user names a style, keep it. Write each prompt as comma-separated descriptive phrases covering subject, setting, composition, lighting and mood, in at most 600 characters, with no meta text and no Midjourney parameters (no -- flags). Pick one aspect_ratio for all of them from 16:9, 9:16, 1:1, 2:3 or 3:2 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","aspect_ratio":"16:9","options":[{"label":"...","prompt":"..."}]}';
 
 function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -63,7 +73,7 @@ function boundedPrompt(value: unknown): string {
 async function produce(
   input: ImageInput,
   opts: ImageOpts,
-): Promise<{ style: ImageStyle; prompt: string }> {
+): Promise<{ style: ImageStyle; aspectRatio: string; drafts: OptionDraft[] }> {
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, AbortSignal.timeout(30_000)])
     : AbortSignal.timeout(30_000);
@@ -73,7 +83,7 @@ async function produce(
     body: JSON.stringify({
       model: opts.producerModel.replace(/^openrouter\//, ''),
       messages: [
-        { role: 'system', content: IMAGE_PRODUCER_SYSTEM_PROMPT },
+        { role: 'system', content: `${IMAGE_PRODUCER_SYSTEM_PROMPT}\n\n${varyByTraits(opts.count)}` },
         {
           role: 'user',
           content: input.style ? `${input.text}\n\nStyle: ${input.style}` : input.text,
@@ -105,17 +115,24 @@ async function produce(
     typeof produced.aspect_ratio === 'string' && VALID_ASPECT_RATIOS.includes(produced.aspect_ratio as (typeof VALID_ASPECT_RATIOS)[number])
       ? produced.aspect_ratio
       : '16:9';
-  const prompt = boundedPrompt(
-    typeof produced.prompt === 'string'
-      ? produced.prompt.trim().replace(/\s--[a-z][\s\S]*$/i, '')
-      : produced.prompt,
-  ).replace(/`/g, 'ˋ');
-  return { style, prompt: `${prompt} ${midjourneyFlags(style, aspectRatio)}` };
+  const drafts = parseDrafts(produced.options, opts.count, (prompt) =>
+    boundedPrompt(typeof prompt === 'string' ? prompt.trim().replace(/\s--[a-z][\s\S]*$/i, '') : prompt).replace(/`/g, 'ˋ'),
+  );
+  return { style, aspectRatio, drafts };
 }
 
-export async function makeImage(input: ImageInput, opts: ImageOpts): Promise<ImageResult> {
+export async function makeImages(input: ImageInput, opts: ImageOpts): Promise<ImageResult> {
   if (!opts.apiKey) throw new Error('image needs OPENROUTER_API_KEY');
   if (!input.text.trim()) throw new Error('image prompt is required');
-  const { style, prompt } = await produce(input, opts);
-  return { style, prompt };
+  const [{ style, aspectRatio, drafts }, model] = await Promise.all([
+    produce(input, opts),
+    resolveLatestRecraftModel({ fetchFn: opts.fetchFn, signal: opts.signal }),
+  ]);
+  const look = style === 'anime' ? '2D anime illustration' : 'photograph';
+  const options = await renderDrafts(shuffle(drafts), async ({ label, prompt }): Promise<ImageOption> => ({
+    label,
+    prompt: `${prompt} ${midjourneyFlags(style, aspectRatio)}`,
+    ...(await generateRecraftBytes(model, `${look}, ${prompt}`, opts, aspectRatio)),
+  }));
+  return { style, model, options };
 }

@@ -78,8 +78,9 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | `build` | allowed `repo` and `task`; posts to `channel` or `integrations.github.eventsChannelId` |
 | `recurse` | `feature`, `source` (`antigravity`, `prime-intellect`, or `agora`), optional allowed `repo` |
 | `event` | `op` (`list`, `view`, `create`, `update`, `guests`, `invite`, `add-guest`, `guest-status`, `calendar`), `event`, `name`, `start`, `end`, `timezone`, `location`, `meetingUrl`, `description`, `visibility`, `capacity`, `filter`, `status`, `emails`, `email`, `guest`, `message` |
-| `image` | `prompt`, optional `style` |
-| `video` | `prompt`, optional `style` |
+| `image` | `prompt`, optional `style`; returns `set` and `options[]` |
+| `video` | `prompt`, optional `style`; returns `set` and `options[]` |
+| `choose` | `set`, `option` (`1`-`4` or `none`) |
 | `emote` | `op` (`list`, `create`, `rename`, `delete`, `react`, `unreact`, `reactions`), `guild`, `name`, `emoji`, `url`, `message`, `channel` |
 
 Requests use `{"cmd":"ask","args":{"text":"..."}}` and `Authorization: Bearer $DISCO_HOOK_TOKEN`. Add an optional top-level `channel` to echo successful non-build results into Discord. Text replies default to JSON; `Accept: text/plain` returns the primary reply, report, or link. Image and video requests can use `Accept: application/octet-stream` to receive the attachment bytes with a filename and content type. Echo delivery failures are reported as `echo: "failed"` without failing the command. `HOOK_TOKEN` is host-only and is not passed to Pi, agy, or their sandboxes.
@@ -90,7 +91,7 @@ Install the CLI:
 curl -fsSL https://disco.getwetware.xyz/cli -o ~/.local/bin/disco && chmod +x ~/.local/bin/disco
 ```
 
-Set `DISCO_HOOK_TOKEN`, then run commands such as `disco ask "what is WET-198?"`, `disco research "agentic model routing" --depth quick`, `disco recurse "skills" --source antigravity --repo wetwareorg/web`, `disco rubric from-core "https://github.com/wetwarehq/disco-/pull/27"`, or `disco image "a blue bird" --out bird.png`. In Discord, use `:from-core <target>` to score a target or `:rubrics` to list callsigns. Use `--channel ID` to echo the result and `--json` for JSON output on text commands. Image and video commands save the returned file, using the server filename unless `--out` is provided. Run `disco help` for the full usage.
+Set `DISCO_HOOK_TOKEN`, then run commands such as `disco ask "what is WET-198?"`, `disco research "agentic model routing" --depth quick`, `disco recurse "skills" --source antigravity --repo wetwareorg/web`, `disco rubric from-core "https://github.com/wetwarehq/disco-/pull/27"`, or `disco image "a blue bird" --out bird.png`. In Discord, use `:from-core <target>` to score a target or `:rubrics` to list callsigns. Use `--channel ID` to echo the result and `--json` for JSON output on text commands. `disco video` saves every option (`--out clip.mp4` gives `clip.mp4`, `clip-2.mp4` and so on); `disco image` prints the prompts and saves previews only with `--out`. Record the pick with `disco choose SET 1-4|none`. Run `disco help` for the full usage.
 
 ## Discord Activities
 
@@ -260,8 +261,8 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/join` | Join your current voice channel. |
 | `/leave` | Leave the voice channel. |
 | `/roll scene` | Read a natural-language physics scene into an interactive branching story and screenplay. |
-| `/video prompt style?` | Generate a short video: Anime uses Kling 4.5, Pseudoreal uses HappyWan, and Photoreal uses Muse. |
-| `/image prompt style?` | Return a copy-paste Midjourney prompt in Anime or Real (photoreal) style. |
+| `/video prompt style?` | Generate short videos that each tell a different story, then pick one: Anime uses Kling 4.5, Pseudoreal uses HappyWan, and Photoreal uses Muse. |
+| `/image prompt style?` | Show image options in Anime or Real (photoreal) style; the pick returns its Midjourney prompt. |
 | `/issue create|comment|view|search|update|edit-comment|archive|unarchive|projects|cycles|docs` | Create, comment on, read, and update Linear issues, projects, cycles and documents. |
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
@@ -303,7 +304,9 @@ For lattice-native RSI, `runLatticeRsi` (exported from `src/tools/recurse.ts`) t
 
 With `ALPHAXIV_API_KEY` set, `/research` sources also include alphaXiv `discover_papers` (arXiv, bioRxiv, medRxiv); it fails soft to arXiv only.
 
-Images are not rendered by Disco: `/image` and `@disco image` return a ready-to-paste Midjourney prompt for anime or photoreal styles. The image producer needs `OPENROUTER_API_KEY`. Video generation uses `defaults.video` when configured; its defaults are Claude Opus for the producer, `["openart/muse-video-2", "openrouter/meta/muse-video-2"]` for photoreal, `["openart/happywan", "openrouter/alibaba/happywan"]` for pseudoreal, and `["openart/kling-4-5-preview", "kling/kling-4.5-preview"]` for anime. Pseudoreal prompts are written at temperature 1 and photoreal at 0.2. Providers are tried in array order, so direct providers are fallbacks. Set `OPENART_TOKEN` and optionally `OPENART_BIN` (default `openart`) to use OpenArt; otherwise the CLI may use OAuth credentials at `$OPENART_HOME/.openart/cli-credentials.json`. `OPENART_HOME` defaults to `${DATA_DIR}/openart`, isolating CLI credentials from a systemd service's protected home directory. To use OpenArt, install the CLI on the server: `curl -fsSL https://raw.githubusercontent.com/OpenArt-AI/cli/main/install.sh | sh`. Video allows two fleet-wide generations, one in flight per user and a 60-second cooldown after completion. Videos up to 10 MiB are attached directly; larger results are published as a mobile-friendly app when app publishing is enabled.
+`/image`, `/video` and `/emote` make 4 options (or 2, see `integrations.taste.options`) with a numbered button for each. The pick returns its prompt, and for `/emote` only the pick becomes a server emoji. `/image` previews are rendered with Recraft; the pick returns a ready-to-paste Midjourney prompt.
+
+`integrations.taste` in `fleet.json` sets `critics` (Discord user IDs whose picks train the taste; nobody by default), `options` (`image`, `video`, `emote`: 2 or 4) and `maxDailyRenders` per server (default 100). Sets and picks are kept for 180 days in `taste.db`. DMs, voice channels and private threads are kept in memory only. The image producer needs `OPENROUTER_API_KEY`. Video generation uses `defaults.video` when configured; its defaults are Claude Opus for the producer, `["openart/muse-video-2", "openrouter/meta/muse-video-2"]` for photoreal, `["openart/happywan", "openrouter/alibaba/happywan"]` for pseudoreal, and `["openart/kling-4-5-preview", "kling/kling-4.5-preview"]` for anime. Pseudoreal prompts are written at temperature 1 and photoreal at 0.2. Providers are tried in array order, so direct providers are fallbacks. Set `OPENART_TOKEN` and optionally `OPENART_BIN` (default `openart`) to use OpenArt; otherwise the CLI may use OAuth credentials at `$OPENART_HOME/.openart/cli-credentials.json`. `OPENART_HOME` defaults to `${DATA_DIR}/openart`, isolating CLI credentials from a systemd service's protected home directory. To use OpenArt, install the CLI on the server: `curl -fsSL https://raw.githubusercontent.com/OpenArt-AI/cli/main/install.sh | sh`. Video allows two fleet-wide generations, one in flight per user and a 60-second cooldown after completion. Videos up to 10 MiB are attached directly; larger results are published as a mobile-friendly app when app publishing is enabled.
 
 Slash commands are registered one at a time with `commands.create`, never with a bulk `commands.set`, so Discord's Activities Entry Point `launch` command survives. Published apps retain their Launch in Discord and Open in browser buttons. Reply to a persona webhook message to send your next request directly to that persona.
 
