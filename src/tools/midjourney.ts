@@ -7,7 +7,7 @@ export type { MidjourneyDials };
 export const MIDJOURNEY_DOCS_CHECKED = '2026-12-28';
 export const MIDJOURNEY_STYLE_FLAGS: Record<VideoStyle, string> = {
   photoreal: '--raw',
-  pseudoreal: '',
+  pseudoreal: '--raw',
   anime: '--niji',
 };
 

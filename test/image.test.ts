@@ -24,10 +24,21 @@ function producerUserMessage(fetchFn: ReturnType<typeof mockFetch>): string | un
 describe('Midjourney image prompts', () => {
   it.each([
     ['photoreal', '16:9', '--ar 16:9 --raw'],
-    ['pseudoreal', '3:2', '--ar 3:2'],
+    ['pseudoreal', '3:2', '--ar 3:2 --raw'],
     ['anime', '9:16', '--niji --ar 9:16'],
   ] as const)('uses %s flags', (style, aspectRatio, expected) => {
     expect(midjourneyFlags(style, aspectRatio)).toBe(expected);
+  });
+
+  it('falls back to photoreal when the producer returns pseudoreal', async () => {
+    const fetchFn = mockFetch(producerResponse({ style: 'pseudoreal', prompt: 'a floating apple', aspect_ratio: '3:2' }));
+    await expect(
+      makeImage({ text: 'a floating apple' }, {
+        apiKey: 'test-key',
+        producerModel: 'producer',
+        fetchFn,
+      }),
+    ).resolves.toEqual({ style: 'photoreal', prompt: 'a floating apple --ar 3:2 --raw' });
   });
 
   it('lets an explicit input style override the producer style', async () => {
@@ -111,7 +122,7 @@ describe('Midjourney image prompts', () => {
 
   it('passes through 9:16, collapses newlines, sanitizes backticks, and makes one producer request', async () => {
     const fetchFn = mockFetch(
-      producerResponse({ style: 'pseudoreal', prompt: 'a `glass` fox\nunder moonlight', aspect_ratio: '9:16' }),
+      producerResponse({ style: 'photoreal', prompt: 'a `glass` fox\nunder moonlight', aspect_ratio: '9:16' }),
     );
 
     const result = await makeImage(
@@ -120,8 +131,8 @@ describe('Midjourney image prompts', () => {
     );
 
     expect(result).toEqual({
-      style: 'pseudoreal',
-      prompt: 'a ˋglassˋ fox under moonlight --ar 9:16',
+      style: 'photoreal',
+      prompt: 'a ˋglassˋ fox under moonlight --ar 9:16 --raw',
     });
     expect(producerUserMessage(fetchFn)).toBe('vertical fox');
     expect(fetchFn).toHaveBeenCalledTimes(1);

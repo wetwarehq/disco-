@@ -61,7 +61,6 @@ import {
   runEventsCommand,
   type EventsCommandInput,
 } from './tools/events.js';
-import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
 import { investigate } from './tools/investigate.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
@@ -469,22 +468,6 @@ const generateEmoteRunner = rt.openrouterApiKey
 
 const bots = new Map(
   fleet.bots.map((b) => {
-    const roll = rt.openrouterApiKey
-      ? async (input: RollInput) => {
-          const prompts = await rollImages(
-            { ...input, director: input.director ?? true },
-            {
-              apiKey: rt.openrouterApiKey!,
-              model: (fleet.defaults.models?.conversation ?? 'openrouter/~google/gemini-helium-latest').replace(
-                /^openrouter\//,
-                '',
-              ),
-            },
-          );
-          log('roll-images', { bot: b.name, count: prompts.length });
-          return prompts;
-        }
-      : null;
     const rollStory = new RollStoryService({
       water: waterRollRunner,
       narrate: rollNarrator,
@@ -525,7 +508,6 @@ const bots = new Map(
       speech,
       (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) }),
       rt.appsUrl,
-      roll,
       videoRunner,
       imageRunner,
       publishVideo,

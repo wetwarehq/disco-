@@ -73,8 +73,10 @@ describe('makeVideo producer', () => {
     const videoBody = JSON.parse(String(calls[1]!.init?.body));
 
     expect(producerBody.model).toBe('~anthropic/claude-opus-latest');
+    expect(producerBody.temperature).toBe(0.2);
+    expect(producerBody.messages[1].content).toBe('a cyclist in the rain\n\nStyle: photoreal.');
     expect(producerBody.messages[0].content).toBe(
-      'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (stylised CG, game-like or painterly, between real and cartoon), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}',
+      'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (looks like real camera footage, but one impossible event happens in it and the shot treats it as ordinary: real lenses, light, physics and textures; never CGI, 3D render, painterly or game-like), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}',
     );
     expect(videoBody).toEqual({
       model: 'meta/muse-video-2',
@@ -102,7 +104,10 @@ describe('makeVideo producer', () => {
       new Response(Buffer.from('video')),
     ]);
     const result = await makeVideo({ text: 'mountain sunrise' }, opts(fetchFn));
+    const producerBody = JSON.parse(String(calls[0]!.init?.body));
     const body = JSON.parse(String(calls[1]!.init?.body));
+    expect(producerBody).not.toHaveProperty('temperature');
+    expect(producerBody.messages[1].content).toBe('mountain sunrise');
     expect(result.style).toBe('photoreal');
     expect(body.duration).toBe(4);
     expect(body.aspect_ratio).toBe('16:9');
@@ -134,10 +139,13 @@ describe('makeVideo producer', () => {
       new Response(Buffer.from('video')),
     ]);
     const result = await makeVideo(
-      { text: 'a child in a garden' },
+      { text: 'a child in a garden', style: 'pseudoreal' },
       opts(fetchFn, { resolution: '480p', duration: 2 }),
     );
+    const producerBody = JSON.parse(String(calls[0]!.init?.body));
     const body = JSON.parse(String(calls[1]!.init?.body));
+    expect(producerBody.temperature).toBe(1);
+    expect(producerBody.messages[1].content).toBe('a child in a garden\n\nStyle: pseudoreal.');
     expect(body).toMatchObject({ model: 'alibaba/happywan', duration: 2, resolution: '480p', aspect_ratio: '1:1' });
     expect(result.model).toBe('openrouter/alibaba/happywan');
   });
@@ -485,12 +493,15 @@ describe('makeVideo Kling provider', () => {
   });
 
   it('throws on a nonzero Kling response code', async () => {
-    const { fetchFn } = stubFetch([
+    const { calls, fetchFn } = stubFetch([
       producerResponse('{"style":"anime","prompt":"A paper crane flies.","duration":5,"aspect_ratio":"16:9"}'),
       jsonResponse({ code: 1001, message: 'invalid request' }),
     ]);
     await expect(makeVideo({ text: 'paper crane', style: 'anime' }, opts(fetchFn))).rejects.toThrow(
       'Kling: invalid request',
     );
+    const producerBody = JSON.parse(String(calls[0]!.init?.body));
+    expect(producerBody).not.toHaveProperty('temperature');
+    expect(producerBody.messages[1].content).toBe('paper crane\n\nStyle: anime.');
   });
 });
