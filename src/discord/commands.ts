@@ -19,7 +19,6 @@ const RETIRED_COMMANDS = new Set([
   'stop',
   'recurse',
   'memory',
-  'emote',
 ]);
 
 export const COMMANDS = [
@@ -364,6 +363,17 @@ export const COMMANDS = [
         .addStringOption((o) =>
           o.setName('message').setDescription('Optional personal invite note (max 200 chars)').setMaxLength(200),
         ),
+    ),
+  new SlashCommandBuilder()
+    .setName('emote')
+    .setDescription('Generate and add a custom server emoji from a name slug')
+    .addStringOption((option) =>
+      option
+        .setName('name')
+        .setDescription('Emoji name slug (2–32 letters, digits, underscores, or hyphens)')
+        .setRequired(true)
+        .setMinLength(2)
+        .setMaxLength(32),
     ),
 ].map((command) => command.toJSON());
 

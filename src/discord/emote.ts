@@ -58,6 +58,17 @@ export function validateEmojiName(raw: string): string {
   return trimmed;
 }
 
+export function normalizeEmojiSlug(raw: string): { name: string; concept: string } {
+  const cleaned = raw.trim().replace(/^:+|:+$/g, '');
+  const normalized = cleaned.replace(/[\s-]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+  const name = validateEmojiName(normalized);
+  const concept = name
+    .replace(/_+/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .trim();
+  return { name, concept: concept || name };
+}
+
 export function parseEmojiInput(raw: string): ParsedEmoji {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error('Emoji is required.');

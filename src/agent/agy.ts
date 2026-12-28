@@ -102,6 +102,6 @@ export function parseAgy(stdout: string): string {
 }
 
 export async function runAgy(rt: Runtime, run: AgentRun, timeoutMs = 30 * 60_000): Promise<string> {
-  const stdout = await spawnCommand(agyCommand(rt, run, timeoutMs), 'agy', run.signal, timeoutMs);
+  const stdout = await spawnCommand(agyCommand(rt, run, timeoutMs), 'agy', run.signal, timeoutMs, run.onActivity);
   return parseAgy(stdout);
 }
