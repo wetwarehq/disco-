@@ -151,8 +151,10 @@ export async function investigate(
           if (choice?.finish_reason) finish = choice.finish_reason;
         }
       }
+      // No finish reason means the stream was dropped, which is worth a retry.
+      if (finish === undefined) throw new InvestigateError('Abliteration stream ended early', true);
       if (!content.trim()) throw new InvestigateError('Abliteration returned an empty report', false);
-      if (finish !== 'stop') throw new InvestigateError('Abliteration report was cut off', finish === undefined);
+      if (finish !== 'stop') throw new InvestigateError('Abliteration report was cut off', false);
       return content.trim();
     } finally {
       clearTimeout(timer);

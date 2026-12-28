@@ -93,6 +93,16 @@ describe('investigate', () => {
     expect(cut.calls.filter((entry) => entry.url === ABLITERATION_URL)).toHaveLength(1);
   });
 
+  it('retries a stream that is dropped before it finishes', async () => {
+    let attempts = 0;
+    const dropped = fetchWith(() => {
+      attempts += 1;
+      return attempts === 1 ? sse('', null) : sse('report');
+    });
+    expect((await investigate('Gene drives', deps(dropped.fetchFn))).text).toContain('report');
+    expect(attempts).toBe(2);
+  });
+
   it('aborts a stalled stream and retries it', async () => {
     let attempts = 0;
     const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
