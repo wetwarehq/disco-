@@ -198,7 +198,6 @@ const ENTRYPOINT_BASENAMES = new Set([
 
 function symbolScopesForFile(
   fOp: ReturnType<typeof fileOps>[number],
-  filePath: string,
 ): { nodes: string[]; states: Record<string, EffectLatticeValue> } | null {
   if (fOp.dialect !== 'ts') return null;
   const symbols = fOp.regions.flatMap((region) => region.blocks.flatMap((block) =>
@@ -206,14 +205,19 @@ function symbolScopesForFile(
   ));
   if (symbols.length === 0) return null;
 
-  const names = new Set(symbols.map((sym) => sym.symName).filter((name): name is string => Boolean(name)));
   const moduleTags = new Set<EffectTag>();
   const directByNode: Record<string, EffectLatticeValue> = {};
   const callsByNode: Record<string, string[]> = {};
-  const nodeByName = new Map<string, string>();
+  const nodesByName = new Map<string, string[]>();
+  const allNodes = symbols.map((sym) => sym.id);
   for (const sym of symbols) {
-    const node = `${filePath}::${sym.symName ?? sym.id}`;
-    nodeByName.set(sym.symName ?? '', node);
+    if (!sym.symName) continue;
+    const nodes = nodesByName.get(sym.symName) ?? [];
+    nodes.push(sym.id);
+    nodesByName.set(sym.symName, nodes);
+  }
+  for (const sym of symbols) {
+    const node = sym.id;
     const tags = new Set<EffectTag>();
     const calls = new Set<string>();
     for (const op of walkOps(sym)) {
@@ -223,14 +227,13 @@ function symbolScopesForFile(
         if (!tag) continue;
         if (op.attrs.scope === 'module' || typeof op.attrs.symbol !== 'string') moduleTags.add(tag);
         else tags.add(tag);
-      } else if (op.dialect === 'call' && op.symName && names.has(op.symName)) {
-        calls.add(op.symName);
+      } else if (op.dialect === 'call' && op.symName) {
+        for (const callee of nodesByName.get(op.symName) ?? []) calls.add(callee);
       }
     }
     if (sym.attrs.callsTruncated === true) {
-      for (const name of names) calls.add(name);
+      for (const target of allNodes) calls.add(target);
     }
-    for (const tag of moduleTags) tags.add(tag);
     directByNode[node] = effectValueFromTags(tags);
     callsByNode[node] = [...calls].sort();
   }
@@ -248,10 +251,6 @@ function symbolScopesForFile(
     }
   }
 
-  for (const sym of symbols) {
-    const node = `${filePath}::${sym.symName ?? sym.id}`;
-    callsByNode[node] = (callsByNode[node] ?? []).map((name) => nodeByName.get(name)).filter((value): value is string => Boolean(value));
-  }
   const nodes = Object.keys(directByNode).sort();
   const fixpoint = solveFixpoint(nodes, EffectLattice, directByNode, (node, current) => {
     let value = directByNode[node] ?? EffectLattice.bottom();
@@ -346,7 +345,7 @@ export function analyzeModule(
     const directSet = new Set(direct.tags);
     const propSet = new Set(prop.tags);
     const scopes = scopedFiles.has(file)
-      ? symbolScopesForFile(fileOps(module).find((op) => op.loc.file === file)!, file)
+      ? symbolScopesForFile(fileOps(module).find((op) => op.loc.file === file)!)
       : null;
     if (scopes) appliedScopedFiles.push(file);
     const scopeValues = scopes ? Object.values(scopes.states) : [];

@@ -37,13 +37,19 @@ function buildLoss(
   analysis: LatticeAnalysis,
   real: readonly TaintFinding[],
   spurious: readonly TaintFinding[],
+  unknown: readonly TaintFinding[],
 ): AbstractionLoss {
   const flaggedFiles = new Set(coexistenceFindings(coarse).map((finding) => finding.file));
   const scoped = new Set(analysis.refinement.symbolScopedFiles);
+  const current = new Set(analysis.taintFindings.map(findingKey));
+  const remainingSpurious = spurious.filter((finding) => current.has(findingKey(finding)));
+  const remainingUnknownFiles = new Set(
+    unknown.filter((finding) => current.has(findingKey(finding))).map((finding) => finding.file),
+  );
   return computeAbstractionLoss({
     real: new Set(real.map(findingKey)).size,
-    spurious: new Set(spurious.map(findingKey)).size,
-    coarseFiles: [...flaggedFiles].filter((file) => !scoped.has(file)).length,
+    spurious: new Set(remainingSpurious.map(findingKey)).size,
+    coarseFiles: [...flaggedFiles].filter((file) => remainingUnknownFiles.has(file) && !scoped.has(file)).length,
     totalFlaggedFiles: flaggedFiles.size,
   });
 }
@@ -86,6 +92,7 @@ export async function runCegarLoop(opts: {
   let traceRoot = Buffer.from(root(traceGraph)).toString('hex');
   let real: TaintFinding[] = [];
   let spurious: TaintFinding[] = [];
+  let unknown: TaintFinding[] = [];
   let status: CegarResult['status'] = 'max-rounds';
   let rounds = 0;
 
@@ -95,20 +102,23 @@ export async function runCegarLoop(opts: {
     const scoped = new Set(analysis.refinement.symbolScopedFiles);
     const newlyReal: TaintFinding[] = [];
     const newlySpurious: TaintFinding[] = [];
+    const newlyUnknown: TaintFinding[] = [];
+    const known = new Set([...real, ...spurious, ...unknown].map(findingKey));
     for (const finding of coexistenceFindings(analysis)) {
       if (scoped.has(finding.file)) {
         newlyReal.push(finding);
         continue;
       }
-      const known = new Set([...real, ...spurious].map(findingKey));
       if (known.has(findingKey(finding))) continue;
       const decision = oracle(opts.module, finding);
       if (decision === 'real') newlyReal.push(finding);
       if (decision === 'spurious') newlySpurious.push(finding);
+      if (decision === 'unknown') newlyUnknown.push(finding);
     }
     real = sortFindings([...real, ...newlyReal]);
     spurious = sortFindings([...spurious, ...newlySpurious]);
-    const loss = buildLoss(coarse, analysis, real, spurious);
+    unknown = sortFindings([...unknown, ...newlyUnknown]);
+    const loss = buildLoss(coarse, analysis, real, spurious, unknown);
 
     if (newlySpurious.length === 0) {
       status = 'converged';
@@ -129,7 +139,7 @@ export async function runCegarLoop(opts: {
       break;
     }
 
-    const nextLoss = buildLoss(coarse, nextAnalysis, real, spurious);
+    const nextLoss = buildLoss(coarse, nextAnalysis, real, spurious, unknown);
     const nextCandidate = candidate(nextAbstraction.symbolScopedFiles.map((file) => `refine:${file}`), []);
     const currentScore = makeScore(loss, real, spurious, analysis);
     const nextScore = makeScore(nextLoss, real, spurious, nextAnalysis);
@@ -157,7 +167,7 @@ export async function runCegarLoop(opts: {
     abstraction,
     coarse,
     analysis,
-    loss: buildLoss(coarse, analysis, real, spurious),
+    loss: buildLoss(coarse, analysis, real, spurious, unknown),
     real,
     spurious,
     traceRoot,

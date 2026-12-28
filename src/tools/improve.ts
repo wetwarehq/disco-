@@ -96,6 +96,7 @@ export interface ImproveIntrospectResult {
 
 export interface ImproveSnapshot {
   repo: string;
+  cegarStatus: CegarResult['status'];
   sourceRoot: string;
   dahRoot: string;
   stats: ModuleOp['stats'];
@@ -410,6 +411,7 @@ export class ImproveService {
         }
         return {
           repo,
+          cegarStatus: cegar.status,
           sourceRoot: loaded.coarseDah.rootHex,
           dahRoot: loaded.dah.rootHex,
           stats: module.stats,

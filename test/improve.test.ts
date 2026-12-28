@@ -291,6 +291,7 @@ describe('POST /hook improve', () => {
       lastSnapshot: {
         repo: 'wetwarehq/disco-',
         at: 1,
+        cegarStatus: 'converged',
         sourceRoot: 'source',
         dahRoot: 'dah',
         loss: 0.125,
@@ -300,6 +301,7 @@ describe('POST /hook improve', () => {
         files: 3,
         lines: 100,
       },
+      cegarStatus: 'converged',
       abstraction: { generation: 1, symbolScopedFiles: ['src/app.ts'] },
       lastAction: null,
       actionsToday: 0,

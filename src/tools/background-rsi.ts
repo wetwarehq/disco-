@@ -4,6 +4,7 @@ import type { RecurseSource, RecurseService, RecurseThread } from './recurse.js'
 import type { ImproveService, ImproveSnapshot, ImproveThread } from './improve.js';
 import type { AbstractionConfig } from '../lattice/abstraction.js';
 import type { Envelope } from '../envelope.js';
+import type { CegarResult } from '../rsi/cegar.js';
 
 type Row = Record<string, unknown>;
 
@@ -47,6 +48,7 @@ export interface BackgroundRsiDeps {
 
 interface StoredSnapshot {
   repo: string;
+  cegarStatus: CegarResult['status'] | null;
   at: number;
   sourceRoot: string;
   dahRoot: string;
@@ -77,6 +79,7 @@ type VelocityPhase = 'warming' | 'growing' | 'stalling';
 function snapshotFromRow(row: Row): StoredSnapshot {
   return {
     repo: String(row.repo),
+    cegarStatus: typeof row.cegar_status === 'string' ? row.cegar_status as CegarResult['status'] : null,
     at: Number(row.at),
     sourceRoot: String(row.source_root),
     dahRoot: String(row.dah_root),
@@ -115,8 +118,8 @@ function abstractionFromRow(row: Row | undefined): StoredAbstraction {
   }
 }
 
-function isBusy(result: unknown): boolean {
-  return typeof result === 'object' && result !== null && 'status' in result && result.status === 'busy';
+function errorDetail(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 500);
 }
 
 export class BackgroundRsiService {
@@ -148,6 +151,7 @@ export class BackgroundRsiService {
         id TEXT PRIMARY KEY,
         repo TEXT NOT NULL,
         at INTEGER NOT NULL,
+        cegar_status TEXT,
         source_root TEXT NOT NULL,
         dah_root TEXT NOT NULL,
         loss REAL NOT NULL,
@@ -175,6 +179,10 @@ export class BackgroundRsiService {
       );
       CREATE INDEX IF NOT EXISTS idx_rsi_actions_repo_at ON actions (repo, at DESC);
     `);
+    const snapshotColumns = this.db.prepare('PRAGMA table_info(snapshots)').all() as Row[];
+    if (!snapshotColumns.some((column) => column.name === 'cegar_status')) {
+      this.db.exec('ALTER TABLE snapshots ADD COLUMN cegar_status TEXT');
+    }
     this.now = deps.now ?? Date.now;
     this.enabled = deps.config.enabled ?? true;
     this.autoApply = deps.config.autoApply ?? true;
@@ -240,12 +248,13 @@ export class BackgroundRsiService {
   private saveSnapshot(repo: string, at: number, snapshot: ImproveSnapshot): void {
     this.db.prepare(`
       INSERT INTO snapshots
-        (id, repo, at, source_root, dah_root, loss, real, spurious, cycles, files, lines)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, repo, at, cegar_status, source_root, dah_root, loss, real, spurious, cycles, files, lines)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       randomUUID(),
       repo,
       at,
+      snapshot.cegarStatus,
       snapshot.sourceRoot,
       snapshot.dahRoot,
       snapshot.loss.loss,
@@ -315,19 +324,38 @@ export class BackgroundRsiService {
     this.saveAbstraction(repo, snapshot.abstraction);
 
     const velocity = this.velocity(this.recentSnapshots(repo));
-    if (snapshot.loss.loss > this.lossThreshold) {
-      this.decisions.set(repo, 'refining');
-      this.deps.log?.('background RSI abstraction loss remains above threshold', {
+    if (snapshot.cegarStatus === 'unsound' || snapshot.cegarStatus === 'inadmissible') {
+      this.decisions.set(repo, 'blocked');
+      this.deps.log?.('background RSI CEGAR stopped without a sound admissible result', {
         repo,
+        cegarStatus: snapshot.cegarStatus,
+      });
+      return;
+    }
+
+    if (snapshot.cegarStatus === 'max-rounds' ||
+      (snapshot.loss.loss > this.lossThreshold && snapshot.cegarStatus !== 'converged')) {
+      this.decisions.set(repo, 'refining');
+      this.deps.log?.('background RSI CEGAR requires more refinement', {
+        repo,
+        cegarStatus: snapshot.cegarStatus,
         loss: snapshot.loss.loss,
         threshold: this.lossThreshold,
       });
       return;
     }
+    if (snapshot.cegarStatus === 'converged' && snapshot.loss.loss > this.lossThreshold) {
+      this.deps.log?.('background RSI converged with irreducible abstraction loss', {
+        repo,
+        cegarStatus: snapshot.cegarStatus,
+        loss: snapshot.loss.loss,
+        threshold: this.lossThreshold,
+      });
+    }
 
     const preflight = this.deps.improve.preflight(repo, 'apply');
-    if (isBusy(preflight)) {
-      this.decisions.set(repo, 'busy');
+    if (preflight) {
+      this.decisions.set(repo, preflight.status);
       return;
     }
 
@@ -351,21 +379,32 @@ export class BackgroundRsiService {
     if (velocity.phase === 'growing') {
       const channelId = this.deps.channelId;
       const envelope = this.envelope(channelId, snapshot.goal);
-      const result = await this.deps.improve.run(
-        {
-          goal: snapshot.goal,
-          repo,
-          mode: 'apply',
-          background: true,
-          username: 'disco',
-          channelId,
-          envelope,
-        },
-        (name, header, spec, mlir) =>
-          this.deps.openImproveThread!(channelId, name, header, spec, mlir),
-      );
-      this.saveAction(repo, at, 'apply', snapshot.sourceRoot, result.status, JSON.stringify(result));
-      this.decisions.set(repo, 'apply');
+      try {
+        const result = await this.deps.improve.run(
+          {
+            goal: snapshot.goal,
+            repo,
+            mode: 'apply',
+            background: true,
+            username: 'disco',
+            channelId,
+            envelope,
+          },
+          (name, header, spec, mlir) =>
+            this.deps.openImproveThread!(channelId, name, header, spec, mlir),
+        );
+        if (result.status === 'started' || result.status === 'ok') {
+          this.saveAction(repo, at, 'apply', snapshot.sourceRoot, result.status, JSON.stringify(result));
+          this.decisions.set(repo, 'apply');
+        } else {
+          this.decisions.set(repo, result.status);
+        }
+      } catch (error) {
+        const detail = errorDetail(error);
+        this.saveAction(repo, at, 'apply', snapshot.sourceRoot, 'error', detail);
+        this.decisions.set(repo, 'error');
+        this.deps.log?.('background RSI apply action failed', { repo, error: detail });
+      }
       return;
     }
 
@@ -373,12 +412,23 @@ export class BackgroundRsiService {
       const channelId = this.deps.channelId;
       const feature = snapshot.goal.slice(0, 500);
       const envelope = this.envelope(channelId, feature);
-      const result = await this.deps.recurse.start(
-        { feature, source: this.recurseSource, repo, username: 'disco', channelId, envelope },
-        (name, header, spec) => this.deps.openRecurseThread!(channelId, name, header, spec),
-      );
-      this.saveAction(repo, at, 'recurse', snapshot.sourceRoot, result.status, JSON.stringify(result));
-      this.decisions.set(repo, 'recurse');
+      try {
+        const result = await this.deps.recurse.start(
+          { feature, source: this.recurseSource, repo, username: 'disco', channelId, envelope },
+          (name, header, spec) => this.deps.openRecurseThread!(channelId, name, header, spec),
+        );
+        if (result.status === 'started') {
+          this.saveAction(repo, at, 'recurse', snapshot.sourceRoot, result.status, JSON.stringify(result));
+          this.decisions.set(repo, 'recurse');
+        } else {
+          this.decisions.set(repo, result.status);
+        }
+      } catch (error) {
+        const detail = errorDetail(error);
+        this.saveAction(repo, at, 'recurse', snapshot.sourceRoot, 'error', detail);
+        this.decisions.set(repo, 'error');
+        this.deps.log?.('background RSI recurse action failed', { repo, error: detail });
+      }
       return;
     }
 
@@ -425,6 +475,7 @@ export class BackgroundRsiService {
       phase: this.decisions.get(repo) ?? 'idle',
       velocity: { ...velocity, window: this.velocityWindowTicks },
       lastSnapshot,
+      cegarStatus: lastSnapshot?.cegarStatus ?? null,
       abstraction: this.storedAbstraction(repo),
       lastAction,
       actionsToday: this.actionsToday(repo, this.now()),

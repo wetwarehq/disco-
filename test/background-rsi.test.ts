@@ -8,9 +8,10 @@ import type { RecurseService } from '../src/tools/recurse.js';
 
 type ImprovePreflight = ReturnType<ImproveService['preflight']>;
 
-function snapshot(root: string, loss = 0): ImproveSnapshot {
+function snapshot(root: string, loss = 0, cegarStatus: ImproveSnapshot['cegarStatus'] = 'converged'): ImproveSnapshot {
   return {
     repo: 'owner/repo',
+    cegarStatus,
     sourceRoot: root,
     dahRoot: `${root}dah`,
     stats: {
@@ -50,6 +51,11 @@ async function makeService(
     config?: BackgroundRsiConfig;
     preflight?: () => ImprovePreflight;
     snapshotFn?: (index: number) => Promise<ImproveSnapshot> | ImproveSnapshot;
+    runResult?: Awaited<ReturnType<ImproveService['run']>>;
+    runError?: Error;
+    recurseResult?: Awaited<ReturnType<RecurseService['start']>>;
+    recurseError?: Error;
+    now?: () => number;
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'disco-background-rsi-'));
@@ -59,11 +65,17 @@ async function makeService(
     resolveRepo: () => 'owner/repo',
     preflight: vi.fn((): ImprovePreflight => overrides.preflight?.() ?? null),
     snapshot: vi.fn(async () => snapshotFn(index++)),
-    run: vi.fn(async (_request: Parameters<ImproveService['run']>[0]) => ({ status: 'started' as const })),
+    run: vi.fn(async (_request: Parameters<ImproveService['run']>[0]) => {
+      if (overrides.runError) throw overrides.runError;
+      return overrides.runResult ?? { status: 'started' as const };
+    }),
   };
   const recurse = {
     preflight: vi.fn(() => null),
-    start: vi.fn(async (_request: Parameters<RecurseService['start']>[0]) => ({ status: 'started' as const })),
+    start: vi.fn(async (_request: Parameters<RecurseService['start']>[0]) => {
+      if (overrides.recurseError) throw overrides.recurseError;
+      return overrides.recurseResult ?? { status: 'started' as const };
+    }),
   };
   const deps: BackgroundRsiDeps = {
     improve,
@@ -73,6 +85,7 @@ async function makeService(
     channelId: '123456789012345678',
     botName: 'disco',
     dbPath: join(dir, 'rsi.db'),
+    ...(overrides.now ? { now: overrides.now } : {}),
     config: { repos: ['owner/repo'], ...overrides.config },
     log: vi.fn(),
   };
@@ -134,10 +147,10 @@ describe('BackgroundRsiService', () => {
     }
   });
 
-  it('chooses refining above the loss threshold and yields quietly when busy', async () => {
+  it('keeps refining when CEGAR reaches its round limit and yields quietly when preflight is busy', async () => {
     const refining = await makeService(['a'], {
       config: { lossThreshold: 0.2 },
-      snapshotFn: () => snapshot('a', 0.5),
+      snapshotFn: () => snapshot('a', 0, 'max-rounds'),
     });
     try {
       await refining.service.tick();
@@ -154,6 +167,43 @@ describe('BackgroundRsiService', () => {
       expect(busy.improve.run).not.toHaveBeenCalled();
     } finally {
       await busy.close();
+    }
+  });
+
+  it('lets converged high-loss snapshots proceed and blocks unsound results', async () => {
+    const converged = await makeService(['a', 'b'], {
+      config: { stallTicks: 2, lossThreshold: 0.2 },
+      snapshotFn: (index) => snapshot(index === 0 ? 'a' : 'b', 0.5, 'converged'),
+    });
+    try {
+      await converged.service.tick();
+      await converged.service.tick();
+      expect(converged.improve.run).toHaveBeenCalledOnce();
+      expect(converged.service.status().decision).toBe('apply');
+      expect(converged.service.status().cegarStatus).toBe('converged');
+      expect(converged.deps.log).toHaveBeenCalledTimes(2);
+      expect(converged.deps.log).toHaveBeenCalledWith(
+        'background RSI converged with irreducible abstraction loss',
+        expect.objectContaining({ cegarStatus: 'converged', loss: 0.5 }),
+      );
+    } finally {
+      await converged.close();
+    }
+
+    const blocked = await makeService(['a'], {
+      snapshotFn: () => snapshot('a', 0, 'unsound'),
+    });
+    try {
+      await blocked.service.tick();
+      expect(blocked.service.status().decision).toBe('blocked');
+      expect(blocked.service.status().cegarStatus).toBe('unsound');
+      expect(blocked.improve.run).not.toHaveBeenCalled();
+      expect(blocked.deps.log).toHaveBeenCalledWith(
+        'background RSI CEGAR stopped without a sound admissible result',
+        expect.objectContaining({ cegarStatus: 'unsound' }),
+      );
+    } finally {
+      await blocked.close();
     }
   });
 
@@ -207,6 +257,67 @@ describe('BackgroundRsiService', () => {
       await fixture.service.tick();
       expect(fixture.service.status().decision).toBe('observing');
       expect(fixture.improve.run).not.toHaveBeenCalled();
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('does not record a busy apply result', async () => {
+    const fixture = await makeService(['a', 'b', 'c'], {
+      config: { stallTicks: 2 },
+      runResult: { status: 'busy' },
+    });
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.improve.run).toHaveBeenCalledTimes(2);
+      expect(fixture.service.status().decision).toBe('busy');
+      expect(fixture.service.status().lastAction).toBeNull();
+      expect(fixture.service.status().actionsToday).toBe(0);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('records thrown action errors and lets the cooldown block the next retry', async () => {
+    let now = 1_700_000_000_000;
+    const fixture = await makeService(['a', 'b', 'c'], {
+      config: { stallTicks: 2, cooldownMinutes: 360 },
+      now: () => now,
+      runError: new Error('x'.repeat(800)),
+    });
+    try {
+      await fixture.service.tick();
+      now += 60_000;
+      await fixture.service.tick();
+      expect(fixture.service.status().lastAction).toMatchObject({ kind: 'apply', status: 'error' });
+      expect(fixture.service.status().lastAction?.detail).toHaveLength(500);
+      now += 60_000;
+      await fixture.service.tick();
+      expect(fixture.improve.run).toHaveBeenCalledOnce();
+      expect(fixture.service.status().decision).toBe('observing');
+      expect(fixture.service.status().actionsToday).toBe(1);
+      expect(fixture.deps.log).toHaveBeenCalledWith(
+        'background RSI apply action failed',
+        expect.objectContaining({ error: 'x'.repeat(500) }),
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('does not record non-started recurse results', async () => {
+    const fixture = await makeService(['a', 'a'], {
+      config: { stallTicks: 2 },
+      recurseResult: { status: 'busy' },
+    });
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.recurse.start).toHaveBeenCalledOnce();
+      expect(fixture.service.status().decision).toBe('busy');
+      expect(fixture.service.status().lastAction).toBeNull();
     } finally {
       await fixture.close();
     }
