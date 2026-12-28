@@ -1076,12 +1076,14 @@ export class BotClient {
 
   private async launchApp(interaction: ButtonInteraction, id: string): Promise<void> {
     if (this.setChannelApp && interaction.channelId) {
+      let bound = false;
       try {
-        // Bound the channel bind so launchActivity() still beats Discord's 3s ACK deadline.
-        await Promise.race([
-          this.setChannelApp(interaction.channelId, id),
-          new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, 1_500);
+        // Bound the channel bind so we still beat Discord's 3s ACK deadline;
+        // if the bind doesn't finish in time, fall back to a browser link rather than launching a stale channel app.
+        bound = await Promise.race([
+          this.setChannelApp(interaction.channelId, id).then(() => true),
+          new Promise<boolean>((resolve) => {
+            const t = setTimeout(() => resolve(false), 1_500);
             t.unref?.();
           }),
         ]);
@@ -1092,6 +1094,23 @@ export class BotClient {
           appId: id,
           error: errorMessage(error),
         });
+      }
+      if (!bound) {
+        try {
+          const fallback = {
+            content: `Channel app bind timed out. Open this notebook in your browser: ${this.appsUrl.replace(/\/+$/, '')}/a/${id}/`,
+            flags: MessageFlags.Ephemeral,
+          } as const;
+          if (interaction.deferred || interaction.replied) await interaction.followUp(fallback);
+          else await interaction.reply(fallback);
+        } catch (fallbackError) {
+          log('activity launch fallback failed', {
+            bot: this.bot.name,
+            appId: id,
+            error: errorMessage(fallbackError),
+          });
+        }
+        return;
       }
     }
     try {
