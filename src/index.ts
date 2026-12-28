@@ -677,7 +677,7 @@ async function answerInner(
   const eventsContext =
     eventsRunner && lumaClient && !e.ephemeral ? [formatEventsTurnContext(lumaClient.defaultTimezone)] : [];
   const linearContext =
-    linearOps && !e.ephemeral ? [formatLinearTurnContext(fleet.defaults.linearTeam)] : [];
+    linearOps && !e.ephemeral && e.userId !== 'http' ? [formatLinearTurnContext(fleet.defaults.linearTeam)] : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -821,13 +821,13 @@ async function applyLinearDirectives(
   text: string,
   e: Envelope,
 ): Promise<{ visible: string; outputs: string[] }> {
-  if (!linearOps || e.ephemeral) return { visible: text, outputs: [] };
+  if (!linearOps || e.ephemeral || e.userId === 'http') return { visible: text, outputs: [] };
   const parsed = parseLinearDirectives(text);
   if (parsed.malformed > 0) {
     log('linear directive malformed', { bot: e.bot, count: parsed.malformed });
   }
   if (parsed.directives.length === 0) return { visible: parsed.visible, outputs: [] };
-  const actor = /^\d+$/.test(e.userId) ? { name: e.userName, discordId: e.userId } : { name: e.userName };
+  const actor = { name: e.userName, discordId: e.userId };
   const outputs = await executeLinearDirectives(linearOps, actor, parsed.directives, {
     defaultTeamKey: fleet.defaults.linearTeam,
     log: (msg, extra) => log(msg, { bot: e.bot, ...extra }),
@@ -1061,12 +1061,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
   httpServer = createHttpServer({
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
-    answer: async (e, r) => {
-      const result = await answer(e, r);
-      const linearApplied = await applyLinearDirectives(result.text, e);
-      const text = [linearApplied.visible, ...linearApplied.outputs].filter(Boolean).join('\n\n');
-      return { ...result, text };
-    },
+    answer,
     parse: parseUrl,
     ...(rt.appsToken
       ? {
