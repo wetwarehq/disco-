@@ -5,13 +5,15 @@ import { parseFleet } from '../src/fleet/config.js';
 import { createHttpServer } from '../src/http/server.js';
 import {
   buildJoinedDescription,
+  formatEventsTurnContext,
   formatPeopleTable,
   parseEventActionPlan,
+  parseEventsDirectives,
   parsePeopleInput,
   runEventsCommand,
   scrapePeople,
 } from '../src/tools/events.js';
-import { LumaClient } from '../src/tools/luma.js';
+import { LumaClient, normalizeLumaDateTime } from '../src/tools/luma.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -489,6 +491,90 @@ describe('DETAILS:: JOIN $context $people & runEventsCommand', () => {
     expect(slugViewRes.action).toBe('view');
     expect(slugViewRes.ephemeral).toBe(true);
   });
+
+  it('passes location and time ("now") parameters into create and parses in-thread events directives', async () => {
+    const fixedNow = new Date('2026-12-28T04:57:00.000Z');
+    expect(normalizeLumaDateTime('now', 'Australia/Sydney', fixedNow)).toBe('2026-12-28T04:57:00.000Z');
+    expect(normalizeLumaDateTime('right now', 'Australia/Sydney', fixedNow)).toBe('2026-12-28T04:57:00.000Z');
+
+    let createBody: Record<string, unknown> | undefined;
+    let promptSeen = '';
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/v1/calendars/events/list')) return jsonResponse({ entries: [], has_more: false });
+      if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+        const body = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+        promptSeen = body.messages.find((m) => m.role === 'user')?.content ?? '';
+        return jsonResponse({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  action: 'create',
+                  name: 'random singles networking event',
+                  startAt: 'now',
+                }),
+              },
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/v1/events/create')) {
+        createBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonResponse({ id: 'evt-bankstown' });
+      }
+      if (url.includes('/v1/events/get')) {
+        return jsonResponse({
+          id: 'evt-bankstown',
+          name: 'random singles networking event',
+          start_at: String(createBody?.start_at ?? ''),
+          url: 'https://lu.ma/bankstown-singles',
+        });
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const res = await runEventsCommand(
+      {
+        context: 'random singles networking event',
+        location: 'El Jannah Bankstown',
+        time: 'now',
+        people: 'heymcee',
+        scrape: false,
+      },
+      {
+        luma: new LumaClient('k', { fetchFn, defaultTimezone: 'Australia/Sydney' }),
+        openrouterApiKey: 'or',
+        model: 'm',
+        fetchFn,
+        now: () => fixedNow,
+      },
+    );
+    expect(promptSeen).toContain('LOCATION: El Jannah Bankstown');
+    expect(promptSeen).toContain('TIME: now');
+    expect(res.action).toBe('create');
+    expect(createBody?.start_at).toBe('2026-12-28T04:57:00.000Z');
+    expect(createBody?.geo_address_json).toEqual({ type: 'manual', address: 'El Jannah Bankstown' });
+    expect(String(createBody?.description_md)).toContain('heymcee');
+    expect(res.output).toContain('https://lu.ma/bankstown-singles');
+
+    const turnCtx = formatEventsTurnContext('Australia/Sydney');
+    expect(turnCtx).toContain('Luma is connected');
+    expect(turnCtx).toContain('```events');
+
+    const parsed = parseEventsDirectives(
+      'Locked in your pick!\n\n```events\n{"context":"Create random singles networking event","location":"El Jannah Bankstown","time":"now","people":"heymcee"}\n```',
+    );
+    expect(parsed.visible).toBe('Locked in your pick!');
+    expect(parsed.directives).toEqual([
+      {
+        context: 'Create random singles networking event',
+        location: 'El Jannah Bankstown',
+        time: 'now',
+        people: 'heymcee',
+      },
+    ]);
+  });
 });
 
 describe('/events slash command & /hook events', () => {
@@ -498,10 +584,10 @@ describe('/events slash command & /hook events', () => {
     server = null;
   });
 
-  it('exposes /events with only context and people options and handles /hook events', async () => {
+  it('exposes /events with context, people, location, and time options and handles /hook events', async () => {
     const cmd = COMMANDS.find((c) => c.name === 'events');
     expect(cmd).toBeDefined();
-    expect((cmd?.options ?? []).map((o) => o.name)).toEqual(['context', 'people']);
+    expect((cmd?.options ?? []).map((o) => o.name)).toEqual(['context', 'people', 'location', 'time']);
 
     const luma = new LumaClient('test-key', {
       fetchFn: async (input) => {

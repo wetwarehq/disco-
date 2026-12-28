@@ -54,8 +54,13 @@ import { GitHubBuilds, runGit, runGitBuffer } from './tools/build.js';
 import { LinearClient } from './tools/linear.js';
 import { LinearOps } from './tools/linear-ops.js';
 import { planLinearWrites } from './tools/linear-intent.js';
-import { LumaClient } from './tools/luma.js';
-import { runEventsCommand, type EventsCommandInput } from './tools/events.js';
+import { LumaApiError, LumaClient, LumaResolveError } from './tools/luma.js';
+import {
+  formatEventsTurnContext,
+  parseEventsDirectives,
+  runEventsCommand,
+  type EventsCommandInput,
+} from './tools/events.js';
 import { rollImages, type RollInput } from './tools/roll.js';
 import { research, type ResearchOptions } from './tools/research.js';
 import { investigate } from './tools/investigate.js';
@@ -772,7 +777,9 @@ async function answerInner(
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const turnContext = [...roomContext, ...emoteContext];
+  const eventsContext =
+    eventsRunner && lumaClient && !e.ephemeral ? [formatEventsTurnContext(lumaClient.defaultTimezone)] : [];
+  const turnContext = [...roomContext, ...emoteContext, ...eventsContext];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
     ...(turnContext.length ? { turnContext } : {}),
@@ -838,7 +845,40 @@ async function run(job: Job): Promise<void> {
       ? parseDelegations(result.text, r.bot.personas)
       : { visible: result.text, delegations: [] };
     const emoted = parseEmoteDirectives(parsed.visible);
-    const visible = emoted.visible;
+    const eventsParsed =
+      eventsRunner && !e.ephemeral
+        ? parseEventsDirectives(emoted.visible)
+        : { visible: emoted.visible, directives: [] };
+    const eventOutputs: string[] = [];
+    if (eventsRunner && eventsParsed.directives.length > 0) {
+      for (const directive of eventsParsed.directives) {
+        try {
+          const eventRes = await eventsRunner({
+            ...directive,
+            allowAutoRetrieve: true,
+            scrape: true,
+            allowWrites: !e.ephemeral,
+            requester: e.userName,
+          });
+          if (eventRes.ephemeral) {
+            eventOutputs.push('Private event/guest details can only be viewed ephemerally via `/events`.');
+          } else if (eventRes.output.trim()) {
+            eventOutputs.push(eventRes.output.trim());
+          }
+        } catch (error) {
+          const msg =
+            error instanceof LumaResolveError || error instanceof LumaApiError
+              ? error.message
+              : 'Luma event request failed.';
+          log('events directive failed', {
+            bot: e.bot,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          eventOutputs.push(`Luma error: ${msg}`);
+        }
+      }
+    }
+    const visible = [eventsParsed.visible, ...eventOutputs].filter(Boolean).join('\n\n');
     const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);

@@ -948,6 +948,8 @@ async function runCommand(
     if (!deps.luma && !deps.events) throw new HttpError(503, 'luma is not configured');
     const context = optionalString(args, 'context', 4000)?.trim() || undefined;
     const people = optionalString(args, 'people', 2000)?.trim() || undefined;
+    const location = optionalString(args, 'location', 500)?.trim() || undefined;
+    const time = optionalString(args, 'time', 200)?.trim() || undefined;
     const allowAutoRetrieve =
       args.allowAutoRetrieve === undefined
         ? true
@@ -984,6 +986,8 @@ async function runCommand(
       const input: EventsCommandInput = {
         ...(context ? { context } : {}),
         ...(people ? { people } : {}),
+        ...(location ? { location } : {}),
+        ...(time ? { time } : {}),
         allowAutoRetrieve,
         scrape,
         allowWrites: true,

@@ -141,6 +141,8 @@ describe('COMMANDS', () => {
     expect(COMMANDS[9]!.options).toMatchObject([
       { name: 'context', type: ApplicationCommandOptionType.String, max_length: 4000 },
       { name: 'people', type: ApplicationCommandOptionType.String, max_length: 2000 },
+      { name: 'location', type: ApplicationCommandOptionType.String, max_length: 500 },
+      { name: 'time', type: ApplicationCommandOptionType.String, max_length: 200 },
     ]);
     expect(ISSUE_ID.test('WET-198')).toBe(true);
     expect(ISSUE_ID.test('wet198')).toBe(false);
