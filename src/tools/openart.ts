@@ -33,6 +33,7 @@ export interface OpenArtGeneration {
   duration?: number;
   aspectRatio?: string;
   resolution?: string;
+  image?: string;
 }
 
 export interface OpenArtAsset {
@@ -40,7 +41,7 @@ export interface OpenArtAsset {
   url: string;
 }
 
-function openArtHome(opts: OpenArtOpts): string {
+export function openArtHome(opts: OpenArtOpts): string {
   return opts.openartHome ?? join(process.env.DATA_DIR ?? './data', 'openart');
 }
 
@@ -196,6 +197,7 @@ export async function generateOpenArtAsset(
 ): Promise<OpenArtAsset> {
   if (!hasOpenArtCredentials(opts)) throw new Error('OpenArt credentials unavailable');
   const args = ['generate', generation.media, generation.prompt, '--model', generation.model.replace(/^openart\//, '')];
+  if (generation.image) args.push('--image', generation.image);
   if (generation.duration !== undefined) args.push('--duration', String(generation.duration));
   if (generation.aspectRatio) args.push('--aspect-ratio', generation.aspectRatio);
   if (generation.resolution) args.push('--resolution', generation.resolution);
