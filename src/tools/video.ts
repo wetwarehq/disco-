@@ -1,5 +1,7 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
 import type { VideoModels } from '../fleet/config.js';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { BlockList, isIP } from 'node:net';
 import { extname, join } from 'node:path';
 import {
   generateOpenArt,
@@ -27,6 +29,10 @@ export interface VideoOpts extends OpenArtOpts {
   pollIntervalMs?: number;
   timeoutMs?: number;
   referenceRoots?: readonly string[];
+  lookupFn?: (
+    hostname: string,
+    options: { all: true },
+  ) => Promise<readonly { address: string; family: number }[]>;
 }
 
 export interface VideoResult {
@@ -64,6 +70,30 @@ const OPENROUTER_VIDEO_URL = 'https://openrouter.ai/api/v1/videos';
 const OPENROUTER_VIDEO_PREFIX = 'https://openrouter.ai/api/v1/videos/';
 const KLING_SUBMIT_URL = 'https://api-singapore.klingai.com/text-to-video/';
 const KLING_TASKS_URL = 'https://api-singapore.klingai.com/tasks';
+const BLOCKED_REFERENCE_IPV4 = new BlockList();
+for (const [subnet, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  BLOCKED_REFERENCE_IPV4.addSubnet(subnet, prefix, 'ipv4');
+}
+const BLOCKED_REFERENCE_IPV6 = new BlockList();
+for (const [subnet, prefix] of [
+  ['::', 128],
+  ['::1', 128],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['ff00::', 8],
+] as const) {
+  BLOCKED_REFERENCE_IPV6.addSubnet(subnet, prefix, 'ipv6');
+}
 export const VIDEO_PRODUCER_SYSTEM_PROMPT =
   'You are the producer of a short video. Pick its style: photoreal (looks like real camera footage), pseudoreal (stylised CG, game-like or painterly, between real and cartoon), or anime (2D anime or cartoon). If the user names a style, keep it. Write one prompt for the video model covering subject, action, setting, camera movement, lighting and mood, in at most 600 characters, present tense, with no meta text. Pick duration in seconds from 4 to 10 (default 5) and aspect_ratio from 16:9, 9:16 or 1:1 (default 16:9; 9:16 when the user asks for vertical, portrait or phone). Reply with only JSON: {"style":"...","prompt":"...","duration":5,"aspect_ratio":"16:9"}. When reference images or anchors are given, keep those characters, objects and environments recognisably the same, describe them concretely, and never mention references or images.';
 const VALID_STYLES: readonly VideoStyle[] = ['photoreal', 'pseudoreal', 'anime'];
@@ -237,6 +267,58 @@ async function download(
   return Buffer.from(await response.arrayBuffer());
 }
 
+function ipv6Groups(address: string): string[] | undefined {
+  let normalized = address.toLowerCase().split('%', 1)[0]!;
+  if (isIP(normalized) !== 6) return undefined;
+  if (normalized.includes('.')) {
+    const separator = normalized.lastIndexOf(':');
+    const ipv4 = normalized.slice(separator + 1);
+    if (isIP(ipv4) !== 4) return undefined;
+    const octets = ipv4.split('.').map(Number);
+    const high = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const low = ((octets[2]! << 8) | octets[3]!).toString(16);
+    normalized = `${normalized.slice(0, separator)}:${high}:${low}`;
+  }
+  const compression = normalized.indexOf('::');
+  const left = compression < 0 ? normalized.split(':') : normalized.slice(0, compression).split(':').filter(Boolean);
+  const right = compression < 0 ? [] : normalized.slice(compression + 2).split(':').filter(Boolean);
+  const zeros = compression < 0 ? 0 : 8 - left.length - right.length;
+  if ((compression < 0 && left.length !== 8) || zeros < 1) return undefined;
+  const groups = [...left, ...Array.from({ length: zeros }, () => '0'), ...right];
+  return groups.length === 8 && groups.every((group) => /^[0-9a-f]{1,4}$/.test(group)) ? groups : undefined;
+}
+
+function mappedIpv4(address: string): string | undefined {
+  const groups = ipv6Groups(address);
+  if (!groups || groups.slice(0, 5).some((group) => group !== '0') || groups[5] !== 'ffff') return undefined;
+  const high = Number.parseInt(groups[6]!, 16);
+  const low = Number.parseInt(groups[7]!, 16);
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
+
+function isBlockedReferenceAddress(address: string, family: number): boolean {
+  const normalized = address.split('%', 1)[0]!;
+  if (family === 4 || isIP(normalized) === 4) return BLOCKED_REFERENCE_IPV4.check(normalized, 'ipv4');
+  const mapped = mappedIpv4(normalized);
+  return (
+    (mapped !== undefined && BLOCKED_REFERENCE_IPV4.check(mapped, 'ipv4')) ||
+    BLOCKED_REFERENCE_IPV6.check(normalized, 'ipv6')
+  );
+}
+
+async function assertPublicReferenceHost(url: string, opts: VideoOpts): Promise<void> {
+  const hostname = new URL(url).hostname.replace(/^\[|\]$/g, '');
+  const family = isIP(hostname);
+  const addresses = family
+    ? [{ address: hostname, family }]
+    : opts.lookupFn
+      ? await opts.lookupFn(hostname, { all: true })
+      : await dnsLookup(hostname, { all: true });
+  if (addresses.some(({ address, family: addressFamily }) => isBlockedReferenceAddress(address, addressFamily))) {
+    throw new Error('reference URL resolves to a private address');
+  }
+}
+
 interface VideoModelCapability {
   id: string;
   supported_frame_images?: string[] | null;
@@ -381,6 +463,7 @@ async function materializeOpenArtImage(asset: ReferenceAsset, opts: VideoOpts): 
     bytes = Buffer.from(match[2]!, 'base64');
     contentType = `image/${match[1]!.toLowerCase()}`;
   } else if (asset.url) {
+    await assertPublicReferenceHost(asset.url, opts);
     const response = await (opts.fetchFn ?? fetch)(asset.url, {
       redirect: 'error',
       signal: requestSignal(opts.signal, 10_000),
