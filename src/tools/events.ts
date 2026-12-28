@@ -1215,7 +1215,7 @@ export async function runEventsCommand(
     return {
       action: 'view',
       output: parts.join('\n\n'),
-      ephemeral: Boolean(plan.includeGuests),
+      ephemeral: true,
       event,
       ...(guests ? { guests } : {}),
       people: scrapedPeople,
