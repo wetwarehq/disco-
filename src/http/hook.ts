@@ -45,7 +45,7 @@ import { WalletError } from '../tools/wallet/policy.js';
 import { formatUsdc } from '../tools/wallet/payments.js';
 import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { InvestRequest } from '../tools/wallet/autoinvest/index.js';
-import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
+import { isRecurseSource, type RecurseService, type RecurseThread } from '../tools/recurse.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
 import {
@@ -604,8 +604,8 @@ async function runCommand(
   if (cmd === 'recurse') {
     const feature = requiredString(args, 'feature', 500);
     const source = requiredString(args, 'source', 32);
-    if (source !== 'antigravity' && source !== 'prime-intellect') {
-      throw new HttpError(400, 'source must be antigravity or prime-intellect');
+    if (!isRecurseSource(source)) {
+      throw new HttpError(400, 'source must be antigravity, prime-intellect, or agora');
     }
     const repo = optionalString(args, 'repo', 200)?.trim() || undefined;
     const channelId = channel ?? askDeps.fleet.integrations?.github?.eventsChannelId;
@@ -641,7 +641,7 @@ async function runCommand(
     let started;
     try {
       started = await deps.recurse.start(
-        { feature, source: source as RecurseSource, repo, username: 'hook', channelId, envelope },
+        { feature, source, repo, username: 'hook', channelId, envelope },
         (name, header, spec) => deps.openRecurseThread!(channelId, name, header, spec),
       );
     } catch (error) {

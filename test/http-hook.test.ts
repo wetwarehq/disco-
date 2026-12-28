@@ -680,9 +680,19 @@ describe('POST /hook', () => {
     await jsonError(
       await postHook(url, { cmd: 'recurse', args: { feature: 'skills', source: 'other' } }),
       400,
-      'source must be antigravity or prime-intellect',
+      'source must be antigravity, prime-intellect, or agora',
     );
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it('passes Agora through to recurse', async () => {
+    const start = vi.fn(async () => ({ status: 'started' }) as const);
+    const { url } = await listen({
+      hook: { recurse: { start, preflight: vi.fn(() => null) }, openRecurseThread: vi.fn() },
+    });
+    const response = await postHook(url, { cmd: 'recurse', args: { feature: 'skills', source: 'agora' } });
+    expect(response.status).toBe(202);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ source: 'agora' }), expect.any(Function));
   });
 
   it('returns Midjourney prompt JSON and echoes the copypasta as text', async () => {

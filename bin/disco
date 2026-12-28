@@ -19,7 +19,7 @@ Usage:
   disco build owner/repo "task"
   disco image "prompt" [--style S]
   disco video "prompt" [--style S] [--out FILE]
-  disco recurse "feature" --source antigravity|prime-intellect [--repo owner/repo]
+  disco recurse "feature" --source antigravity|prime-intellect|agora [--repo owner/repo]
   disco wallet pay URL --channel ID
   disco wallet invest TICKER --usd USD --channel ID
   disco event <list|view|create|update|guests|invite|add-guest|guest-status|calendar> [event] [--name N] [--start S] [--end E] [--timezone TZ] [--location L] [--meeting-url U] [--description D] [--visibility V] [--capacity N] [--filter F] [--status S] [--emails E] [--email E] [--guest G] [--message M]
@@ -418,7 +418,10 @@ case "$command" in
 esac
 [ "$positional_count" -eq "$expected_count" ] || { usage >&2; exit 2; }
 if [ "$command" = recurse ]; then
-  { [ "$source" = antigravity ] || [ "$source" = prime-intellect ]; } || { printf '%s\n' 'disco: recurse requires --source antigravity or prime-intellect' >&2; exit 2; }
+  case "$source" in
+    antigravity|prime-intellect|agora) ;;
+    *) printf '%s\n' 'disco: recurse requires --source antigravity, prime-intellect, or agora' >&2; exit 2 ;;
+  esac
 fi
 
 args_json=

@@ -136,9 +136,14 @@ describe.skipIf(!available)('bin/disco', () => {
       cmd: 'recurse',
       args: { feature: 'skills', source: 'prime-intellect' },
     });
+    expect((await runCli(url, tempDir, ['recurse', 'skills', '--source', 'agora'])).code).toBe(0);
+    expect(requests[2]?.body).toEqual({
+      cmd: 'recurse',
+      args: { feature: 'skills', source: 'agora' },
+    });
     expect(await runCli(url, tempDir, ['recurse', 'skills'])).toMatchObject({ code: 2 });
     expect(await runCli(url, tempDir, ['recurse', 'skills', '--source', 'invalid'])).toMatchObject({ code: 2 });
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
   });
 
   it('round-trips escaped and Unicode arguments, sends the token in a header, and saves file output', async () => {
