@@ -3,12 +3,18 @@ import {
   ANIME_LENS_SHOT_CUES,
   ANIME_PALETTE_GLOSSARY,
   CATEGORICAL_GLOSSARY,
+  CHARACTER_EXPRESSION_GLOSSARY,
+  CHARACTER_POSTURE_GLOSSARY,
+  CHARACTER_SILHOUETTE_GLOSSARY,
+  ENVIRONMENT_ATMOSPHERE_GLOSSARY,
+  ENVIRONMENT_SURFACE_GLOSSARY,
   GLOSSARY_VERSION,
   MIDJOURNEY_QUANTITATIVE_GLOSSARY,
   QUANTITATIVE_GLOSSARY,
   STYLE_OVERLAY_GLOSSARY,
   categoricalGlossaryFor,
   clampMidjourneyDials,
+  isGenericAnimeStyleRef,
   qualitativeChoiceLabels,
   quantitativeGlossaryFor,
   type GlossaryMedium,
@@ -171,6 +177,57 @@ describe('Scene Generation Glossaries invariants', () => {
       for (const label of labels) {
         expect(label).not.toMatch(SI_LEAK_RE);
       }
+    }
+  });
+
+  it('hardens environment and character categorical glossaries with power-of-2 cardinality', () => {
+    expect(ENVIRONMENT_ATMOSPHERE_GLOSSARY).toHaveLength(8);
+    expect(ENVIRONMENT_SURFACE_GLOSSARY).toHaveLength(8);
+    expect(CHARACTER_SILHOUETTE_GLOSSARY).toHaveLength(8);
+    expect(CHARACTER_EXPRESSION_GLOSSARY).toHaveLength(8);
+    expect(CHARACTER_POSTURE_GLOSSARY).toHaveLength(4);
+
+    const ids = new Set(CATEGORICAL_GLOSSARY.map((k) => k.id));
+    for (const required of [
+      'atmosphere',
+      'surfaceTexture',
+      'characterSilhouette',
+      'characterExpression',
+      'characterPosture',
+      'styleRef',
+    ]) {
+      expect(ids.has(required)).toBe(true);
+    }
+  });
+
+  it('requires specific named anime style references and rejects generic anime filler', () => {
+    const animeCat = categoricalGlossaryFor({ style: 'anime', medium: 'image' });
+    const styleRef = animeCat.find((k) => k.id === 'styleRef');
+    expect(styleRef?.entries).toEqual(STYLE_OVERLAY_GLOSSARY.anime);
+    for (const entry of STYLE_OVERLAY_GLOSSARY.anime) {
+      expect(isGenericAnimeStyleRef(entry.promptCue)).toBe(false);
+    }
+
+    for (const generic of [
+      'anime style',
+      'modern anime',
+      'rainy anime',
+      'cinematic anime lighting at sunrise',
+      '2D anime',
+      'cinematic anime lighting',
+      'expressive cel shading',
+      'cel shading',
+      'stylized anime aesthetic',
+    ]) {
+      expect(isGenericAnimeStyleRef(generic)).toBe(true);
+    }
+
+    for (const specific of [
+      'Studio Trigger expressive cel shading',
+      'Satoshi Kon Madhouse sharp psychological realism',
+      '1990s OVA cel anime grain',
+    ]) {
+      expect(isGenericAnimeStyleRef(specific)).toBe(false);
     }
   });
 });

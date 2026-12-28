@@ -80,4 +80,36 @@ describe('Scene Generation Glossaries & Sobol Director', () => {
       expect(cues).toContain(s.categorical.cameraMove!.promptCue);
     }
   });
+
+  it('surfaces hardened environment, character, and specific anime styleRef cues in briefs and shot prompts', () => {
+    const batch = sampleDirectorBatch(
+      { sessionId: 'sess-hardened', sceneIndex: 0, concept: 'rooftop duel', style: 'anime', medium: 'image' },
+      4,
+    );
+    const styleRefs = new Set<string>();
+    for (const s of batch.samples) {
+      const brief = formatStagingDirectorBrief(s);
+      expect(brief).toContain(`atmosphere=${s.categorical.atmosphere!.label}`);
+      expect(brief).toContain(`surface=${s.categorical.surfaceTexture!.label}`);
+      expect(brief).toContain(`character=${s.categorical.characterSilhouette!.label}`);
+
+      const cuesWithCast = formatShotDirectorCues(s, { style: 'anime', medium: 'image', includeCharacter: true });
+      expect(cuesWithCast).toContain(s.categorical.styleRef!.promptCue);
+      expect(cuesWithCast).toContain(s.categorical.atmosphere!.label);
+      expect(cuesWithCast).toContain(s.categorical.surfaceTexture!.label);
+      expect(cuesWithCast).toContain(s.categorical.characterSilhouette!.label);
+      expect(cuesWithCast).toContain(s.categorical.characterExpression!.label);
+      expect(cuesWithCast).toContain(s.categorical.characterPosture!.label);
+      expect(cuesWithCast).toContain(s.quantitative.contrastBias!.regime);
+      expect(cuesWithCast.length).toBeLessThanOrEqual(290);
+      expect(cuesWithCast).not.toMatch(/\b(?:expressive cel shading|cinematic anime lighting)\b/i);
+
+      const cuesObjectOnly = formatShotDirectorCues(s, { style: 'anime', medium: 'image' });
+      expect(cuesObjectOnly).not.toContain(s.categorical.characterSilhouette!.label);
+      expect(cuesObjectOnly).not.toContain(s.categorical.characterExpression!.label);
+      expect(cuesObjectOnly).not.toContain(s.categorical.characterPosture!.label);
+      styleRefs.add(s.categorical.styleRef!.id);
+    }
+    expect(styleRefs.size).toBeGreaterThanOrEqual(2);
+  });
 });

@@ -7,7 +7,7 @@
  * stays strictly in latent space.
  */
 
-export const GLOSSARY_VERSION = '2026-12-28.1' as const;
+export const GLOSSARY_VERSION = '2026-12-28.2' as const;
 
 export type GlossaryStyle = 'photoreal' | 'pseudoreal' | 'anime';
 export type GlossaryMedium = 'image' | 'video';
@@ -132,14 +132,14 @@ export const ANIME_PALETTE_GLOSSARY: readonly CategoricalEntry[] = [
 
 export const STYLE_OVERLAY_GLOSSARY: Readonly<Record<GlossaryStyle, readonly CategoricalEntry[]>> = {
   anime: [
-    { id: 'shinkai-light', label: 'Shinkai light', promptCue: 'Makoto Shinkai cinematic lighting', styles: ['anime'] },
-    { id: 'trigger-cel', label: 'Trigger bold cel', promptCue: 'Studio Trigger bold cel shading', styles: ['anime'] },
-    { id: 'mappa-grit', label: 'MAPPA gritty realism', promptCue: 'MAPPA gritty realism', styles: ['anime'] },
-    { id: 'ufotable-comp', label: 'Ufotable compositing', promptCue: 'Ufotable glowing digital compositing', styles: ['anime'] },
-    { id: 'kyoani-pastel', label: 'Kyoto soft pastel', promptCue: 'Kyoto Animation soft pastel', styles: ['anime'] },
-    { id: 'cel-90s-grain', label: '90s cel grain', promptCue: '90s cel anime film grain', styles: ['anime'] },
-    { id: 'frieren-wash', label: 'watercolor fantasy', promptCue: 'Frieren watercolor fantasy', styles: ['anime'] },
-    { id: 'saru-linework', label: 'Science SARU linework', promptCue: 'Science SARU fluid linework', styles: ['anime'] },
+    { id: 'otomo-akira-88', label: 'Otomo 1988 Akira cel', promptCue: 'Katsuhiro Otomo 1988 Akira hand-painted cel', styles: ['anime'] },
+    { id: 'satoshi-kon-madhouse', label: 'Satoshi Kon Madhouse', promptCue: 'Satoshi Kon Madhouse sharp psychological realism', styles: ['anime'] },
+    { id: 'watanabe-bebop-noir', label: 'Watanabe Bebop noir', promptCue: 'Shinichiro Watanabe Cowboy Bebop jazz-noir cel', styles: ['anime'] },
+    { id: 'anno-gainax-geo', label: 'Hideaki Anno Gainax', promptCue: 'Hideaki Anno Gainax stark geometric framing', styles: ['anime'] },
+    { id: 'yuasa-saru-ink', label: 'Yuasa Science SARU', promptCue: 'Masaaki Yuasa Science SARU elastic ink motion', styles: ['anime'] },
+    { id: 'imaishi-trigger-smear', label: 'Imaishi Trigger smear', promptCue: 'Hiroyuki Imaishi Trigger angular smear frames', styles: ['anime'] },
+    { id: 'shinkai-comix-refract', label: 'Shinkai CoMix Wave', promptCue: 'Makoto Shinkai CoMix Wave painterly refraction', styles: ['anime'] },
+    { id: 'yamada-kyoani-warmth', label: 'Naoko Yamada KyoAni', promptCue: 'Naoko Yamada KyoAni tactile hand-drawn warmth', styles: ['anime'] },
   ],
   photoreal: [
     { id: 'anamorphic-35', label: '35mm anamorphic', promptCue: '35mm anamorphic film still, natural daylight', styles: ['photoreal'] },
@@ -192,6 +192,71 @@ export const SETTING_ARCHETYPE_GLOSSARY: readonly CategoricalEntry[] = [
   { id: 'high-bridge', label: 'suspension bridge deck', promptCue: 'windy steel suspension bridge walkway' },
 ] as const;
 
+export const ENVIRONMENT_ATMOSPHERE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'wind-rain', label: 'wind-driven rain', promptCue: 'slanting wind-driven rain and wet sheen' },
+  { id: 'drifting-mist', label: 'low drifting mist', promptCue: 'low drifting mist curling along the ground' },
+  { id: 'heat-shimmer', label: 'rising heat shimmer', promptCue: 'rising dry heat shimmer across surfaces' },
+  { id: 'falling-ash', label: 'drifting cinder ash', promptCue: 'slowly drifting ember ash in still air' },
+  { id: 'salt-spray', label: 'coastal salt spray', promptCue: 'fine coastal salt spray and sea breeze' },
+  { id: 'dust-motes', label: 'suspended dust motes', promptCue: 'sunlit suspended dust motes in dry air' },
+  { id: 'crisp-frost', label: 'crisp winter frost', promptCue: 'crisp cold air with pale breath vapor' },
+  { id: 'humid-haze', label: 'heavy humid haze', promptCue: 'thick humid atmospheric haze softening depth' },
+] as const;
+
+export const ENVIRONMENT_SURFACE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'weathered-concrete', label: 'weathered concrete', promptCue: 'stained weathered concrete and hairline cracks' },
+  { id: 'lacquered-timber', label: 'lacquered dark timber', promptCue: 'scuffed lacquered cedar and joined timber' },
+  { id: 'corrugated-steel', label: 'riveted steel plating', promptCue: 'oxidized riveted steel and bolted grating' },
+  { id: 'mossy-masonry', label: 'moss-veined masonry', promptCue: 'damp moss-veined dressed stone masonry' },
+  { id: 'slick-asphalt', label: 'rain-slick asphalt', promptCue: 'puddled rain-slick asphalt with lane marks' },
+  { id: 'brushed-brass', label: 'patinated brass trim', promptCue: 'worn brushed brass and dark slate trim' },
+  { id: 'tiled-terracotta', label: 'chipped terracotta tile', promptCue: 'sun-worn chipped terracotta and mortar' },
+  { id: 'fractured-slate', label: 'fractured quarry slate', promptCue: 'layered fractured slate and loose gravel' },
+] as const;
+
+export const CHARACTER_SILHOUETTE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'trench-coat', label: 'wind-whipped trench', promptCue: 'long tailored trench coat flaring in motion' },
+  { id: 'pilot-jacket', label: 'cropped flight jacket', promptCue: 'cropped worn flight jacket and utility belt' },
+  { id: 'draped-cloak', label: 'layered wool cloak', promptCue: 'asymmetric draped wool cloak over dark tunic' },
+  { id: 'tech-workwear', label: 'bolted workshop gear', promptCue: 'heavy canvas workwear with tool harness' },
+  { id: 'street-shell', label: 'oversized technical shell', promptCue: 'structured oversized rain shell and cargo' },
+  { id: 'ceremonial-haori', label: 'pleated haori coat', promptCue: 'structured pleated haori and sash silhouette' },
+  { id: 'armored-rig', label: 'articulated exo-rig', promptCue: 'matte segmented shoulder plates and harness' },
+  { id: 'fitted-suit', label: 'rumpled dark suit', promptCue: 'sharp rumpled dark blazer and loosened tie' },
+] as const;
+
+export const CHARACTER_EXPRESSION_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'jaw-set', label: 'jaw-set resolve', promptCue: 'jaw-set expression with narrowed steady gaze' },
+  { id: 'wide-shock', label: 'wide-eyed shock', promptCue: 'wide-eyed sudden shock and parted lips' },
+  { id: 'cool-detached', label: 'cool detachment', promptCue: 'unreadable cool half-lidded composure' },
+  { id: 'fierce-focus', label: 'fierce razor focus', promptCue: 'brows knit in fierce locked-on concentration' },
+  { id: 'weary-restraint', label: 'weary restraint', promptCue: 'shadowed tired eyes and quiet restraint' },
+  { id: 'wry-amusement', label: 'wry corner smirk', promptCue: 'subtle wry corner smirk and tilted chin' },
+  { id: 'quiet-dread', label: 'quiet dread', promptCue: 'tense wide pupils and guarded apprehension' },
+  { id: 'kinetic-rush', label: 'exhilarated rush', promptCue: 'wind-stung breathless grin of momentum' },
+] as const;
+
+export const CHARACTER_POSTURE_GLOSSARY: readonly CategoricalEntry[] = [
+  { id: 'coiled-crouch', label: 'coiled launch crouch', promptCue: 'low coiled crouch poised to spring' },
+  { id: 'leaning-drive', label: 'leaning into motion', promptCue: 'weight pitched forward leaning into motion' },
+  { id: 'braced-stance', label: 'braced defensive stance', promptCue: 'planted shoulder-angled braced stance' },
+  { id: 'poised-still', label: 'poised upright stillness', promptCue: 'erect poised stillness against the wind' },
+] as const;
+
+const NAMED_ANIME_REF_RE =
+  /\b(?:otomo|akira|satoshi\s+kon|madhouse|watanabe|bebop|anno|gainax|khara|yuasa|science\s+saru|imaishi|shinkai|comix\s+wave|yamada|kyoani|kyoto\s+animation|ghibli|miyazaki|takahata|mappa|ufotable|wit\s+studio|production\s+i\.g|toei|cloverworks|a-1\s+pictures|pierrot|evangelion|ghost\s+in\s+the\s+shell|paprika|mononoke|frieren|cowboy\s+bebop|studio\s+[a-z0-9]+|80s|90s|19[789]\d|20[012]\d|ova)\b/i;
+
+const GENERIC_ANIME_TERM_RE = /\b(?:anime|cel\s+shading|cel-shaded|manga)\b/i;
+
+/** Return true when an anime style phrase is generic filler lacking a specific studio, director, work, or era reference. */
+export function isGenericAnimeStyleRef(phrase: string): boolean {
+  const trimmed = phrase.trim().replace(/[.,;:!?]+$/g, '');
+  if (!trimmed) return true;
+  if (NAMED_ANIME_REF_RE.test(trimmed)) return false;
+  if (GENERIC_ANIME_TERM_RE.test(trimmed)) return true;
+  return false;
+}
+
 export const CATEGORICAL_GLOSSARY: readonly CategoricalKnob[] = [
   { id: 'time', label: 'Time of Day', entries: TIME_GLOSSARY },
   { id: 'interior', label: 'Interior / Exterior', entries: INTERIOR_GLOSSARY },
@@ -202,6 +267,12 @@ export const CATEGORICAL_GLOSSARY: readonly CategoricalKnob[] = [
   { id: 'tone', label: 'Dramatic Tone', entries: TONE_GLOSSARY },
   { id: 'rhythm', label: 'Editing Rhythm', entries: RHYTHM_GLOSSARY },
   { id: 'setting', label: 'Setting Archetype', entries: SETTING_ARCHETYPE_GLOSSARY },
+  { id: 'atmosphere', label: 'Environment Atmosphere', entries: ENVIRONMENT_ATMOSPHERE_GLOSSARY },
+  { id: 'surfaceTexture', label: 'Environment Surface', entries: ENVIRONMENT_SURFACE_GLOSSARY },
+  { id: 'characterSilhouette', label: 'Character Silhouette', entries: CHARACTER_SILHOUETTE_GLOSSARY },
+  { id: 'characterExpression', label: 'Character Expression', entries: CHARACTER_EXPRESSION_GLOSSARY },
+  { id: 'characterPosture', label: 'Character Posture', entries: CHARACTER_POSTURE_GLOSSARY },
+  { id: 'styleRef', label: 'Style Reference', entries: STYLE_OVERLAY_GLOSSARY.photoreal },
 ] as const;
 
 export const ANIME_LENS_SHOT_CUES: readonly string[] = [
@@ -250,6 +321,10 @@ export function categoricalGlossaryFor(filter: GlossaryFilter = {}): readonly Ca
   return CATEGORICAL_GLOSSARY.map((knob) => {
     if (knob.id === 'palette' && style === 'anime') {
       return { ...knob, entries: ANIME_PALETTE_GLOSSARY };
+    }
+    if (knob.id === 'styleRef') {
+      const targetStyle: GlossaryStyle = style ?? 'photoreal';
+      return { ...knob, entries: STYLE_OVERLAY_GLOSSARY[targetStyle] };
     }
     return knob;
   });
