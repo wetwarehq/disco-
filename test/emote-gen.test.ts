@@ -27,7 +27,16 @@ describe('normalizeEmojiSlug', () => {
     expect(normalizeEmojiSlug('wetwareButterfly')).toEqual({ name: 'wetwareButterfly', concept: 'wetware Butterfly' });
     expect(normalizeEmojiSlug('_a')).toEqual({ name: '_a', concept: 'a' });
     expect(normalizeEmojiSlug('a_')).toEqual({ name: 'a_', concept: 'a' });
-    expect(() => normalizeEmojiSlug('a')).toThrow(/2–32/);
+    expect(() => normalizeEmojiSlug('a')).toThrow(/at least 2 letters or digits/);
+  });
+
+  it('derives a name from natural language and keeps the phrase as the concept', () => {
+    expect(normalizeEmojiSlug('a happy disco ball!')).toEqual({ name: 'happy_disco_ball', concept: 'a happy disco ball!' });
+    expect(normalizeEmojiSlug("Café au lait, s'il vous plaît")).toMatchObject({ name: 'Cafe_au_lait_sil_vous_plait' });
+    const long = normalizeEmojiSlug('a tiny wetware butterfly dancing under a mirror ball at midnight');
+    expect(long.name).toBe('tiny_wetware_butterfly_dancing');
+    expect(long.concept).toBe('a tiny wetware butterfly dancing under a mirror ball at midnight');
+    expect(() => normalizeEmojiSlug('🔥')).toThrow(/at least 2 letters or digits/);
   });
 });
 
