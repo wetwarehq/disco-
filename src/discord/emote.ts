@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isPublicAddress, nodeFetchForTest } from '../tools/fetch-url.js';
 
@@ -80,6 +81,10 @@ export function normalizeEmojiSlug(raw: string): { name: string; concept: string
     if (cut >= 16) name = name.slice(0, cut);
   }
   name = name.replace(/_+$/, '');
+  // Discord names are ASCII-only, so a description with nothing to transliterate gets a stable generated name.
+  if (!words.length && /[^\x00-\x7f]/.test(cleaned)) {
+    name = `emoji_${createHash('sha256').update(cleaned).digest('hex').slice(0, 8)}`;
+  }
   if (!EMOJI_NAME_RE.test(name)) {
     throw new Error('Describe the emoji in words: at least 2 letters or digits are needed to name it.');
   }

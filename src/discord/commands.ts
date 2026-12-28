@@ -372,7 +372,7 @@ export const COMMANDS = [
         .setName('name')
         .setDescription('Emoji name or a short description, e.g. disco_ball or "a happy disco ball"')
         .setRequired(true)
-        .setMinLength(2)
+        .setMinLength(1)
         .setMaxLength(100),
     ),
   new SlashCommandBuilder()
