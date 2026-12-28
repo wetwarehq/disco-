@@ -41,18 +41,20 @@ describe('roll-director', () => {
     expect(mapCategorical(weighted, 0.2)).toBe('common');
   });
 
-  it('stratifies 4 staging slots across archetypes, times, and INT/EXT', () => {
-    const seed = deriveDirectorSeed('session-1', 'a heist on the Moon');
-    const staging = initStagingDirector({ seed, count: 4 });
-    expect(staging.schema).toBe(STAGING_DIRECTOR_SCHEMA.name);
-    expect(staging.slots).toHaveLength(4);
+  it('stratifies 4 staging slots across archetypes, times, and INT/EXT for every seed', () => {
+    for (let i = 0; i < 100; i += 1) {
+      const seed = deriveDirectorSeed(`session-${i}`, `concept-${i}`);
+      const staging = initStagingDirector({ seed, count: 4 });
+      expect(staging.schema).toBe(STAGING_DIRECTOR_SCHEMA.name);
+      expect(staging.slots).toHaveLength(4);
 
-    const archetypes = new Set(staging.slots.map((s) => s.categorical.archetype));
-    const times = new Set(staging.slots.map((s) => s.categorical.time));
-    const interiors = staging.slots.filter((s) => s.categorical.interior === 'INT').length;
-    expect(archetypes.size).toBe(4);
-    expect(times.size).toBe(4);
-    expect(interiors).toBe(2);
+      const archetypes = new Set(staging.slots.map((s) => s.categorical.archetype));
+      const times = new Set(staging.slots.map((s) => s.categorical.time));
+      const interiors = staging.slots.filter((s) => s.categorical.interior === 'INT').length;
+      expect(archetypes.size).toBe(4);
+      expect(times.size).toBe(4);
+      expect(interiors).toBe(2);
+    }
   });
 
   it('advances non-overlapping Sobol indices across scenes and replays identically', () => {

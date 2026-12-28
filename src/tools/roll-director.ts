@@ -58,7 +58,7 @@ export const STAGING_DIRECTOR_SCHEMA: DirectorSchema = {
     {
       kind: 'categorical',
       name: 'archetype',
-      categories: ['drop', 'throw', 'collision', 'pendulum', 'ramp', 'spring', 'fluid-fall'],
+      categories: ['drop', 'throw', 'collision', 'pendulum', 'ramp', 'slide', 'spring', 'fluid-fall'],
     },
     {
       kind: 'categorical',
