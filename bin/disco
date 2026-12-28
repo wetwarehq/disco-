@@ -783,7 +783,7 @@ if (response.echo === 'failed') console.error('disco: Discord echo failed');
 console.log(`set ${response.set}`);
 files.forEach(({ option, file }, index) => {
   fs.writeFileSync(file, Buffer.from(option.base64, 'base64'));
-  console.log(`${index + 1}. ${option.label}: ${file}`);
+  console.log(`${index + 1}. ${option.label}: ${file}\n${option.prompt}`);
 });
 NODE
 elif [ -n "$md" ]; then

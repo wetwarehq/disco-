@@ -27,6 +27,7 @@ async function listen() {
       const options = ['one', 'two'].map((label, index) => ({
         option: index + 1,
         label,
+        prompt: `${label} prompt`,
         base64: Buffer.from(label).toString('base64'),
       }));
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -213,6 +214,7 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(video.code, video.stderr).toBe(0);
     expect(video.stdout).toContain('set 0123456789abcdef');
     expect(video.stderr).toContain('Discord echo failed');
+    expect(video.stdout).toContain('two prompt');
     expect(readFileSync(join(tempDir, 'clip.mp4'), 'utf8')).toBe('one');
     expect(readFileSync(join(tempDir, 'clip-2.mp4'), 'utf8')).toBe('two');
 
