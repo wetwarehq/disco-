@@ -127,6 +127,24 @@ describe('makeVideo producer', () => {
     expect(result.references?.root).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  it('uses reference cues when the prompt is empty and references are text-only', async () => {
+    const { calls, fetchFn } = stubFetch([
+      producerResponse('{"style":"photoreal","prompt":"A red bridge stretches across a quiet river.","duration":5,"aspect_ratio":"16:9"}'),
+      jsonResponse({ status: 'completed', unsigned_urls: ['https://openrouter.ai/api/v1/videos/text-reference/content'] }),
+      new Response(Buffer.from('video')),
+    ]);
+    const result = await makeVideo(
+      { text: '', references: [{ text: 'A quiet red bridge over a river.', role: 'environment' }] },
+      opts(fetchFn),
+    );
+
+    const producerBody = JSON.parse(String(calls[0]!.init?.body));
+    expect(producerBody.messages[1].content[0].text).toBe(
+      'Bring the referenced scene to life.\n\nReference anchors: same setting: A quiet red bridge over a river.',
+    );
+    expect(result.references).toMatchObject({ count: 1, mode: 'text' });
+  });
+
   it('uses input_references for image-capable models without first-frame support', async () => {
     const { calls, fetchFn } = stubFetch([
       producerResponse('{"style":"photoreal","prompt":"A character looks toward the camera.","duration":5,"aspect_ratio":"16:9"}'),

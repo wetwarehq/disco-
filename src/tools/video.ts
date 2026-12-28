@@ -181,7 +181,7 @@ async function produce(
   lattice?: AnchorElementLattice,
 ): Promise<VideoJob> {
   const images = lattice?.imageAssets(4) ?? [];
-  const text = input.text.trim() || (images.length ? 'Animate the reference.' : input.text);
+  const text = input.text.trim() || (images.length ? 'Animate the reference.' : 'Bring the referenced scene to life.');
   const userText = lattice ? `${text}\n\nReference anchors: ${lattice.cues()}` : text;
   const userContent = lattice
     ? [
@@ -600,7 +600,7 @@ export async function makeVideo(input: VideoInput, opts: VideoOpts): Promise<Vid
       })
     : [];
   const lattice = assets.length ? await AnchorElementLattice.build(assets, { context: input.text }) : undefined;
-  if (!input.text.trim() && !lattice?.imageAssets(1).length) throw new Error('video prompt is required');
+  if (!input.text.trim() && !lattice?.size) throw new Error('video prompt is required');
   const job = await produce(input, opts, lattice);
   const transport = lattice?.transport(job.prompt);
   if (transport) {
