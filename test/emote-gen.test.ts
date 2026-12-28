@@ -45,6 +45,8 @@ describe('normalizeEmojiSlug', () => {
     expect(normalizeEmojiSlug('🔥').name).toBe(normalizeEmojiSlug(' :🔥: ').name);
     expect(normalizeEmojiSlug('🔥').name).not.toBe(normalizeEmojiSlug('き').name);
     expect(() => normalizeEmojiSlug('!')).toThrow(/at least 2 letters or digits/);
+    expect(() => normalizeEmojiSlug('！')).toThrow(/at least 2 letters or digits/);
+    expect(() => normalizeEmojiSlug('…—')).toThrow(/at least 2 letters or digits/);
     expect(() => normalizeEmojiSlug('   ')).toThrow(/at least 2 letters or digits/);
   });
 });
