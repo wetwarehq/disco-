@@ -135,6 +135,10 @@ describe('prettify tables', () => {
   it('quotes cell backticks and skips empty cells and rows while keeping extra cells', () => {
     expectTable('| k | v |\n|---|---|\n| x | a`b |', '- **x** · ``v: a`b``');
     expectTable('| f | v |\n|---|---|\n| $\\frac{a}{b}$ | 1 |', '- `$\\frac{a}{b}$` · `v: 1`');
+    expectTable(
+      '| k | v |\n|---|---|\n| [Price $5](https://x.y) | 1 |',
+      '- **[Price $5](https://x.y)** · `v: 1`',
+    );
     expectTable('| a | b |\n|---|---|\n|  |  |', '- `a` · `b`');
     expectTable(
       '| a | b |\n|---|---|\n| one | |\n| | |\n| two | three | extra |',

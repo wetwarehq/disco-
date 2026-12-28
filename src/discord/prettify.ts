@@ -231,7 +231,7 @@ function renderListTable(header: string[], rows: string[][]): string {
         if (!cell) return [];
         if (i === 0) {
           return [
-            cell.includes('$') || cell.includes('\\') ? inlineCode(cell) : `**${cell.replace(/\*/g, '\\*')}**`,
+            fenceMath(cell) !== cell ? inlineCode(cell) : `**${cell.replace(/\*/g, '\\*')}**`,
           ];
         }
         const heading = header[i];
