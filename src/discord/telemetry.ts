@@ -5,6 +5,42 @@ export interface TelemetryStep {
   verb: string;
 }
 
+/** The thinkingsheet: cognition gerunds rolled at random while a conversation turn is in flight. */
+export const THINKING_SHEET: readonly string[] = [
+  'Thinking', 'Pondering', 'Musing', 'Reflecting', 'Contemplating', 'Meditating', 'Mulling', 'Ruminating',
+  'Deliberating', 'Cogitating', 'Puzzling', 'Considering', 'Reasoning', 'Calculating', 'Computing',
+  'Processing', 'Analyzing', 'Hypothesizing', 'Speculating', 'Inferring', 'Deducing', 'Inducing',
+  'Abducing', 'Connecting', 'Associating', 'Synthesizing', 'Distilling', 'Crystallizing', 'Conceptualizing',
+  'Imagining', 'Envisioning', 'Visualizing', 'Ideating', 'Brainstorming', 'Daydreaming', 'Mapping',
+  'Categorizing', 'Classifying', 'Comparing', 'Weighing', 'Evaluating', 'Assessing', 'Scrutinizing',
+  'Examining', 'Investigating', 'Questioning', 'Doubting', 'Wondering', 'Interpreting', 'Comprehending',
+  'Understanding', 'Grasping', 'Perceiving', 'Noticing', 'Attending', 'Focusing', 'Remembering',
+  'Recalling', 'Recollecting', 'Learning', 'Studying', 'Generalizing', 'Abstracting', 'Extrapolating',
+  'Interpolating', 'Estimating', 'Gauging', 'Judging', 'Deciding', 'Strategizing', 'Formulating',
+  'Problem-solving', 'Troubleshooting', 'Intuiting', 'Realizing', 'Discerning', 'Introspecting',
+  'Reconsidering', 'Clarifying', 'Unraveling', 'Decoding', 'Deciphering', 'Rationalizing', 'Theorizing',
+  'Philosophizing', 'Brooding', 'Stewing', 'Percolating', 'Incubating',
+];
+
+/** High-visual-entropy sci-fi emoji, rolled independently of the gerund. */
+export const SCIFI_EMOJI: readonly string[] = [
+  '🛸', '🪐', '🌌', '🌠', '☄️', '🛰️', '🚀', '👽', '👾', '🤖', '🦾', '🦿', '🧬', '⚛️', '🔭', '🧿', '💠', '🔮', '🌀', '🪬', '🧪', '🦠', '🌋', '🌐', '🪩', '🎆', '🎇', '💫', '🌈', '🫧', '🪸', '🐙', '🦑', '🪼', '🔋', '💾', '🧲', '⚡', '🌃', '🏙️', '🌆', '🎛️', '🕹️', '📡', '🧊',
+];
+
+export const THINKING_ROLL_MS = 5000;
+
+function pick<T>(list: readonly T[], random: () => number): T {
+  const index = Math.min(Math.floor(random() * list.length), list.length - 1);
+  return list[index]!;
+}
+
+export function rollThinking(random: () => number = Math.random): TelemetryStep {
+  return {
+    verb: pick(THINKING_SHEET, random),
+    emoji: pick(SCIFI_EMOJI, random),
+  };
+}
+
 export interface EditableMessage {
   edit(payload: { content: string; allowedMentions: { parse: [] } }): Promise<unknown>;
   delete(): Promise<unknown>;
@@ -30,7 +66,7 @@ export function stepForTask(task: Task): TelemetryStep {
     case 'engineering':
       return { emoji: '🛠️', verb: 'Building' };
     case 'conversation':
-      return { emoji: '🧠', verb: 'Thinking' };
+      return rollThinking();
   }
 }
 

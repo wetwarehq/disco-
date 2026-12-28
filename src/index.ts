@@ -11,7 +11,14 @@ import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { formatGuildEmojisContext, parseEmoteDirectives } from './discord/emote.js';
 import { createReplySummarizer } from './discord/reply-chain.js';
-import { stepForTask, stepFromOutput, type Telemeter, type TelemetryStep } from './discord/telemetry.js';
+import {
+  rollThinking,
+  stepForTask,
+  stepFromOutput,
+  THINKING_ROLL_MS,
+  type Telemeter,
+  type TelemetryStep,
+} from './discord/telemetry.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
@@ -541,6 +548,22 @@ async function deliver(job: Job, text: string, from: number, telemeter?: Telemet
 }
 
 async function answer(
+  e: Envelope,
+  r: Route,
+  opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
+): Promise<AnswerResult> {
+  const thinkingRoll = opts.onStatus && r.task === 'conversation'
+    ? setInterval(() => opts.onStatus?.(rollThinking()), THINKING_ROLL_MS)
+    : null;
+  thinkingRoll?.unref();
+  try {
+    return await answerInner(e, r, opts);
+  } finally {
+    if (thinkingRoll) clearInterval(thinkingRoll);
+  }
+}
+
+async function answerInner(
   e: Envelope,
   r: Route,
   opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
