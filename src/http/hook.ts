@@ -46,6 +46,7 @@ import { formatUsdc } from '../tools/wallet/payments.js';
 import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { InvestRequest } from '../tools/wallet/autoinvest/index.js';
 import type { RecurseService, RecurseSource, RecurseThread } from '../tools/recurse.js';
+import type { ImproveMode, ImproveService, ImproveThread } from '../tools/improve.js';
 import { formatRubric, type RubricDef, type RubricResult } from '../tools/rubrics.js';
 import { researchFileName } from '../discord/research-file.js';
 import {
@@ -94,6 +95,10 @@ export interface HookDeps {
   requestInvest?: ((channelId: string, request: InvestRequest) => Promise<InvestRecord>) | null;
   recurse: HookRecurse | null;
   openRecurseThread: HookRecurseThread | null;
+  improve?: Pick<ImproveService, 'run' | 'preflight'> | null;
+  openImproveThread?:
+    | ((channelId: string, name: string, header: string, spec: string, mlir: string) => Promise<ImproveThread>)
+    | null;
   image: HookImage | null;
   video: HookVideo | null;
   canNotify: ((channelId: string) => Promise<boolean>) | null;
@@ -658,6 +663,105 @@ async function runCommand(
       fields: { status: 'started', channel: channelId },
       primary: `started ${channelId}`,
     };
+  }
+
+  if (cmd === 'improve') {
+    const goal = optionalString(args, 'goal', 2000)?.trim() || undefined;
+    const rawMode = optionalString(args, 'mode', 32)?.trim() || 'introspect';
+    if (rawMode !== 'introspect' && rawMode !== 'apply') {
+      throw new HttpError(400, 'mode must be introspect or apply');
+    }
+    const mode: ImproveMode = rawMode;
+    const repo = optionalString(args, 'repo', 200)?.trim() || undefined;
+    const pathPrefix = optionalString(args, 'path', 200)?.trim() || undefined;
+    const dialect = optionalString(args, 'dialect', 32)?.trim() || undefined;
+    if (!deps.improve) toolUnavailable(cmd);
+
+    const preflight = deps.improve.preflight(repo, mode);
+    if (preflight?.status === 'busy') throw new HttpError(409, 'busy');
+    if (preflight?.status === 'unconfigured') toolUnavailable(cmd);
+    if (preflight?.status === 'disallowed') {
+      throw new HookError(400, { error: 'repository not allowed', allowed: preflight.allowed });
+    }
+
+    const bot = askDeps.fleet.bots[0]!.name;
+    const channelId = channel ?? askDeps.fleet.integrations?.github?.eventsChannelId ?? '';
+    if (mode === 'apply') {
+      if (!channelId || !/^\d{17,20}$/.test(channelId)) {
+        throw new HttpError(400, 'channel is required for improve apply');
+      }
+      let reachable = false;
+      try {
+        reachable = deps.canNotify ? await deps.canNotify(channelId) : false;
+      } catch {}
+      if (!reachable) throw new HookError(400, { error: 'channel not reachable' });
+      if (!deps.openImproveThread) toolUnavailable(cmd);
+    }
+
+    const envelope: Envelope = {
+      id: `hook:improve:${randomUUID()}`,
+      bot,
+      guildId: null,
+      channelId: channelId || 'hook',
+      parentChannelId: channelId || 'hook',
+      threadId: null,
+      userId: 'hook',
+      userName: 'hook',
+      text: goal ?? 'introspect',
+      attachments: [],
+      hops: 0,
+    };
+
+    let result;
+    try {
+      result = await deps.improve.run(
+        {
+          ...(goal ? { goal } : {}),
+          ...(repo ? { repo } : {}),
+          mode,
+          ...(pathPrefix ? { pathPrefix } : {}),
+          ...(dialect ? { dialect } : {}),
+          username: 'hook',
+          channelId: channelId || 'hook',
+          envelope,
+        },
+        mode === 'apply'
+          ? (name, header, spec, mlir) => deps.openImproveThread!(channelId, name, header, spec, mlir)
+          : undefined,
+      );
+    } catch (error) {
+      return toolFailed(cmd, error);
+    }
+
+    if (result.status === 'ok') {
+      return {
+        status: 200,
+        fields: {
+          mode: result.mode,
+          repo: result.repo,
+          dahRoot: result.dahRoot,
+          stats: result.stats,
+          cycles: result.cycles,
+          taintFindings: result.taintFindings,
+          report: result.report,
+          mlir: result.mlir,
+        },
+        primary: result.report,
+      };
+    }
+    if (result.status === 'started') {
+      return {
+        status: 202,
+        fields: { status: 'started', channel: channelId },
+        primary: `started ${channelId}`,
+      };
+    }
+    if (result.status === 'busy') throw new HttpError(409, 'busy');
+    if (result.status === 'unconfigured') toolUnavailable(cmd);
+    if (result.status === 'disallowed') {
+      throw new HookError(400, { error: 'repository not allowed', allowed: result.allowed });
+    }
+    throw new HttpError(400, result.status === 'invalid' ? result.error : 'invalid improve request');
   }
 
   if (cmd === 'build') {
@@ -1490,6 +1594,7 @@ export async function handleHookRequest(
       'build',
       'event',
       'recurse',
+      'improve',
       'ensemble',
       'memory',
       'threads',
@@ -1503,7 +1608,13 @@ export async function handleHookRequest(
     throw new HttpError(400, 'unknown command');
   }
   const exclusive =
-    cmd === 'research' || cmd === 'recurse' || cmd === 'confirm' || cmd === 'rubric' || cmd === 'image' || cmd === 'video';
+    cmd === 'research' ||
+    cmd === 'recurse' ||
+    cmd === 'improve' ||
+    cmd === 'confirm' ||
+    cmd === 'rubric' ||
+    cmd === 'image' ||
+    cmd === 'video';
   const key = `hook:${cmd}`;
   if (exclusive && busy.has(key)) {
     sendJson(res, 409, { error: 'busy' });

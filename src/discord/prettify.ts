@@ -99,6 +99,7 @@ const BLOCK_DSLS: { lang: string; test: (block: string) => boolean }[] = [
   },
   { lang: 'xml', test: matches(/^<(?:\?xml|svg|math|!DOCTYPE|html)\b[\s\S]*>$/i) },
   { lang: 'prolog', test: matches(/^(?:[a-z]\w*\([^\n]*\)\s*(?::-[^\n]*)?\.(?:\n|$))+$/) },
+  { lang: 'mlir', test: matches(/^builtin\.module\b[^\n]*\{[\s\S]*\}\s*$/) },
   { lang: '', test: matches(/^(?:\[[\w-]+\]\s*)?[A-Z]{2,}\b[^\n{}]*\)\s*\{[\s\S]*\}\s*;?$/) },
 ];
 
