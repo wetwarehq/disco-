@@ -26,6 +26,7 @@ describe('COMMANDS', () => {
       'event',
       'emote',
       'news',
+      'investigate',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
@@ -152,7 +153,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(12);
+    expect(registrar.create).toHaveBeenCalledTimes(13);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -162,7 +163,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(12);
+    expect(create).toHaveBeenCalledTimes(13);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -212,7 +213,7 @@ describe('registerCommands', () => {
       ['old-recurse'],
       ['old-memory'],
     ]);
-    expect(create).toHaveBeenCalledTimes(12);
+    expect(create).toHaveBeenCalledTimes(13);
   });
 });
 

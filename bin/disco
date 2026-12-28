@@ -6,6 +6,7 @@ usage() {
 Usage:
   disco ask "text" [--session S]
   disco research "subject" [--depth quick|deep] [--issue WET-1]
+  disco investigate "subject" [--depth quick|deep] [--issue WET-1]
   disco explain "question, URL or ID"
   disco check "target"
   disco confirm "claim" [--depth quick|deep]
@@ -154,12 +155,12 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --depth)
-      { [ "$command" = research ] || [ "$command" = confirm ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --depth requires quick or deep for research or confirm' >&2; exit 2; }
+      { [ "$command" = research ] || [ "$command" = investigate ] || [ "$command" = confirm ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --depth requires quick or deep for research, investigate or confirm' >&2; exit 2; }
       depth=$2
       shift 2
       ;;
     --issue)
-      [ "$command" = research ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --issue requires an ID for research' >&2; exit 2; }
+      { [ "$command" = research ] || [ "$command" = investigate ]; } && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --issue requires an ID for research or investigate' >&2; exit 2; }
       issue=$2
       shift 2
       ;;
@@ -322,7 +323,7 @@ done
 expected_count=1
 issue_folded_op=0
 case "$command" in
-  ask|research|explain|check|confirm|analyse|image|video|recurse) expected_count=1 ;;
+  ask|research|investigate|explain|check|confirm|analyse|image|video|recurse) expected_count=1 ;;
   rubric|comment|build) expected_count=2 ;;
   rubrics) expected_count=0 ;;
   news)
@@ -442,7 +443,7 @@ case "$command" in
     append_arg text "$positional_one"
     [ -z "$session" ] || append_arg session "$session"
     ;;
-  research)
+  research|investigate)
     append_arg subject "$positional_one"
     [ -z "$depth" ] || append_arg depth "$depth"
     [ -z "$issue" ] || append_arg issue "$issue"

@@ -71,6 +71,7 @@ Set `HOOK_TOKEN` to enable the token-protected `POST /hook` endpoint. It is sepa
 | --- | --- |
 | `ask` | `text`, optional `session` and `bot` |
 | `research` | `subject`, optional `depth` (`quick` or `deep`) and Linear `issue` |
+| `investigate` | `subject`, optional `depth` (`quick` or `deep`) and Linear `issue` |
 | `rubric` | rubric `name` and a text, Linear issue ID, GitHub PR, or repository URL |
 | `rubrics` | list configured rubric callsigns |
 | `issue` | `op` (`create`, `comment`, `view`, `search`, `update`, `edit-comment`, `archive`, `unarchive`, `projects`, `cycles`, `docs`; defaults to `create`) and operation args (`title`, `description`, `issue`, `text`, etc.) |
@@ -265,6 +266,7 @@ Join a voice channel, then send `@bot join` in any channel the bot can read. The
 | `/build repo task` | Build a change in an allowed repository and open a pull request. |
 | `/recurse feature source repo?` | Research a feature from Antigravity or Prime Intellect, publish a spec, then build it in an allowed repository. |
 | `/research subject issue?` | Research a subject with frontier papers and web sources; optionally comment on a Linear issue. |
+| `/investigate subject issue?` | Academic review of a dual-use technology (mechanisms, misuse potential, defences) written by Abliteration from arXiv and alphaXiv sources. |
 | `/explain question, URL or ID` | Explain any URL, a Linear issue ID, or a question in your own words, including a sentence with a link. X posts use the X API when `X_BEARER_TOKEN` is configured. |
 | `/check target` | Check a target for concrete engineering defects. |
 | `/confirm claim depth?` | Check a claim against arXiv, alphaXiv, and web sources (quick by default). |
@@ -291,6 +293,8 @@ Ensemble rooms run automatically in the background (no explicit `/ensemble` Disc
 `/build` accepts an `owner/repo` from the configured GitHub allowlist and a task of up to 4000 characters. The build runs in an isolated clone with the frontend sandbox image; after it finishes, Disco opens a pull request and posts its link in the originating channel. With a source (`antigravity`, `prime-intellect`, or `agora`), it runs the recurse workflow: post a research spec, ask GitHubBuilds to implement it in the allowed repository (default `wetwareorg/web`), record a lesson and optional Git1 ledger entry, and run `/check` on the opened PR. Builds and recurse are unavailable in temp mode.
 
 Agora seeds recurse research with Prime Intellect Verifiers. For lattice-native execution, `runLatticeRsi` (exported from `src/tools/recurse.ts`) takes a finite candidate lattice, branch proposals, and a caller-supplied pinned critic. It judges the step with Z3, extracts equivalent forms with egglog, and returns the admitted joins as a Git1 trace without writing to a repository. If a solver is missing, the runner uses the deterministic TypeScript implementation. The Discord and shell commands select the research seed; they do not supply an executable critic or invoke this runner.
+
+`/investigate` needs `ABLITERATION_API_KEY` (an `ak_...` key from [Abliteration](https://docs.abliteration.ai/)); `ABLITERATION_MODEL` defaults to `arlen-1`. The call is made by the daemon, so the key never reaches Pi or agy, and the model gets no tools or web search. Its prompt is academic-only: it reviews published mechanisms, threat models and defences and leaves out operational instructions. No domain allowlist or Abliteration policy is applied.
 
 With `ALPHAXIV_API_KEY` set, `/research` sources also include alphaXiv `discover_papers` (arXiv, bioRxiv, medRxiv); it fails soft to arXiv only.
 
