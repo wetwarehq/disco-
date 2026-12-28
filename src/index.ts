@@ -11,7 +11,13 @@ import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { formatGuildEmojisContext, parseEmoteDirectives } from './discord/emote.js';
 import { createReplySummarizer } from './discord/reply-chain.js';
-import { stepForTask, stepFromOutput, type Telemeter, type TelemetryStep } from './discord/telemetry.js';
+import {
+  stepForTask,
+  stepFromOutput,
+  type Telemeter,
+  type TelemetryStep,
+  withThinkingReroll,
+} from './discord/telemetry.js';
 import { threadName } from './discord/thread-name.js';
 import { delegate, type Envelope } from './envelope.js';
 import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
@@ -541,6 +547,20 @@ async function deliver(job: Job, text: string, from: number, telemeter?: Telemet
 }
 
 async function answer(
+  e: Envelope,
+  r: Route,
+  opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
+): Promise<AnswerResult> {
+  if (!opts.onStatus) return answerInner(e, r, opts);
+  const reroll = withThinkingReroll(opts.onStatus);
+  try {
+    return await answerInner(e, r, { ...opts, onStatus: reroll.onStatus });
+  } finally {
+    reroll.stop();
+  }
+}
+
+async function answerInner(
   e: Envelope,
   r: Route,
   opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
