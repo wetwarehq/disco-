@@ -171,6 +171,9 @@ export interface Runtime {
   abliterationModel?: string;
   ledgerSigningKey?: string;
   xBearerToken?: string;
+  xOAuth2ClientId?: string;
+  xOAuth2ClientSecret?: string;
+  xOAuthTokenUrl?: string;
   hookToken?: string;
   rubricsIssue: string;
   klingApiKey?: string;
@@ -746,6 +749,9 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     abliterationModel: env.ABLITERATION_MODEL?.trim() || undefined,
     ledgerSigningKey: env.LEDGER_SIGNING_KEY,
     xBearerToken: env.X_BEARER_TOKEN,
+    xOAuth2ClientId: env.X_OAUTH2_CLIENT_ID?.trim() || undefined,
+    xOAuth2ClientSecret: env.X_OAUTH2_CLIENT_SECRET?.trim() || undefined,
+    xOAuthTokenUrl: env.X_OAUTH_TOKEN_URL?.trim() || undefined,
     hookToken: env.HOOK_TOKEN,
     rubricsIssue: env.RUBRICS_ISSUE ?? 'WET-198',
     klingApiKey: env.KLING_API_KEY,
