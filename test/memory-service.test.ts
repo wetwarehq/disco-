@@ -214,6 +214,29 @@ describe('MemoryService & ContextGate integration', () => {
     expect(prompt.user).toContain('# Recalled memory');
     expect(prompt.user).toContain('&lt;/turn-context');
 
+    const profile = svc.profile(['user:u1', 'channel:c1']);
+    const template = (profile.static[0] ?? profile.dynamic[0])!;
+    const node = (id: string, incoming: string[], outgoing: string[]) => ({
+      ...template,
+      vid: id,
+      memory: id,
+      relations: [
+        ...incoming.map((peerVid) => ({ label: 'extends' as const, direction: 'in' as const, peerVid })),
+        ...outgoing.map((peerVid) => ({ label: 'extends' as const, direction: 'out' as const, peerVid })),
+      ],
+    });
+    const profileSpy = vi.spyOn(svc, 'profile').mockReturnValueOnce({
+      ...profile,
+      static: [node('First', [], ['Second', 'Third']), node('Second', ['First'], ['Third']), node('Third', ['First', 'Second'], [])],
+      dynamic: [],
+    });
+    const reduced = await gate.prompt(baseEnv, route);
+    profileSpy.mockRestore();
+    expect(reduced.user).toContain('First → Second');
+    expect(reduced.user).toContain('Second → Third');
+    expect(reduced.user).not.toContain('First → Third');
+    expect(reduced.user).not.toContain('Second → First');
+
     // Ephemeral envelope skips memory recall
     const ephPrompt = await gate.prompt({ ...baseEnv, ephemeral: true }, route);
     expect(ephPrompt.user).not.toContain('# Recalled memory');

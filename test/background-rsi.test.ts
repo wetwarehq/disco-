@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BackgroundRsiService, type BackgroundRsiConfig, type BackgroundRsiDeps } from '../src/tools/background-rsi.js';
 import type { ImproveService, ImproveSnapshot } from '../src/tools/improve.js';
 import type { RecurseService } from '../src/tools/recurse.js';
+import { GitHubReader } from '../src/context/github.js';
 
 type ImprovePreflight = ReturnType<ImproveService['preflight']>;
 
@@ -106,6 +107,142 @@ async function makeService(
 }
 
 describe('BackgroundRsiService', () => {
+  it('records opened PR outcomes once and blocks new actions after a revert', async () => {
+    const fixture = await makeService(['a', 'b', 'c', 'd', 'e'], { config: { cooldownMinutes: 0, maxPrsPerDay: 10 } });
+    const prUrl = 'https://github.com/owner/repo/pull/123';
+    fixture.improve.run.mockImplementationOnce(async (request) => {
+      request.onPrOpened?.(prUrl);
+      return { status: 'started' };
+    });
+    const check = vi.fn<NonNullable<BackgroundRsiDeps['checkPrOutcome']>>()
+      .mockRejectedValueOnce(new Error('temporary API failure'))
+      .mockResolvedValue('reverted');
+    fixture.deps.checkPrOutcome = check;
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.service.recentOutcomeScore('owner/repo').total).toBe(0);
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(check.mock.calls).toEqual([[prUrl], [prUrl]]);
+      expect(fixture.improve.run).toHaveBeenCalledTimes(2);
+      expect(fixture.service.recentOutcomeScore('owner/repo')).toMatchObject({ total: 1, reverted: 1, score: -2 });
+      expect(fixture.service.status().decision).toBe('blocked');
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('resumes autonomous actions when a previously failing PR no longer fails CI', async () => {
+    const fixture = await makeService(['a', 'b', 'c', 'd', 'e', 'f', 'g'], {
+      config: { cooldownMinutes: 0, maxPrsPerDay: 10 },
+    });
+    const repo = 'owner/repo';
+    const recovered = `https://github.com/${repo}/pull/1`;
+    const failing = `https://github.com/${repo}/pull/2`;
+    fixture.improve.run
+      .mockImplementationOnce(async (request) => {
+        request.onPrOpened?.(recovered);
+        return { status: 'started' };
+      })
+      .mockImplementationOnce(async (request) => {
+        request.onPrOpened?.(failing);
+        return { status: 'started' };
+      });
+    let ci: 'failing' | 'unavailable' | 'passing' = 'failing';
+    fixture.deps.checkPrOutcome = async (prUrl) => {
+      if (prUrl === recovered) {
+        if (ci === 'unavailable') throw new Error('GitHub unavailable');
+        if (ci === 'passing') return null;
+      }
+      return 'ci_failed';
+    };
+    try {
+      for (let i = 0; i < 5; i += 1) await fixture.service.tick();
+      fixture.service.recordOutcome({ repo, prUrl: recovered, status: 'ci_failed', goal: 'Repeated CI failure' });
+      expect(fixture.service.recentOutcomeScore(repo)).toMatchObject({ ciFailed: 2, score: -2 });
+      expect(fixture.service.status().decision).toBe('blocked');
+      ci = 'unavailable';
+      await fixture.service.tick();
+      expect(fixture.service.recentOutcomeScore(repo)).toMatchObject({ ciFailed: 2, score: -2 });
+      ci = 'passing';
+      await fixture.service.tick();
+      expect(fixture.service.recentOutcomeScore(repo)).toMatchObject({ ciFailed: 1, score: -1 });
+      expect(fixture.service.status().decision).toBe('apply');
+      expect(fixture.improve.run).toHaveBeenCalledTimes(3);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('polls older open and merged PRs despite newer terminal outcomes', async () => {
+    let now = 0;
+    const fixture = await makeService(Array.from({ length: 15 }, (_, i) => `root-${i}`), {
+      config: { cooldownMinutes: 0, maxPrsPerDay: 20 },
+      now: () => ++now,
+    });
+    const repo = 'owner/repo';
+    const prUrl = (number: number) => `https://github.com/${repo}/pull/${number}`;
+    let opened = 0;
+    fixture.improve.run.mockImplementation(async (request) => {
+      request.onPrOpened?.(prUrl(++opened));
+      return { status: 'started' };
+    });
+    try {
+      for (let i = 0; i < 14; i += 1) await fixture.service.tick();
+      expect(opened).toBe(12);
+      fixture.service.recordOutcome({ repo, prUrl: prUrl(2), status: 'merged', goal: 'Audit' });
+      for (let number = 3; number <= 12; number += 1) {
+        fixture.service.recordOutcome({
+          repo, prUrl: prUrl(number), status: number % 2 === 0 ? 'closed' : 'reverted', goal: 'Audit',
+        });
+      }
+      const check = vi.fn<NonNullable<BackgroundRsiDeps['checkPrOutcome']>>()
+        .mockResolvedValueOnce('merged')
+        .mockResolvedValueOnce(null);
+      fixture.deps.checkPrOutcome = check;
+      await fixture.service.tick();
+      expect(check.mock.calls).toEqual([[prUrl(2)], [prUrl(1)]]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('reads GitHub CI failures and canonical reverts', async () => {
+    const sha = 'a'.repeat(40);
+    const fetchFn = vi.fn<typeof fetch>(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/pulls/1')) return Response.json({ state: 'open', head: { sha } });
+      if (path.endsWith('/pulls/2')) return Response.json({ merged: true, merge_commit_sha: sha });
+      if (path.endsWith('/pulls/3')) return Response.json({ state: 'closed' });
+      if (path.endsWith('/status')) return Response.json({ state: 'pending' });
+      if (path.endsWith('/check-runs')) return Response.json({ check_runs: [{ conclusion: 'failure' }] });
+      if (path === '/search/commits') return Response.json({ items: [{ commit: { message: `Revert change\n\nThis reverts commit ${sha}.` } }] });
+      throw new Error(`unexpected request ${path}`);
+    });
+    const reader = new GitHubReader('test-token', fetchFn);
+    const url = 'https://github.com/owner/repo/pull/';
+    await expect(reader.checkPrOutcome(`${url}1`)).resolves.toBe('ci_failed');
+    await expect(reader.checkPrOutcome(`${url}2`)).resolves.toBe('reverted');
+    await expect(reader.checkPrOutcome(`${url}3`)).resolves.toBe('closed');
+    await expect(reader.checkPrOutcome('https://example.com/owner/repo/pull/3')).resolves.toBeNull();
+  });
+
+  it.each([
+    [', reversing changes made to the parent.', 'reverted'],
+    ['0.', 'merged'],
+  ])('matches a merge revert only at the SHA boundary: %s', async (suffix, expected) => {
+    const sha = 'a'.repeat(40);
+    const reader = new GitHubReader('test-token', async (url) => {
+      if (new URL(String(url)).pathname === '/search/commits') {
+        return Response.json({ items: [{ commit: { message: `Revert change\n\nThis reverts commit ${sha}${suffix}` } }] });
+      }
+      return Response.json({ merged: true, merge_commit_sha: sha });
+    });
+    await expect(reader.checkPrOutcome('https://github.com/owner/repo/pull/2')).resolves.toBe(expected);
+  });
+
   it.each([
     ['apply', ['a', 'b'], true, true],
     ['recurse', ['a', 'a'], false, false],

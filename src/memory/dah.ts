@@ -484,6 +484,7 @@ export function hasseReduceMemoryRelations(memories: readonly MemoryView[]): Has
   for (const m of memories) {
     for (const rel of m.relations) {
       if (
+        rel.direction === 'out' &&
         (rel.label === 'extends' || rel.label === 'derives' || rel.label === 'updates') &&
         nodeSet.has(rel.peerVid) &&
         m.vid !== rel.peerVid

@@ -28,4 +28,47 @@ export class GitHubReader {
     if (etag) this.cache.set(key, { etag, text });
     return text;
   }
+
+  async checkPrOutcome(prUrl: string): Promise<'merged' | 'reverted' | 'closed' | 'ci_failed' | null> {
+    const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/.exec(prUrl);
+    if (!match) return null;
+    const [, repo, number] = match;
+    const signal = AbortSignal.timeout(10_000);
+    const get = async (path: string) => {
+      const response = await this.fetchFn(`https://api.github.com${path}`, {
+        headers: {
+          accept: 'application/vnd.github+json',
+          'user-agent': 'wetware-disco',
+          ...(this.token ? { authorization: `Bearer ${this.token}` } : {}),
+        },
+        signal,
+        redirect: 'error',
+      });
+      if (!response.ok) throw new Error(`GitHub PR outcome API ${response.status}`);
+      return response.json();
+    };
+    const pr = await get(`/repos/${repo}/pulls/${number}`);
+    const isSha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value);
+    if (pr.merged === true) {
+      if (!isSha(pr.merge_commit_sha)) return 'merged';
+      const marker = new RegExp(`^This reverts commit ${pr.merge_commit_sha}[.,]`, 'm');
+      const query = encodeURIComponent(`repo:${repo} "${pr.merge_commit_sha}"`);
+      const matches = await get(`/search/commits?q=${query}`);
+      return matches.items?.some((item: { commit?: { message?: string } }) =>
+        marker.test(item.commit?.message ?? '')) ? 'reverted' : 'merged';
+    }
+    if (pr.state === 'closed') return 'closed';
+    if (pr.state !== 'open' || !isSha(pr.head?.sha)) return null;
+    const commit = `/repos/${repo}/commits/${pr.head.sha}`;
+    const [status, checks] = await Promise.all([
+      get(`${commit}/status`),
+      get(`${commit}/check-runs?filter=latest&per_page=100`),
+    ]);
+    if (status.state === 'failure' || status.state === 'error' ||
+      checks.check_runs?.some((run: { conclusion?: string }) =>
+        run.conclusion === 'failure' || run.conclusion === 'timed_out' || run.conclusion === 'startup_failure')) {
+      return 'ci_failed';
+    }
+    return null;
+  }
 }

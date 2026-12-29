@@ -98,6 +98,7 @@ export class ContextGate {
           userId: e.userId,
           channelId: e.channelId,
           query: e.text,
+          includeRelations: true,
         });
       } catch (error) {
         console.warn('context recall degraded', { source: 'memory', errorType: error instanceof Error ? error.name : typeof error });
