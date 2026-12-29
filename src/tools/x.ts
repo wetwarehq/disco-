@@ -490,7 +490,7 @@ export class XClient {
     const maxResults = Math.min(Math.max(Math.trunc(limit) || 5, 1), 20);
     const payload = await this.request<XDmListResponse>(
       'GET',
-      `/dm_events?max_results=${maxResults}&dm_event.fields=id,text,sender_id,created_at,dm_conversation_id&expansions=sender_id&user.fields=username`,
+      `/dm_events?event_types=MessageCreate&max_results=${maxResults}&dm_event.fields=id,text,sender_id,created_at,dm_conversation_id&expansions=sender_id&user.fields=username`,
     );
     const users = Array.isArray(payload?.includes?.users) ? payload.includes.users : [];
     return (payload?.data ?? []).map((event) => {
