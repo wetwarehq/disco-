@@ -134,6 +134,48 @@ describe('BackgroundRsiService', () => {
     }
   });
 
+  it('resumes autonomous actions when a previously failing PR no longer fails CI', async () => {
+    const fixture = await makeService(['a', 'b', 'c', 'd', 'e', 'f', 'g'], {
+      config: { cooldownMinutes: 0, maxPrsPerDay: 10 },
+    });
+    const repo = 'owner/repo';
+    const recovered = `https://github.com/${repo}/pull/1`;
+    const failing = `https://github.com/${repo}/pull/2`;
+    fixture.improve.run
+      .mockImplementationOnce(async (request) => {
+        request.onPrOpened?.(recovered);
+        return { status: 'started' };
+      })
+      .mockImplementationOnce(async (request) => {
+        request.onPrOpened?.(failing);
+        return { status: 'started' };
+      });
+    let ci: 'failing' | 'unavailable' | 'passing' = 'failing';
+    fixture.deps.checkPrOutcome = async (prUrl) => {
+      if (prUrl === recovered) {
+        if (ci === 'unavailable') throw new Error('GitHub unavailable');
+        if (ci === 'passing') return null;
+      }
+      return 'ci_failed';
+    };
+    try {
+      for (let i = 0; i < 5; i += 1) await fixture.service.tick();
+      fixture.service.recordOutcome({ repo, prUrl: recovered, status: 'ci_failed', goal: 'Repeated CI failure' });
+      expect(fixture.service.recentOutcomeScore(repo)).toMatchObject({ ciFailed: 2, score: -2 });
+      expect(fixture.service.status().decision).toBe('blocked');
+      ci = 'unavailable';
+      await fixture.service.tick();
+      expect(fixture.service.recentOutcomeScore(repo)).toMatchObject({ ciFailed: 2, score: -2 });
+      ci = 'passing';
+      await fixture.service.tick();
+      expect(fixture.service.recentOutcomeScore(repo)).toMatchObject({ ciFailed: 1, score: -1 });
+      expect(fixture.service.status().decision).toBe('apply');
+      expect(fixture.improve.run).toHaveBeenCalledTimes(3);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('reads GitHub CI failures and canonical reverts', async () => {
     const sha = 'a'.repeat(40);
     const fetchFn = vi.fn<typeof fetch>(async (url) => {

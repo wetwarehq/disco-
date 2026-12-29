@@ -353,7 +353,11 @@ export class BackgroundRsiService {
       const prUrl = String(row.pr_url);
       try {
         const status = await check(prUrl);
-        if (status !== null && status !== row.status) this.recordOutcome({ repo, prUrl, status, goal: String(row.goal) });
+        if (status === null && row.status === 'ci_failed') {
+          this.db.prepare("DELETE FROM outcomes WHERE repo = ? AND pr_url = ? AND status = 'ci_failed'").run(repo, prUrl);
+        } else if (status !== null && status !== row.status) {
+          this.recordOutcome({ repo, prUrl, status, goal: String(row.goal) });
+        }
       } catch (error) {
         this.deps.log?.('background RSI outcome check failed', {
           repo, prUrl, errorType: error instanceof Error ? error.name : typeof error,
