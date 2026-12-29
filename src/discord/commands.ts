@@ -1,5 +1,6 @@
 import { SlashCommandBuilder, type ApplicationCommandDataResolvable } from 'discord.js';
 import type { Envelope } from '../envelope.js';
+import type { Task } from '../router/task.js';
 import type { ImageStyle } from '../tools/image.js';
 import type { VideoStyle } from '../tools/video.js';
 
@@ -306,6 +307,13 @@ export const COMMANDS = [
           { name: 'deep', value: 'deep' },
         ),
     ),
+  new SlashCommandBuilder()
+    .setName('simulate')
+    .setDescription('Run a simulation or interactive app turn')
+    .addStringOption((option) =>
+      option.setName('prompt').setDescription('What should Disco simulate or build?').setRequired(true),
+    )
+    .addAttachmentOption((option) => option.setName('image').setDescription('An optional image for context')),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(commands: {
@@ -403,6 +411,7 @@ export function slashEnvelope(
     userId: string;
     userName: string;
     prompt: string;
+    task?: Task;
     attachment?: { name: string; url: string; contentType?: string };
   },
 ): Envelope {
@@ -416,6 +425,7 @@ export function slashEnvelope(
     userId: interaction.userId,
     userName: interaction.userName,
     text: interaction.prompt,
+    ...(interaction.task ? { task: interaction.task } : {}),
     attachments: interaction.attachment
       ? [
           {

@@ -762,6 +762,39 @@ describe('/ask permissions', () => {
     );
   });
 
+  it('boxes slash /simulate envelopes to the simulation task', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const interaction = {
+      commandName: 'simulate',
+      id: 'sim-1',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: () => true },
+      channel: { isThread: () => false },
+      options: { getString: () => 'double pendulum in WebGL', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ChatInputCommandInteraction;
+    const handleChatInput = (
+      client as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput.bind(client);
+
+    await handleChatInput(interaction);
+
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        guildId: 'guild-1',
+        channelId: 'channel-1',
+        text: 'double pendulum in WebGL',
+        task: 'simulation',
+      }),
+      true,
+    );
+  });
+
   it('parses slash /ask URLs before enqueueing and sends a Markdown follow-up', async () => {
     const onMessage = vi.fn();
     client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);

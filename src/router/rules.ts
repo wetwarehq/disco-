@@ -31,9 +31,11 @@ export function route(e: Envelope, fleet: FleetConfig, mentioned: boolean): Rout
   const isDm = e.guildId === null;
   if (!binding && !mentioned && !isDm && e.hops === 0) return null;
   if (binding && !binding.always && !mentioned && e.hops === 0) return null;
-  const rawTask = persona?.task ?? taskOf(e.text);
+  const rawTask = e.task ?? persona?.task ?? taskOf(e.text);
   const task =
-    e.ephemeral && !persona && (rawTask === 'simulation' || rawTask === 'representation') ? 'conversation' : rawTask;
+    e.ephemeral && !persona && !e.task && (rawTask === 'simulation' || rawTask === 'representation')
+      ? 'conversation'
+      : rawTask;
   const pinnedModel = binding?.model ?? persona?.model ?? bot.model;
   const model = pinnedModel ?? bot.models?.[task] ?? fleet.defaults.models?.[task] ?? fleet.defaults.model;
   const pinnedEffort = [binding?.effort, persona?.effort, bot.effort, fleet.defaults.effort].find(

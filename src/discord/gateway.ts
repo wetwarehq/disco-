@@ -2444,7 +2444,7 @@ export class BotClient {
       return;
     }
 
-    if (interaction.commandName === 'ask') {
+    if (interaction.commandName === 'ask' || interaction.commandName === 'simulate') {
       const thread = interaction.channel?.isThread() ? interaction.channel : null;
       const sendPermission = thread
         ? PermissionFlagsBits.SendMessagesInThreads
@@ -2494,6 +2494,7 @@ export class BotClient {
           userId: interaction.user.id,
           userName: interaction.user.username,
           prompt,
+          ...(interaction.commandName === 'simulate' ? { task: 'simulation' as const } : {}),
           ...(attachment
             ? {
                 attachment: {
