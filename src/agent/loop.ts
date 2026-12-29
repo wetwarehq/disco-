@@ -69,24 +69,21 @@ const COMPACT_SUMMARY_CHARS = 240;
 
 function compactTurnMessages(messages: Record<string, unknown>[]): void {
   // Layout: [system, initial user, ...turn groups]. Each turn group starts at an assistant message.
+  // Compact older tool results in-place so untrusted output stays in role='tool' and assistant
+  // tool_calls keep their file paths / URLs paired by tool_call_id.
   const groupStarts: number[] = [];
   for (let i = 2; i < messages.length; i += 1) {
     if (messages[i]?.role === 'assistant') groupStarts.push(i);
   }
   if (groupStarts.length <= COMPACT_KEEP_RECENT_GROUPS) return;
   const cutIndex = groupStarts[groupStarts.length - COMPACT_KEEP_RECENT_GROUPS]!;
-  const older = messages.slice(2, cutIndex);
-  const lines: string[] = [];
-  for (const msg of older) {
-    if (msg.role === 'tool' && typeof msg.content === 'string') {
+  for (let i = 2; i < cutIndex; i += 1) {
+    const msg = messages[i];
+    if (msg?.role === 'tool' && typeof msg.content === 'string' && msg.content.length > COMPACT_SUMMARY_CHARS) {
       const snippet = msg.content.replace(/\s+/g, ' ').trim().slice(0, COMPACT_SUMMARY_CHARS);
-      if (snippet) lines.push(`- tool: ${snippet}`);
-    } else if (msg.role === 'user' && typeof msg.content === 'string' && msg.content.startsWith('[compacted turns]')) {
-      lines.push(msg.content);
+      msg.content = `[compacted] ${snippet}…`;
     }
   }
-  const summary = `[compacted turns] (${groupStarts.length - COMPACT_KEEP_RECENT_GROUPS} earlier step(s))\n${lines.slice(-12).join('\n')}`;
-  messages.splice(2, cutIndex - 2, { role: 'user', content: summary });
 }
 
 export async function runAgentLoop(loop: AgentLoop): Promise<AgentLoopResult> {
