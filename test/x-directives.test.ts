@@ -52,6 +52,7 @@ describe('x helpers', () => {
   it('resolves post IDs from raw numeric IDs and x.com / twitter.com URLs', () => {
     expect(resolveXPostId('2138013099051438223')).toBe('2138013099051438223');
     expect(resolveXPostId('https://x.com/wetwarehq/status/2138013099051438223')).toBe('2138013099051438223');
+    expect(resolveXPostId('https://x.com/i/web/status/2138013099051438223')).toBe('2138013099051438223');
     expect(resolveXPostId('https://twitter.com/wetwarehq/status/2138013099051438223?s=20')).toBe('2138013099051438223');
     expect(resolveXPostId('not-a-post')).toBeNull();
   });

@@ -123,6 +123,8 @@ export function parseXStatusUrl(input: string): { user: string; id: string } | n
   ) {
     return null;
   }
+  const webMatch = /^\/i\/web\/status\/(\d+)(?:\/.*)?$/.exec(url.pathname);
+  if (webMatch) return { user: 'i', id: webMatch[1]! };
   const match = /^\/([^/]+)\/status\/(\d+)(?:\/.*)?$/.exec(url.pathname);
   if (!match) return null;
   let user: string;
