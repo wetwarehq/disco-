@@ -368,11 +368,17 @@ const recurseEngineeringModel = fleet.integrations?.recurse?.engineeringModel ??
 const notifyLinearNoticeboard =
   linearClient && fleet.defaults.linearTeam
     ? async (title: string, description: string) => {
-        await linearClient.createIssue({
-          teamKey: fleet.defaults.linearTeam!,
-          title,
-          description,
-        });
+        void linearClient
+          .createIssue({
+            teamKey: fleet.defaults.linearTeam!,
+            title,
+            description,
+          })
+          .catch((error) =>
+            log('linear noticeboard failed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
       }
     : undefined;
 const recurseRunner =
