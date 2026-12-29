@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { prettify } from '../src/discord/prettify.js';
 import type { Envelope } from '../src/envelope.js';
 import { parseFleet, type FleetConfig } from '../src/fleet/config.js';
+import { compilePins } from '../src/lattice/core.js';
 import { handleHookRequest, type HookDeps } from '../src/http/hook.js';
 import { HttpError, sendJson } from '../src/http/shared.js';
 import { ImproveService, type ImproveIntrospectResult } from '../src/tools/improve.js';
@@ -40,6 +41,14 @@ function makeBuildsStub(allowed: string[] = ['wetwarehq/disco-']) {
 }
 
 describe('ImproveService', () => {
+  it('loads fleet pins and rejects malformed rules', () => {
+    const bots = [{ name: 'disco', tokenEnv: 'TOKEN', role: 'assistant' }];
+    const pin = { id: 'no-read', source: 'human', description: 'Disable file reads', forbidTool: 'read' };
+    expect(parseFleet({ bots }).pins).toBeUndefined();
+    expect(compilePins(parseFleet({ bots, pins: [pin] }).pins ?? [])[0]?.check({ tool: 'read' })).toBe(false);
+    expect(() => parseFleet({ bots, pins: [{ ...pin, forbidTool: undefined }] })).toThrow('invalid pin');
+  });
+
   it('preflights introspect against allowedRepos and blocks apply in temp mode', async () => {
     const builds = makeBuildsStub(['wetwarehq/disco-']);
     const service = new ImproveService({
@@ -121,7 +130,7 @@ ${Array.from({ length: 50 }, () => '  const value = 1;').join('\n')}
     }
   });
 
-  it('keeps beforeCommit regression checks on coarse findings', async () => {
+  it.each([true, false])('checks finite admission before committing (regression=%s)', async (regression) => {
     const dir = await mkdtemp(join(tmpdir(), 'disco-improve-coarse-gate-'));
     try {
       await mkdir(join(dir, 'src'), { recursive: true });
@@ -134,14 +143,15 @@ export function run() { return execFile('echo', ['safe']); }
         _opts: { token?: string; workDir: string; timeoutMs?: number },
         fn: (root: string, context: RepoGitContext) => Promise<T>,
       ) => fn(dir, { env: {} });
+      const replies: string[] = [];
       const builds = {
         ...makeBuildsStub(),
         reserve: () => ({ status: 'reserved' as const, reservation: Symbol('reservation') }),
         start: async (request: BuildRequest) => {
-          await writeFile(join(dir, 'src/new.ts'), `import { execFile } from 'node:child_process';
+          await writeFile(join(dir, 'src/new.ts'), regression ? `import { execFile } from 'node:child_process';
 export function input(req: { body: string }) { return req.body; }
 export function run() { return execFile('echo', ['safe']); }
-`);
+` : 'export const safe = 1;');
           await request.beforeCommit?.(dir, ['src/new.ts'], async () => null);
           return { status: 'started' as const };
         },
@@ -149,22 +159,32 @@ export function run() { return execFile('echo', ['safe']); }
       const service = new ImproveService({
         apiKey: 'test-key',
         researchModel: 'test/model',
+        pins: compilePins([{ id: 'no-list', source: 'human', description: 'Block directory listing', forbidTool: 'list_files' }]),
         conversationModel: 'test/model',
         builds,
         checkout,
-        fetchFn: (async () => new Response(JSON.stringify({
-          choices: [{ message: { content: 'minimal spec' } }],
-          usage: { cost: 0 },
-        }), { headers: { 'content-type': 'application/json' } })) as typeof fetch,
+        fetchFn: async (_url, init) => {
+          replies.push(String(init?.body));
+          const message = replies.length === 1
+            ? { tool_calls: [{ id: 'call1', type: 'function', function: { name: 'list_files', arguments: '{}' } }] }
+            : { content: 'minimal spec' };
+          return Response.json({ choices: [{ message }], usage: { cost: 0 } });
+        },
       });
-      await expect(service.run({
+      const result = service.run({
         mode: 'apply',
         username: 'tester',
         channelId: '222',
         envelope,
-      }, async () => ({ channelId: '999', send: async () => {} }))).rejects.toThrow(
-        /lattice regression blocked commit: 0 new cycle\(s\), 1 new high-severity taint finding\(s\)/,
-      );
+      }, async () => ({ channelId: '999', send: async () => {} }));
+      if (regression) {
+        await expect(result).rejects.toThrow(
+          /lattice regression blocked commit: 0 new cycle\(s\), 1 new high-severity taint finding\(s\)/,
+        );
+      } else {
+        await expect(result).resolves.toEqual({ status: 'started' });
+      }
+      expect(replies[1]).toContain('blocked by pin: no-list');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

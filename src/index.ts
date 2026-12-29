@@ -29,7 +29,9 @@ import { EnsembleManager, ensembleTurnContext } from './ensemble/rooms.js';
 import { createWorkspaceProvider } from './ensemble/workspace.js';
 import { MemoryService } from './memory/index.js';
 import { loadFleet, loadRuntime } from './fleet/config.js';
+import { compilePins } from './lattice/core.js';
 import { ContextGate } from './fleet/worker.js';
+import { GitHubReader } from './context/github.js';
 import { ThreadSheafService } from './sheaf/index.js';
 import { SheafStore } from './sheaf/store.js';
 import { resolveFeeds, UpdateLoopService } from './updates/index.js';
@@ -90,6 +92,7 @@ import { BackgroundRsiService } from './tools/background-rsi.js';
 await applyKeystore(process.env);
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
+const rsiPins = compilePins(fleet.pins ?? []);
 mkdirSync(rt.dataDir, { recursive: true });
 cleanEphemeralDirs(rt.dataDir);
 const queue = new Queue(join(rt.dataDir, 'disco.db'));
@@ -388,6 +391,7 @@ const recurseRunner =
         apiKey: rt.openrouterApiKey,
         ledgerSigningKey: rt.ledgerSigningKey,
         researchModel: recurseResearchModel,
+        pins: rsiPins,
         engineeringModel: recurseEngineeringModel,
         conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
         alphaxivApiKey: rt.alphaxivApiKey,
@@ -404,6 +408,7 @@ const improveRunner = new ImproveService({
   githubToken: rt.githubToken,
   apiKey: rt.openrouterApiKey,
   researchModel: rsiResearchModel,
+  pins: rsiPins,
   engineeringModel: rsiEngineeringModel,
   conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
   ...(fleet.integrations?.improve?.defaultRepo ? { defaultRepo: fleet.integrations.improve.defaultRepo } : {}),
@@ -627,6 +632,7 @@ const bots = new Map(
     return [b.name, bot] as const;
   }),
 );
+const rsiGitHub = rt.githubToken ? new GitHubReader(rt.githubToken) : null;
 const backgroundRsi = new BackgroundRsiService({
   improve: improveRunner,
   recurse: recurseRunner,
@@ -637,6 +643,7 @@ const backgroundRsi = new BackgroundRsiService({
   channelId: fleet.integrations?.github?.eventsChannelId,
   botName: firstBotName,
   dbPath: join(rt.dataDir, 'rsi.db'),
+  ...(rsiGitHub ? { checkPrOutcome: (prUrl: string) => rsiGitHub.checkPrOutcome(prUrl) } : {}),
   config: {
     enabled: fleet.integrations?.improve?.enabled ?? true,
     repos: fleet.integrations?.improve?.repos,

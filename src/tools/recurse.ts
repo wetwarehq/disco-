@@ -2,7 +2,7 @@ import { createPublicKey, randomBytes } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
-import { runAgentLoop, untrusted } from '../agent/loop.js';
+import { runAgentLoop, untrusted, type AgentLoop } from '../agent/loop.js';
 import { GitHubReader } from '../context/github.js';
 import { loadSpecbase, routeIndex, selectNodes } from '../context/specbase.js';
 import { chunk } from '../discord/chunk.js';
@@ -75,6 +75,7 @@ export interface RecurseDeps {
   apiKey: string;
   ledgerSigningKey?: string;
   researchModel: string;
+  pins?: AgentLoop['pins'];
   engineeringModel?: string;
   conversationModel: string;
   alphaxivApiKey?: string;
@@ -96,6 +97,7 @@ export interface RecurseRequest {
   channelId: string;
   envelope: Envelope;
   tempMode?: boolean;
+  onPrOpened?: (prUrl: string) => void;
 }
 
 export type RecurseResult =
@@ -688,6 +690,7 @@ export class RecurseService {
       const result = await runAgentLoop({
         apiKey: this.deps.apiKey,
         model: this.deps.researchModel,
+        pins: this.deps.pins,
         instructions,
         input,
         tools,
@@ -817,6 +820,7 @@ export class RecurseService {
         },
         prBody: () => ledgerNote,
         onOpened: async (prUrl) => {
+          request.onPrOpened?.(prUrl);
           if (this.deps.notifyLinear) {
             try {
               await this.deps.notifyLinear(

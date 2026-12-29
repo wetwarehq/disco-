@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Envelope } from '../src/envelope.js';
+import { compilePins } from '../src/lattice/core.js';
 import { blake3 } from '../src/ledger/blake3.js';
 import { join as joinGraph, parseRecord } from '../src/ledger/git1.js';
 import { verifySignature } from '../src/ledger/sign.js';
@@ -347,11 +348,19 @@ describe('RecurseService', () => {
     await symlink('../README.md', join(tree, 'docs', 'link'));
     const spec = '# Skills\n\n## Sources\nhttps://antigravity.google/docs\n';
     let chatCalls = 0;
-    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+    let researchTranscript = '';
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === 'https://openrouter.ai/api/v1/chat/completions') {
         chatCalls += 1;
+        if (chatCalls === 1) {
+          return Response.json({
+            choices: [{ message: { tool_calls: [{ id: 'call1', type: 'function', function: { name: 'search_papers', arguments: '{"query":"skills"}' } }] } }],
+            usage: { cost: 0.02 },
+          });
+        }
+        if (chatCalls === 2) researchTranscript = String(init?.body);
         return Response.json({
-          choices: [{ message: { content: chatCalls === 1 ? spec : 'Keep the staged symlink content.' } }],
+          choices: [{ message: { content: chatCalls === 2 ? spec : 'Keep the staged symlink content.' } }],
           usage: { cost: 0.02 },
         });
       }
@@ -373,6 +382,7 @@ describe('RecurseService', () => {
       githubToken: 'github-token',
       ledgerSigningKey: testSigningKey,
       researchModel: 'test/model',
+      pins: compilePins([{ id: 'no-search', source: 'human', description: 'Block search', forbidTool: 'search_papers' }]),
       conversationModel: 'test/model',
       builds: {
         preflight: () => null,
@@ -399,6 +409,7 @@ describe('RecurseService', () => {
     ).resolves.toEqual({ status: 'started' });
 
     expect(readStaged).toHaveBeenCalledOnce();
+    expect(researchTranscript).toContain('blocked by pin: no-search');
     expect(artifactPaths).toContain('skills/recurse.md');
     expect(artifactPaths.some((path) => path.endsWith('.git1.txt'))).toBe(true);
     expect(await readFile(join(tree, 'skills', 'recurse.md'), 'utf8')).toContain(

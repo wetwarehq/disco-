@@ -6,6 +6,7 @@ import type { SheafConfig } from '../sheaf/types.js';
 import { feedLabel, type UpdatesConfig } from '../updates/types.js';
 import type { EnsembleConfig } from '../ensemble/types.js';
 import type { MemoryConfig } from '../memory/types.js';
+import type { SerializedPin } from '../lattice/core.js';
 import type { TasteConfig } from '../taste/index.js';
 import { EFFORTS, type Effort } from '../router/effort.js';
 import type { Task } from '../router/task.js';
@@ -124,6 +125,7 @@ export interface RecurseIntegrationConfig {
 
 export interface FleetConfig {
   bots: BotConfig[];
+  pins?: SerializedPin[];
   integrations?: {
     specOwners?: string[];
     linear?: { eventsChannelId?: string; users?: Record<string, string> };
@@ -215,6 +217,7 @@ export function parseFleet(raw: unknown): FleetConfig {
   const r = raw as FleetInput;
   const inputBots = r.bots;
   if (!Array.isArray(inputBots) || inputBots.length === 0) throw new Error('fleet: "bots" must be a non-empty array');
+  validatePins(r.pins);
   if (r.integrations !== undefined && (!r.integrations || typeof r.integrations !== 'object' || Array.isArray(r.integrations))) {
     throw new Error('fleet: "integrations" must be an object');
   }
@@ -642,6 +645,7 @@ export function parseFleet(raw: unknown): FleetConfig {
   const configuredModels = normalizeModels(r.defaults?.models);
   return {
     bots,
+    ...(r.pins === undefined ? {} : { pins: r.pins }),
     integrations,
     defaults: {
       model: r.defaults?.model ?? 'openrouter/prime-intellect/intellect-4',
@@ -674,6 +678,24 @@ export function parseFleet(raw: unknown): FleetConfig {
 
 export function loadFleet(path: string): FleetConfig {
   return parseFleet(JSON.parse(readFileSync(path, 'utf8')));
+}
+
+function validatePins(value: unknown): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) throw new Error('fleet: "pins" must be an array');
+  for (const [index, pin] of value.entries()) {
+    const nonempty = (text: unknown) => typeof text === 'string' && text.trim().length > 0;
+    if (
+      !pin || typeof pin !== 'object' || Array.isArray(pin) ||
+      !nonempty(pin.id) || !nonempty(pin.description) ||
+      (pin.source !== 'human' && pin.source !== 'system') ||
+      (pin.forbidSubstring !== undefined && !nonempty(pin.forbidSubstring)) ||
+      (pin.forbidTool !== undefined && !nonempty(pin.forbidTool)) ||
+      (pin.forbidSubstring === undefined && pin.forbidTool === undefined)
+    ) {
+      throw new Error(`fleet: invalid pin at "pins[${index}]"`);
+    }
+  }
 }
 
 function isGitHubLogin(value: unknown): value is string {

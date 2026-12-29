@@ -175,7 +175,7 @@ it('Hasse-reduces memory DAH relation edges and wraps memories in LatticeValue',
   const mk = (vid: string, peers: string[]) =>
     ({
       vid,
-      relations: peers.map((peerVid) => ({ label: 'extends', peerVid })),
+      relations: peers.map((peerVid) => ({ label: 'extends', direction: 'out', peerVid })),
     }) as unknown as Parameters<typeof hasseReduceMemoryRelations>[0][number];
   const memories = [mk('m1', ['m2', 'm3']), mk('m2', ['m3']), mk('m3', [])];
   const reduced = hasseReduceMemoryRelations(memories);

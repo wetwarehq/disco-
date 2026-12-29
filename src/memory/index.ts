@@ -3,6 +3,7 @@ import { blake3 } from '../ledger/blake3.js';
 import { vid, type Digest, type Ref, type Vertex } from '../ledger/git1.js';
 import {
   buildMemoryDah,
+  hasseReduceMemoryRelations,
   makeDocumentVertex,
   makeHyperedge,
   makeTombstoneVertex,
@@ -11,6 +12,7 @@ import {
   projectProfile,
   refFromHex,
   relatedMemories,
+  toMemoryLatticeValue,
   type MemoryDahStepResult,
 } from './dah.js';
 import {
@@ -521,14 +523,13 @@ export class MemoryService {
    * Recall composite memory context (`G_user ⊔ G_channel`) for a Discord turn, formatted
    * for `<turn-context>` in `Prompt.user` with tag escaping and byte budget cap.
    */
-  recallForTurn(opts: { userId: string; channelId: string; query: string; now?: number }): string {
+  recallForTurn(opts: { userId: string; channelId: string; query: string; now?: number; includeRelations?: boolean }): string {
     const namespaces = [`user:${opts.userId}`, `channel:${opts.channelId}`];
     const prof = this.profile(namespaces, { now: opts.now });
     const hits = this.search(namespaces, {
       query: opts.query,
       mode: 'hybrid',
       limit: this.config.maxSearchResults ?? DEFAULT_MAX_SEARCH_RESULTS,
-      includeRelated: true,
       now: opts.now,
     });
 
@@ -553,6 +554,24 @@ export class MemoryService {
       for (const h of recalledHits) {
         const snippet = escapeTurnContext(h.text.replace(/\s+/g, ' ').trim()).slice(0, 320);
         lines.push(`- [${h.kind}] ${snippet}`);
+      }
+    }
+
+    if (opts.includeRelations) {
+      const memories = [
+        ...prof.static,
+        ...prof.dynamic,
+        ...recalledHits.flatMap((hit) => hit.memory ? [hit.memory] : []),
+      ];
+      const byVid = new Map(memories.map((memory) => [memory.vid, memory]));
+      const recalled = toMemoryLatticeValue([...byVid.values()], prof.root);
+      const { edges } = hasseReduceMemoryRelations(recalled.value);
+      if (edges.length > 0) {
+        lines.push('## Memory relation covers');
+        const snippet = (memory: MemoryView) => escapeTurnContext(memory.memory.replace(/\s+/g, ' ').trim().slice(0, 120));
+        for (const [from, to] of edges) {
+          lines.push(`- ${snippet(byVid.get(from)!)} → ${snippet(byVid.get(to)!)}`);
+        }
       }
     }
 

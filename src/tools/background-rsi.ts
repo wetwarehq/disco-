@@ -8,6 +8,7 @@ import type { Envelope } from '../envelope.js';
 import type { CegarResult } from '../rsi/cegar.js';
 
 type Row = Record<string, unknown>;
+type Outcome = 'merged' | 'reverted' | 'closed' | 'ci_failed';
 
 export interface BackgroundRsiConfig {
   enabled?: boolean;
@@ -44,6 +45,7 @@ export interface BackgroundRsiDeps {
   dbPath: string;
   config: BackgroundRsiConfig;
   now?: () => number;
+  checkPrOutcome?: (prUrl: string) => Promise<Outcome | null>;
   log?: (message: string, extra: Record<string, unknown>) => void;
 }
 
@@ -188,6 +190,14 @@ export class BackgroundRsiService {
         at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_rsi_outcomes_repo_at ON outcomes (repo, at DESC);
+      CREATE INDEX IF NOT EXISTS idx_rsi_outcomes_repo_pr ON outcomes (repo, pr_url, at DESC);
+      CREATE TABLE IF NOT EXISTS tracked_prs (
+        repo TEXT NOT NULL,
+        pr_url TEXT NOT NULL,
+        goal TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (repo, pr_url)
+      );
     `);
     const snapshotColumns = this.db.prepare('PRAGMA table_info(snapshots)').all() as Row[];
     if (!snapshotColumns.some((column) => column.name === 'cegar_status')) {
@@ -282,7 +292,7 @@ export class BackgroundRsiService {
   recordOutcome(input: {
     repo: string;
     prUrl: string;
-    status: 'merged' | 'reverted' | 'closed' | 'ci_failed';
+    status: Outcome;
     goal: string;
   }): void {
     const at = this.now();
@@ -300,7 +310,10 @@ export class BackgroundRsiService {
     score: number;
   } {
     const rows = this.db.prepare(`
-      SELECT status FROM outcomes WHERE repo = ? ORDER BY at DESC, id DESC LIMIT ?
+      SELECT status FROM (
+        SELECT status, at, rowid, ROW_NUMBER() OVER (PARTITION BY pr_url ORDER BY at DESC, rowid DESC) AS rank
+        FROM outcomes WHERE repo = ?
+      ) WHERE rank = 1 ORDER BY at DESC, rowid DESC LIMIT ?
     `).all(repo, limit) as Row[];
     let merged = 0;
     let reverted = 0;
@@ -317,6 +330,36 @@ export class BackgroundRsiService {
       ciFailed,
       score: merged - 2 * reverted - ciFailed,
     };
+  }
+
+  private trackPr(repo: string, prUrl: string, goal: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO tracked_prs (repo, pr_url, goal, at) VALUES (?, ?, ?, ?)')
+      .run(repo, prUrl, goal, this.now());
+  }
+
+  private async refreshOutcomes(repo: string): Promise<void> {
+    const check = this.deps.checkPrOutcome;
+    if (!check) return;
+    const tracked = this.db.prepare(`
+      SELECT pr.pr_url, pr.goal, (
+        SELECT status FROM outcomes
+        WHERE repo = pr.repo AND pr_url = pr.pr_url
+        ORDER BY at DESC, rowid DESC LIMIT 1
+      ) AS status
+      FROM tracked_prs AS pr WHERE pr.repo = ? ORDER BY pr.at DESC, pr.rowid DESC LIMIT 10
+    `).all(repo) as Row[];
+    for (const row of tracked) {
+      if (row.status === 'reverted' || row.status === 'closed') continue;
+      const prUrl = String(row.pr_url);
+      try {
+        const status = await check(prUrl);
+        if (status !== null && status !== row.status) this.recordOutcome({ repo, prUrl, status, goal: String(row.goal) });
+      } catch (error) {
+        this.deps.log?.('background RSI outcome check failed', {
+          repo, prUrl, errorType: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }
   }
 
   private recentSnapshots(repo: string): StoredSnapshot[] {
@@ -375,6 +418,7 @@ export class BackgroundRsiService {
     const at = this.now();
     this.saveSnapshot(repo, at, snapshot);
     this.saveAbstraction(repo, snapshot.abstraction);
+    await this.refreshOutcomes(repo);
 
     const velocity = this.velocity(this.recentSnapshots(repo));
     if (snapshot.cegarStatus === 'unsound' || snapshot.cegarStatus === 'inadmissible') {
@@ -417,6 +461,12 @@ export class BackgroundRsiService {
       this.deps.log?.('background RSI lattice gate blocked action', { repo, ...gate });
       return;
     }
+    const outcomes = this.recentOutcomeScore(repo);
+    if (gate.allowed && outcomes.score < -1) {
+      this.decisions.set(repo, 'blocked');
+      this.deps.log?.('background RSI outcome score blocked action', { repo, ...outcomes });
+      return;
+    }
 
     const preflight = this.deps.improve.preflight(repo, 'apply');
     if (preflight) {
@@ -451,6 +501,7 @@ export class BackgroundRsiService {
             repo,
             mode: 'apply',
             background: true,
+            onPrOpened: (prUrl) => this.trackPr(repo, prUrl, snapshot.goal),
             username: 'disco',
             channelId,
             envelope,
@@ -479,7 +530,10 @@ export class BackgroundRsiService {
       const envelope = this.envelope(channelId, feature);
       try {
         const result = await this.deps.recurse.start(
-          { feature, source: this.recurseSource, repo, username: 'disco', channelId, envelope },
+          {
+            feature, source: this.recurseSource, repo, username: 'disco', channelId, envelope,
+            onPrOpened: (prUrl) => this.trackPr(repo, prUrl, feature),
+          },
           (name, header, spec) => this.deps.openRecurseThread!(channelId, name, header, spec),
         );
         if (result.status === 'started') {

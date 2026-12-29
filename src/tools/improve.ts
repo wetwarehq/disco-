@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { runAgentLoop, untrusted } from '../agent/loop.js';
+import { runAgentLoop, untrusted, type AgentLoop } from '../agent/loop.js';
 import { chunk } from '../discord/chunk.js';
 import type { Envelope } from '../envelope.js';
 import { isGitHubRepo } from '../fleet/config.js';
@@ -19,6 +19,8 @@ import type { ModuleOp } from '../lattice/ir.js';
 import { lowerRepository } from '../lattice/lower.js';
 import { runCegarLoop, type CegarResult } from '../rsi/cegar.js';
 import { printMlir, printModuleSummary } from '../lattice/printer.js';
+import { runLatticeRsi } from '../rsi/engine.js';
+import { bottom, candidate, top } from '../rsi/lattice.js';
 import type { BuildReservation, BuildStartResult, GitHubBuilds } from './build.js';
 import {
   IMPROVE_BUILD_TASK,
@@ -59,6 +61,7 @@ export interface ImproveDeps {
   githubToken?: string;
   apiKey?: string;
   researchModel: string;
+  pins?: AgentLoop['pins'];
   engineeringModel?: string;
   conversationModel: string;
   defaultRepo?: string;
@@ -85,6 +88,7 @@ export interface ImproveRequest {
   envelope: Envelope;
   tempMode?: boolean;
   background?: boolean;
+  onPrOpened?: (prUrl: string) => void;
 }
 
 export interface ImproveIntrospectResult {
@@ -479,6 +483,7 @@ export class ImproveService {
             const loopResult = await runAgentLoop({
               apiKey: this.deps.apiKey,
               model: this.deps.researchModel,
+              pins: this.deps.pins,
               instructions,
               input: `Introspect ${repo} (git/1 DAH root ${dah.rootHex.slice(0, 16)}) for goal: ${goal}\nAbstraction loss: ${cegar.loss.loss} (real ${cegar.loss.real}, spurious ${cegar.loss.spurious}).`,
               tools,
@@ -552,6 +557,7 @@ export class ImproveService {
         const loopResult = await runAgentLoop({
           apiKey: this.deps.apiKey!,
           model: this.deps.researchModel,
+          pins: this.deps.pins,
           instructions,
           input: `Plan a minimal recursive self-improvement on ${repo} (git/1 DAH root ${before.dah.rootHex.slice(0, 16)}) for goal: ${goal}\nAbstraction loss: ${before.cegar.loss.loss} (real ${before.cegar.loss.real}, spurious ${before.cegar.loss.spurious}).`,
           tools,
@@ -617,7 +623,31 @@ export class ImproveService {
             preLessonAfter.analysis,
           );
           const newHighTaint = preLessonDiff.newTaintFindings.filter((f) => f.severity === 'high');
-          if (preLessonDiff.newCycles.length > 0 || newHighTaint.length > 0) {
+          const regression = preLessonDiff.newCycles.length > 0 || newHighTaint.length > 0;
+          const conflict = top();
+          const invariants = ['no new dependency cycles', 'no new high-severity taint findings'];
+          const base = bottom(invariants);
+          const proposal = regression ? conflict : candidate(invariants, [{
+            id: preLessonAfter.coarseDah.rootHex,
+            target: repo,
+            form: preLessonAfter.coarseDah.rootHex,
+            cost: changedFiles.length,
+          }]);
+          const admission = await runLatticeRsi({
+            initial: base,
+            domain: proposal.conflict ? [base, conflict] : [base, proposal, conflict],
+            propose: () => [proposal],
+            critic: {
+              namedMutants: new Set(),
+              evaluate: (state) => ({
+                passedChecks: state.invariants,
+                criticUtility: 0,
+                killedMutants: new Set(),
+              }),
+            },
+          });
+          if (admission.status !== 'fixed-point' || admission.candidate.conflict) {
+            if (!regression) throw new Error('lattice admission blocked commit');
             throw new Error(
               `lattice regression blocked commit: ${preLessonDiff.newCycles.length} new cycle(s), ${newHighTaint.length} new high-severity taint finding(s)`,
             );
@@ -659,6 +689,7 @@ export class ImproveService {
         },
         prBody: () => diffMarkdown,
         onOpened: async (prUrl) => {
+          request.onPrOpened?.(prUrl);
           if (diffMarkdown) {
             for (const part of chunk(diffMarkdown)) {
               try {

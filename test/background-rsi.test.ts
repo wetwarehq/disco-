@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BackgroundRsiService, type BackgroundRsiConfig, type BackgroundRsiDeps } from '../src/tools/background-rsi.js';
 import type { ImproveService, ImproveSnapshot } from '../src/tools/improve.js';
 import type { RecurseService } from '../src/tools/recurse.js';
+import { GitHubReader } from '../src/context/github.js';
 
 type ImprovePreflight = ReturnType<ImproveService['preflight']>;
 
@@ -106,6 +107,53 @@ async function makeService(
 }
 
 describe('BackgroundRsiService', () => {
+  it('records opened PR outcomes once and blocks new actions after a revert', async () => {
+    const fixture = await makeService(['a', 'b', 'c', 'd', 'e'], { config: { cooldownMinutes: 0, maxPrsPerDay: 10 } });
+    const prUrl = 'https://github.com/owner/repo/pull/123';
+    fixture.improve.run.mockImplementationOnce(async (request) => {
+      request.onPrOpened?.(prUrl);
+      return { status: 'started' };
+    });
+    const check = vi.fn<NonNullable<BackgroundRsiDeps['checkPrOutcome']>>()
+      .mockRejectedValueOnce(new Error('temporary API failure'))
+      .mockResolvedValue('reverted');
+    fixture.deps.checkPrOutcome = check;
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.service.recentOutcomeScore('owner/repo').total).toBe(0);
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(check.mock.calls).toEqual([[prUrl], [prUrl]]);
+      expect(fixture.improve.run).toHaveBeenCalledTimes(2);
+      expect(fixture.service.recentOutcomeScore('owner/repo')).toMatchObject({ total: 1, reverted: 1, score: -2 });
+      expect(fixture.service.status().decision).toBe('blocked');
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('reads GitHub CI failures and canonical reverts', async () => {
+    const sha = 'a'.repeat(40);
+    const fetchFn = vi.fn<typeof fetch>(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/pulls/1')) return Response.json({ state: 'open', head: { sha } });
+      if (path.endsWith('/pulls/2')) return Response.json({ merged: true, merge_commit_sha: sha });
+      if (path.endsWith('/pulls/3')) return Response.json({ state: 'closed' });
+      if (path.endsWith('/status')) return Response.json({ state: 'pending' });
+      if (path.endsWith('/check-runs')) return Response.json({ check_runs: [{ conclusion: 'failure' }] });
+      if (path === '/search/commits') return Response.json({ items: [{ commit: { message: `Revert change\n\nThis reverts commit ${sha}.` } }] });
+      throw new Error(`unexpected request ${path}`);
+    });
+    const reader = new GitHubReader('test-token', fetchFn);
+    const url = 'https://github.com/owner/repo/pull/';
+    await expect(reader.checkPrOutcome(`${url}1`)).resolves.toBe('ci_failed');
+    await expect(reader.checkPrOutcome(`${url}2`)).resolves.toBe('reverted');
+    await expect(reader.checkPrOutcome(`${url}3`)).resolves.toBe('closed');
+    await expect(reader.checkPrOutcome('https://example.com/owner/repo/pull/3')).resolves.toBeNull();
+  });
+
   it.each([
     ['apply', ['a', 'b'], true, true],
     ['recurse', ['a', 'a'], false, false],
