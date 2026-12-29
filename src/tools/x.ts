@@ -316,24 +316,26 @@ export class XClient {
 
   async userPosts(usernameOrId?: string, limit = 5): Promise<XPostSummary[]> {
     const target = usernameOrId ? await this.resolveUserId(usernameOrId) : await this.me();
-    const maxResults = Math.min(Math.max(Math.trunc(limit) || 5, 5), 20);
+    const requested = Math.min(Math.max(Math.trunc(limit) || 5, 1), 20);
+    const maxResults = Math.max(requested, 5);
     const payload = await this.request<XListResponse>(
       'GET',
       `/users/${target.id}/tweets?max_results=${maxResults}&tweet.fields=created_at,author_id,note_tweet,public_metrics&expansions=author_id&user.fields=username,name`,
     );
     const users = Array.isArray(payload?.includes?.users) ? payload.includes.users : [];
-    return (payload?.data ?? []).map((tweet) => summarizeTweet(tweet, users, target.username ?? 'i'));
+    return (payload?.data ?? []).slice(0, requested).map((tweet) => summarizeTweet(tweet, users, target.username ?? 'i'));
   }
 
   async mentions(limit = 5): Promise<XPostSummary[]> {
     const me = await this.me();
-    const maxResults = Math.min(Math.max(Math.trunc(limit) || 5, 5), 20);
+    const requested = Math.min(Math.max(Math.trunc(limit) || 5, 1), 20);
+    const maxResults = Math.max(requested, 5);
     const payload = await this.request<XListResponse>(
       'GET',
       `/users/${me.id}/mentions?max_results=${maxResults}&tweet.fields=created_at,author_id,note_tweet,public_metrics&expansions=author_id&user.fields=username,name`,
     );
     const users = Array.isArray(payload?.includes?.users) ? payload.includes.users : [];
-    return (payload?.data ?? []).map((tweet) => summarizeTweet(tweet, users));
+    return (payload?.data ?? []).slice(0, requested).map((tweet) => summarizeTweet(tweet, users));
   }
 
   async search(query: string, limit = 5): Promise<XPostSummary[]> {
