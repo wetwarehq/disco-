@@ -6,6 +6,7 @@ import { runAgentLoop, untrusted } from '../agent/loop.js';
 import { GitHubReader } from '../context/github.js';
 import { loadSpecbase, routeIndex, selectNodes } from '../context/specbase.js';
 import { chunk } from '../discord/chunk.js';
+import { isProtectedSteeringPath } from '../lattice/core.js';
 import type { Envelope } from '../envelope.js';
 import type { BuildReservation, BuildStartResult, GitHubBuilds } from './build.js';
 import { blake3 } from '../ledger/blake3.js';
@@ -753,6 +754,12 @@ export class RecurseService {
           buildSummary = summary;
         },
         beforeCommit: async (tree, changedFiles, readStaged) => {
+          const protectedTouched = changedFiles.filter(isProtectedSteeringPath);
+          if (protectedTouched.length > 0) {
+            throw new Error(
+              `steering guardrail blocked RSI commit touching protected path(s): ${protectedTouched.join(', ')}`,
+            );
+          }
           try {
             await assertRecursePathsSafe(tree, repo);
           } catch (error) {
