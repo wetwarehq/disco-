@@ -74,6 +74,7 @@ export interface RecurseDeps {
   apiKey: string;
   ledgerSigningKey?: string;
   researchModel: string;
+  engineeringModel?: string;
   conversationModel: string;
   alphaxivApiKey?: string;
   fetchFn?: typeof fetch;
@@ -745,6 +746,7 @@ export class RecurseService {
         username: request.username,
         channelId: thread.channelId,
         envelope,
+        ...(this.deps.engineeringModel ? { model: this.deps.engineeringModel } : {}),
         onAgentSummary: (summary) => {
           buildSummary = summary;
         },

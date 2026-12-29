@@ -30,6 +30,7 @@ export interface BuildRequest {
   username: string;
   channelId: string;
   envelope: Envelope;
+  model?: string;
   beforeCommit?: (
     tree: string,
     changedFiles: string[],
@@ -357,7 +358,7 @@ export class GitHubBuilds {
       };
       const routed = route(envelope, this.deps.fleet, true);
       if (!routed) throw new Error('unable to route build');
-      const model = routed.bot.models?.engineering ?? this.deps.fleet.defaults.models?.engineering ?? routed.model;
+      const model = job.model ?? routed.bot.models?.engineering ?? this.deps.fleet.defaults.models?.engineering ?? routed.model;
       const fallback = this.deps.fleet.defaults.fallbacks?.engineering;
       const options: BuildAgentOptions = {
         harness: routed.harness,

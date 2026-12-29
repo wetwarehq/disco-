@@ -111,11 +111,15 @@ export interface ImproveIntegrationConfig {
   maxPrsPerDay?: number;
   maxFiles?: number;
   maxFileBytes?: number;
+  researchModel?: string;
+  engineeringModel?: string;
 }
 
 export interface RecurseIntegrationConfig {
   enabled?: boolean;
   source?: 'antigravity' | 'prime-intellect' | 'agora';
+  researchModel?: string;
+  engineeringModel?: string;
 }
 
 export interface FleetConfig {
@@ -525,6 +529,12 @@ export function parseFleet(raw: unknown): FleetConfig {
       throw new Error(`fleet: "integrations.improve.${key}" must be a positive integer`);
     }
   }
+  for (const key of ['researchModel', 'engineeringModel'] as const) {
+    const value = improveIntegration?.[key];
+    if (value !== undefined && (typeof value !== 'string' || !value.trim())) {
+      throw new Error(`fleet: "integrations.improve.${key}" must be a non-empty string`);
+    }
+  }
   const recurseIntegration = r.integrations?.recurse;
   if (
     recurseIntegration !== undefined &&
@@ -540,6 +550,12 @@ export function parseFleet(raw: unknown): FleetConfig {
     !['antigravity', 'prime-intellect', 'agora'].includes(recurseIntegration.source)
   ) {
     throw new Error('fleet: "integrations.recurse.source" must be antigravity, prime-intellect, or agora');
+  }
+  for (const key of ['researchModel', 'engineeringModel'] as const) {
+    const value = recurseIntegration?.[key];
+    if (value !== undefined && (typeof value !== 'string' || !value.trim())) {
+      throw new Error(`fleet: "integrations.recurse.${key}" must be a non-empty string`);
+    }
   }
   const integrations = {
     specOwners: specOwners ?? [...DEFAULT_SPEC_OWNERS],

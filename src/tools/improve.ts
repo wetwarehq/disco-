@@ -30,6 +30,8 @@ import type { ParsedTextResult } from './parse-run.js';
 import { repoTools, withRepoCheckout } from './repo-tools.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+export const DEFAULT_RSI_RESEARCH_MODEL = 'openrouter/google/gemini-4-carbon';
+export const DEFAULT_RSI_ENGINEERING_MODEL = 'openrouter/x-ai/grok-4.7';
 export const DEFAULT_IMPROVE_REPO = 'wetwarehq/disco-';
 const SPEC_LIMIT = 24_000;
 
@@ -56,6 +58,7 @@ export interface ImproveDeps {
   githubToken?: string;
   apiKey?: string;
   researchModel: string;
+  engineeringModel?: string;
   conversationModel: string;
   defaultRepo?: string;
   maxFiles?: number;
@@ -591,6 +594,7 @@ export class ImproveService {
         username: request.username,
         channelId: thread.channelId,
         envelope,
+        ...(this.deps.engineeringModel ? { model: this.deps.engineeringModel } : {}),
         onAgentSummary: (summary) => {
           buildSummary = summary;
         },
