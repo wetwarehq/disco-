@@ -12,6 +12,7 @@ import {
   type AbstractionLoss,
   normalizeAbstraction,
 } from '../lattice/abstraction.js';
+import { isProtectedSteeringPath } from '../lattice/core.js';
 import { projectLatticeToDah } from '../lattice/dah.js';
 import { latticeTools } from '../lattice/introspect.js';
 import type { ModuleOp } from '../lattice/ir.js';
@@ -601,7 +602,13 @@ export class ImproveService {
         onAgentSummary: (summary) => {
           buildSummary = summary;
         },
-        beforeCommit: async (tree) => {
+        beforeCommit: async (tree, changedFiles) => {
+          const protectedTouched = changedFiles.filter(isProtectedSteeringPath);
+          if (protectedTouched.length > 0) {
+            throw new Error(
+              `steering guardrail blocked RSI commit touching protected path(s): ${protectedTouched.join(', ')}`,
+            );
+          }
           const preLessonAfter = await this.loadLattice(tree, repo, request.pathPrefix);
           const preLessonDiff = diffLattice(
             planned.before.module,

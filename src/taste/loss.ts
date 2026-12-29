@@ -25,13 +25,37 @@ export interface LossOptions {
   active: Mask;
   missWeight?: number;
   halfLifeMs?: number;
+  /** Minimum Jaccard overlap when strict containment (`leq`) does not hold. Default 0.25; set 1 for strict only. */
+  minJaccard?: number;
 }
 
 const HALF_LIFE_MS = 30 * 24 * 60 * 60_000;
+const DEFAULT_MIN_JACCARD = 0.25;
+
+function popcount(mask: Mask): number {
+  let n = mask >>> 0;
+  let count = 0;
+  while (n !== 0) {
+    n &= n - 1;
+    count += 1;
+  }
+  return count;
+}
+
+function maskSimilarity(node: Mask, readNode: Mask, minJaccard: number): number {
+  if (leq(node, readNode)) return 1;
+  if (minJaccard >= 1) return 0;
+  const inter = popcount(node & readNode);
+  if (inter === 0) return 0;
+  const union = popcount(node | readNode);
+  const jaccard = union > 0 ? inter / union : 0;
+  return jaccard >= minJaccard ? jaccard : 0;
+}
 
 export function tasteLoss(node: Mask, reads: readonly TasteRead[], opts: LossOptions): TasteLoss {
   const halfLife = opts.halfLifeMs ?? HALF_LIFE_MS;
   const missWeight = opts.missWeight ?? 0.5;
+  const minJaccard = opts.minJaccard ?? DEFAULT_MIN_JACCARD;
   let total = 0;
   let here = 0;
   let judgedWeight = 0;
@@ -40,9 +64,11 @@ export function tasteLoss(node: Mask, reads: readonly TasteRead[], opts: LossOpt
   let merged = 0;
   let judged = 0;
   for (const read of reads) {
-    const weight = 2 ** (-Math.max(0, opts.now - read.at) / halfLife);
-    total += weight;
-    if (!leq(node, read.node)) continue;
+    const baseWeight = 2 ** (-Math.max(0, opts.now - read.at) / halfLife);
+    total += baseWeight;
+    const sim = maskSimilarity(node, read.node, minJaccard);
+    if (sim <= 0) continue;
+    const weight = baseWeight * sim;
     here += weight;
     for (const position of read.picks) {
       judged += 1;

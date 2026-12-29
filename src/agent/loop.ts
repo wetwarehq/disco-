@@ -1,3 +1,5 @@
+import type { Pin } from '../lattice/core.js';
+
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const FINAL_INSTRUCTION = 'Stop calling tools. Write your final answer now in the required format.';
 
@@ -19,6 +21,8 @@ export interface AgentLoop {
   timeoutMs: number;
   plugins?: unknown[];
   enableCompaction?: boolean;
+  /** Human/system pins checked before executing any tool call. */
+  pins?: Pin<{ tool: string; args: Record<string, unknown> }>[];
   fetchFn?: typeof fetch;
 }
 
@@ -177,10 +181,26 @@ export async function runAgentLoop(loop: AgentLoop): Promise<AgentLoopResult> {
         if (!tool) {
           result = 'unknown tool';
         } else {
-          try {
-            result = await tool.execute(args);
-          } catch {
-            result = 'tool execution failed';
+          let blockedPin: string | null = null;
+          for (const pin of loop.pins ?? []) {
+            try {
+              if (!pin.check({ tool: call.name, args })) {
+                blockedPin = pin.id;
+                break;
+              }
+            } catch {
+              blockedPin = pin.id;
+              break;
+            }
+          }
+          if (blockedPin) {
+            result = `blocked by pin: ${blockedPin}`;
+          } else {
+            try {
+              result = await tool.execute(args);
+            } catch {
+              result = 'tool execution failed';
+            }
           }
         }
       }
