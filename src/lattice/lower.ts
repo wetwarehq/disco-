@@ -26,6 +26,23 @@ const SKIPPED_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', 
 const TS_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 const PY_EXTENSIONS = new Set(['.py', '.pyi']);
 const SH_EXTENSIONS = new Set(['.sh', '.bash', '.zsh']);
+const GENERIC_CODE_EXTENSIONS = new Set([
+  '.go',
+  '.rs',
+  '.lean',
+  '.c',
+  '.h',
+  '.cc',
+  '.cpp',
+  '.hpp',
+  '.java',
+  '.kt',
+  '.swift',
+  '.rb',
+  '.zig',
+  '.sol',
+  '.sql',
+]);
 
 const JS_CALL_KEYWORDS = new Set([
   'if',
@@ -190,7 +207,7 @@ async function isAnalyzableSource(filePath: string): Promise<boolean> {
     const prefix = buffer.subarray(0, bytesRead);
     if (prefix.includes(0)) return false;
     const firstLine = prefix.toString('utf8').split(/\r\n?|\n/, 1)[0] ?? '';
-    return detectDialect(filePath, firstLine) !== 'doc';
+    return detectDialect(filePath, firstLine) !== 'doc' || GENERIC_CODE_EXTENSIONS.has(extname(filePath).toLowerCase());
   } finally {
     await file.close();
   }
