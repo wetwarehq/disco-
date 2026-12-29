@@ -67,6 +67,8 @@ import {
 } from './tools/linear-directives.js';
 import { planLinearWrites } from './tools/linear-intent.js';
 import { LumaApiError, LumaClient, LumaResolveError } from './tools/luma.js';
+import { XClient } from './tools/x.js';
+import { executeXDirectives, formatXTurnContext, parseXDirectives } from './tools/x-directives.js';
 import {
   formatEventsTurnContext,
   parseEventsDirectives,
@@ -177,6 +179,14 @@ const updatesService =
       });
 const gate = new ContextGate(rt, fleet, fetch, sheafService, memoryService);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
+const xClient =
+  rt.xOAuth2ClientId && rt.xOAuth2ClientSecret
+    ? new XClient({
+        clientId: rt.xOAuth2ClientId,
+        clientSecret: rt.xOAuth2ClientSecret,
+        tokenUrl: rt.xOAuthTokenUrl,
+      })
+    : null;
 const lumaConfig = fleet.integrations?.luma;
 const lumaClient = rt.lumaApiKey
   ? new LumaClient(rt.lumaApiKey, {
@@ -787,6 +797,7 @@ async function answerInner(
     eventsRunner && lumaClient && !e.ephemeral ? [formatEventsTurnContext(lumaClient.defaultTimezone)] : [];
   const linearContext =
     linearOps && !e.ephemeral && e.userId !== 'http' ? [formatLinearTurnContext(fleet.defaults.linearTeam)] : [];
+  const xContext = xClient && !e.ephemeral && e.userId !== 'http' ? [formatXTurnContext()] : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -803,6 +814,7 @@ async function answerInner(
           ...emoteContext,
           ...eventsContext,
           ...linearContext,
+          ...xContext,
         ],
       });
       emit(stepForTask(r.task));
@@ -879,7 +891,7 @@ async function answerInner(
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const turnContext = [...roomContext, ...emoteContext, ...eventsContext, ...linearContext];
+  const turnContext = [...roomContext, ...emoteContext, ...eventsContext, ...linearContext, ...xContext];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
     ...(turnContext.length ? { turnContext } : {}),
@@ -944,6 +956,22 @@ async function applyLinearDirectives(
   return { visible: parsed.visible, outputs };
 }
 
+async function applyXDirectives(
+  text: string,
+  e: Envelope,
+): Promise<{ visible: string; outputs: string[] }> {
+  if (!xClient || e.ephemeral || e.userId === 'http') return { visible: text, outputs: [] };
+  const parsed = parseXDirectives(text);
+  if (parsed.malformed > 0) {
+    log('x directive malformed', { bot: e.bot, count: parsed.malformed });
+  }
+  if (parsed.directives.length === 0) return { visible: parsed.visible, outputs: [] };
+  const outputs = await executeXDirectives(xClient, parsed.directives, {
+    log: (msg, extra) => log(msg, { bot: e.bot, ...extra }),
+  });
+  return { visible: parsed.visible, outputs };
+}
+
 async function run(job: Job): Promise<void> {
   const e = job.envelope;
   const bot = bots.get(e.bot)!;
@@ -997,7 +1025,10 @@ async function run(job: Job): Promise<void> {
       }
     }
     const linearApplied = await applyLinearDirectives(eventsParsed.visible, e);
-    const visible = [linearApplied.visible, ...eventOutputs, ...linearApplied.outputs].filter(Boolean).join('\n\n');
+    const xApplied = await applyXDirectives(linearApplied.visible, e);
+    const visible = [xApplied.visible, ...eventOutputs, ...linearApplied.outputs, ...xApplied.outputs]
+      .filter(Boolean)
+      .join('\n\n');
     const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
