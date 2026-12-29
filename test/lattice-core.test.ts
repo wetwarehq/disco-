@@ -12,7 +12,15 @@ import {
   type LatticeValue,
   type Pin,
 } from '../src/lattice/core.js';
-import { hasseReduceMemoryRelations, toMemoryLatticeValue } from '../src/memory/dah.js';
+import {
+  extractMemoryClaim,
+  hasseReduceMemoryRelations,
+  joinMemoryClaims,
+  meetMemoryClaims,
+  memoryClaimLattice,
+  toMemoryLatticeValue,
+} from '../src/memory/dah.js';
+import type { MemoryView } from '../src/memory/types.js';
 import { tasteLoss } from '../src/taste/loss.js';
 import { lowerRepository } from '../src/lattice/lower.js';
 import { runCegarLoop } from '../src/rsi/cegar.js';
@@ -187,4 +195,56 @@ it('Hasse-reduces memory DAH relation edges and wraps memories in LatticeValue',
   const val = toMemoryLatticeValue(memories, 'deadbeef');
   expect(val).toMatchObject({ support: 3, completeness: 'complete' });
   expect(val.provenance[0]).toBe('deadbeef');
+});
+
+describe('semantic memory claims', () => {
+  const view = (vid: string, memory: string, rank = 1, relations: MemoryView['relations'] = []): MemoryView => ({
+    vid, id: vid, memory, rank, relations, namespace: 'user:u1', memoryKind: 'fact',
+    isStatic: false, isInference: false, isLatest: true, isForgotten: false,
+    forgetAfter: null, forgetReason: null, buckets: [], createdAt: '2026-01-01T00:00:00Z',
+  });
+
+  it('extracts deterministic claim slots without interpreting free prose', () => {
+    expect(extractMemoryClaim(' Disco . Runtime :  Node! ')).toEqual({ subject: 'disco', key: 'runtime', value: 'node' });
+    expect(extractMemoryClaim('Disco uses Node.')).toEqual({ subject: 'disco', key: 'uses', value: 'node' });
+    expect(extractMemoryClaim('Remember to revisit that discussion.')).toBeNull();
+    expect(extractMemoryClaim('https://github.com/disco')).toBeNull();
+  });
+
+  it('obeys JOIN laws and computes common ground with MEET', () => {
+    const { join, leq, bot, top } = memoryClaimLattice;
+    const a = joinMemoryClaims([view('a', 'runtime: node'), view('b', 'host: Linux')]).state;
+    const b = joinMemoryClaims([view('c', 'runtime: Node.'), view('d', 'editor: vim')]).state;
+    const c = joinMemoryClaims([view('e', 'runtime: deno')]).state;
+    const common = joinMemoryClaims([view('a', 'runtime: node')]).state;
+    for (const x of [bot(), a, b, c, top()]) {
+      expect(join(x, x)).toEqual(x);
+      expect(join(x, bot())).toEqual(x);
+      for (const y of [bot(), a, b, c, top()]) {
+        expect(join(x, y)).toEqual(join(y, x));
+        expect(leq(x, join(x, y))).toBe(true);
+        for (const z of [bot(), a, b, c, top()]) {
+          expect(join(join(x, y), z)).toEqual(join(x, join(y, z)));
+        }
+      }
+    }
+    expect(meetMemoryClaims(a, b)).toEqual(common);
+    expect(meetMemoryClaims(a, c)).toEqual(bot());
+    expect(meetMemoryClaims(a, top())).toEqual(a);
+    expect(join(a, c)).toEqual(top());
+  });
+
+  it('joins duplicate evidence and excludes superseded and forgotten claims', () => {
+    const older = view('a', 'Runtime: Node.');
+    const latest = view('b', ' runtime : node ', 2);
+    const other = view('c', 'runtime: deno');
+    const forgotten = { ...view('d', 'runtime: bun'), isForgotten: true };
+    const joined = joinMemoryClaims([older, latest, other, forgotten, latest]);
+    expect(joined).toEqual(joinMemoryClaims([latest, forgotten, other, latest, older]));
+    expect(joined.state).toEqual(memoryClaimLattice.top());
+    expect(joined.entries).toContainEqual({ identity: '["","runtime","node"]', memory: latest, vids: ['a', 'b'] });
+    expect(joined.conflicts).toMatchObject([{ key: 'runtime', values: ['deno', 'node'], vids: ['a', 'b', 'c'] }]);
+    expect(joinMemoryClaims([older, { ...other, relations: [{ label: 'updates', direction: 'in', peerVid: older.vid }] }]).conflicts).toEqual([]);
+    expect(joinMemoryClaims([]).state).toEqual(memoryClaimLattice.bot());
+  });
 });
