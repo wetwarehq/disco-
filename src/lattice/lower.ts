@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, extname, join, posix, relative, resolve, sep } from 'node:path';
 import {
   createOp,
@@ -21,6 +21,7 @@ export interface LowerOptions {
 
 const DEFAULT_MAX_FILES = 600;
 const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
+const FILE_PROBE_BYTES = 8192;
 const SKIPPED_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', 'coverage', 'vendor']);
 const TS_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 const PY_EXTENSIONS = new Set(['.py', '.pyi']);
@@ -179,6 +180,20 @@ function detectDialect(filePath: string, firstLine: string): DialectName {
     if (/\b(?:node|tsx|deno|bun)\b/.test(firstLine)) return 'ts';
   }
   return 'doc';
+}
+
+async function isAnalyzableSource(filePath: string): Promise<boolean> {
+  const file = await open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(FILE_PROBE_BYTES);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    const prefix = buffer.subarray(0, bytesRead);
+    if (prefix.includes(0)) return false;
+    const firstLine = prefix.toString('utf8').split(/\r\n?|\n/, 1)[0] ?? '';
+    return detectDialect(filePath, firstLine) !== 'doc';
+  } finally {
+    await file.close();
+  }
 }
 
 /** Strips JS/TS comments and string contents while preserving newlines so line numbers stay exact. */
@@ -958,13 +973,18 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
       truncated = true;
       continue;
     }
-    if (!info.isFile() || info.isSymbolicLink() || info.size > maxFileBytes) {
+    if (!info.isFile() || info.isSymbolicLink()) {
       skippedFiles += 1;
       truncated = true;
       continue;
     }
+    if (info.size > maxFileBytes) {
+      skippedFiles += 1;
+      if (!truncated && await isAnalyzableSource(absPath)) truncated = true;
+      continue;
+    }
     const raw = await readFile(absPath);
-    if (raw.subarray(0, 8192).includes(0)) {
+    if (raw.subarray(0, FILE_PROBE_BYTES).includes(0)) {
       skippedFiles += 1;
       continue;
     }

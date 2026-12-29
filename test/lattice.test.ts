@@ -65,6 +65,25 @@ describe('MLIR source lattice lowering, analysis, DAH projection, and introspect
     }
   });
 
+  it.each([
+    { file: 'preview.png', content: Buffer.alloc(1025), truncated: false },
+    { file: 'preview.svg', content: `<svg>${' '.repeat(1024)}</svg>`, truncated: false },
+    { file: 'binary.ts', content: Buffer.alloc(1025), truncated: false },
+    { file: 'large.ts', content: `export const large = '${'a'.repeat(1024)}';`, truncated: true },
+    { file: 'script', content: `#!/usr/bin/env bash\n# ${'a'.repeat(1024)}`, truncated: true },
+  ])('counts oversized $file as truncated only if it is source', async ({ file, content, truncated }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'disco-lattice-size-cap-'));
+    try {
+      await writeFile(join(dir, 'small.ts'), 'export const small = 1;');
+      await writeFile(join(dir, file), content);
+      const module = await lowerRepository(dir, { maxFileBytes: 1024 });
+      expect(module.stats).toMatchObject({ files: 1, skippedFiles: 1, truncated });
+      expect(module.files.map((entry) => entry.path)).toEqual(['small.ts']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('lowers multi-language repos, detects cycles & taint, projects git/1 DAH, and runs introspection tools safely', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'disco-lattice-test-'));
     try {
