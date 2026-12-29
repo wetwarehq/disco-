@@ -238,6 +238,7 @@ export class XClient {
       expiresAt: typeof payload.expires_at === 'number' ? payload.expires_at : this.now() + 3_600_000,
       ...(payload.username ? { username: payload.username } : {}),
     };
+    this.cachedMe = null;
     return this.cachedToken.accessToken;
   }
 
