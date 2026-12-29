@@ -2445,6 +2445,14 @@ export class BotClient {
     }
 
     if (interaction.commandName === 'ask' || interaction.commandName === 'simulate') {
+      if (interaction.commandName === 'simulate' && !interaction.guildId) {
+        await interaction.reply({
+          content: 'Simulations work in servers only.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
       const thread = interaction.channel?.isThread() ? interaction.channel : null;
       const sendPermission = thread
         ? PermissionFlagsBits.SendMessagesInThreads
