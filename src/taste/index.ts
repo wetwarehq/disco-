@@ -212,16 +212,28 @@ export class TasteService {
     return [set.requesterId, ...this.critics].every((user) => user === HOOK_REQUESTER || picked.has(user));
   }
 
-  /** Newest stored sets without labels, oldest first. */
-  unlabelled(limit: number): string[] {
-    return this.saved
+  /** Newest stored sets with unfinished scoring, oldest first. */
+  pendingDecisions(limit: number): string[] {
+    const rows = this.saved
       .prepare(
-        `SELECT id FROM option_sets WHERE id NOT IN (SELECT set_id FROM labels)
-         ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+        `SELECT s.id, l.attributes FROM option_sets s
+         LEFT JOIN labels l ON l.set_id = s.id AND l.position = 0
+         WHERE NOT EXISTS (SELECT 1 FROM decisions d WHERE d.set_id = s.id)
+         ORDER BY s.created_at DESC, s.rowid DESC`,
       )
-      .all(limit)
-      .map((row) => String((row as { id: unknown }).id))
-      .reverse();
+      .iterate();
+    const pending: string[] = [];
+    for (const row of rows) {
+      if (pending.length >= limit) break;
+      if (typeof row.attributes === 'string' && isContradiction(toMask(JSON.parse(row.attributes) as string[]))) continue;
+      pending.push(String(row.id));
+    }
+    return pending.reverse();
+  }
+
+  requestLabel(id: string): Mask | null {
+    const row = this.saved.prepare('SELECT attributes FROM labels WHERE set_id = ? AND position = 0').get(id);
+    return typeof row?.attributes === 'string' ? toMask(JSON.parse(row.attributes) as string[]) : null;
   }
 
   /** Position 0 holds the request, the rest match the option positions. */
@@ -244,7 +256,7 @@ export class TasteService {
     const rows = this.saved
       .prepare(
         `SELECT s.id, s.created_at, l.position, l.attributes FROM option_sets s JOIN labels l ON l.set_id = s.id
-         WHERE s.medium = ? AND s.guild_id IS ? AND s.rowid <= ? ORDER BY s.rowid, l.position`,
+         WHERE s.medium = ? AND s.guild_id IS ? AND s.rowid < ? ORDER BY s.rowid, l.position`,
       )
       .all(set.medium as string, set.guild_id as string | null, set.rowid as number) as Record<string, unknown>[];
     const picks = new Map<string, (number | null)[]>();

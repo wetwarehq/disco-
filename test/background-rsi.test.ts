@@ -12,11 +12,13 @@ function snapshot(root: string, loss = 0, cegarStatus: ImproveSnapshot['cegarSta
   return {
     repo: 'owner/repo',
     cegarStatus,
+    fixpointConverged: true,
     sourceRoot: root,
     dahRoot: `${root}dah`,
     stats: {
       files: 3,
       skippedFiles: 0,
+      truncated: false,
       totalLines: 20,
       totalBytes: 200,
       ops: 20,
@@ -104,6 +106,31 @@ async function makeService(
 }
 
 describe('BackgroundRsiService', () => {
+  it.each([
+    ['apply', ['a', 'b'], true, true],
+    ['recurse', ['a', 'a'], false, false],
+  ] as const)('blocks %s on incomplete source evidence', async (_kind, roots, truncated, fixpointConverged) => {
+    const fixture = await makeService([...roots], {
+      config: { stallTicks: 2 },
+      snapshotFn: (index) => {
+        const result = snapshot(roots[index]!);
+        return index === 0 ? result : { ...result, fixpointConverged, stats: { ...result.stats, truncated } };
+      },
+    });
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.improve.run).not.toHaveBeenCalled();
+      expect(fixture.recurse.start).not.toHaveBeenCalled();
+      expect(fixture.service.status().decision).toBe('blocked');
+      expect(fixture.deps.log).toHaveBeenCalledWith(
+        'background RSI lattice gate blocked action',
+        expect.objectContaining({ completeness: 'truncated', reason: 'incomplete' }),
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
   it('tracks warming, growing, and stalling velocity phases', async () => {
     const fixture = await makeService(['a', 'b', 'b'], { config: { autoApply: false, stallTicks: 2 } });
     try {

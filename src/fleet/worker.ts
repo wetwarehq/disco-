@@ -85,7 +85,10 @@ export class ContextGate {
         ? await this.sheaf
             .mutualContext(e)
             .then((res) => res.markdown)
-            .catch(() => '')
+            .catch((error: unknown) => {
+              console.warn('context recall degraded', { source: 'sheaf', errorType: error instanceof Error ? error.name : typeof error });
+              return '';
+            })
         : '';
     const runtimeContext = runtimeSections.length ? `Runtime specs:\n${runtimeSections.join('\n\n')}` : '';
     let memoryContext = '';
@@ -96,7 +99,8 @@ export class ContextGate {
           channelId: e.channelId,
           query: e.text,
         });
-      } catch {
+      } catch (error) {
+        console.warn('context recall degraded', { source: 'memory', errorType: error instanceof Error ? error.name : typeof error });
         memoryContext = '';
       }
     }

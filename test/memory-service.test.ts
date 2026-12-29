@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Envelope } from '../src/envelope.js';
 import type { FleetConfig, Runtime } from '../src/fleet/config.js';
 import { ContextGate } from '../src/fleet/worker.js';
@@ -218,6 +218,15 @@ describe('MemoryService & ContextGate integration', () => {
     const ephPrompt = await gate.prompt({ ...baseEnv, ephemeral: true }, route);
     expect(ephPrompt.user).not.toContain('# Recalled memory');
 
-    svc.close();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      vi.spyOn(svc, 'recallForTurn').mockImplementationOnce(() => { throw new Error('private detail'); });
+      const degraded = await gate.prompt(baseEnv, route);
+      expect(degraded.user).not.toContain('# Recalled memory');
+      expect(warn).toHaveBeenCalledExactlyOnceWith('context recall degraded', { source: 'memory', errorType: 'Error' });
+    } finally {
+      warn.mockRestore();
+      svc.close();
+    }
   });
 });

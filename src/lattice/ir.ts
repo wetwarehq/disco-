@@ -84,6 +84,7 @@ export interface FileSummary {
 export interface ModuleStats {
   files: number;
   skippedFiles: number;
+  truncated: boolean;
   totalLines: number;
   totalBytes: number;
   ops: number;

@@ -369,6 +369,37 @@ describe('OpenBao + P==BQP lattice keystore', () => {
     expect(opened.LEDGER_SIGNING_KEY).toBeTruthy();
   });
 
+  it.each(['login', '_meta', 'list', 'EXAMPLE_KEY'])('uses one startup deadline when OpenBao stalls at %s', async (stalled) => {
+    const keys = generateKeys(MASTER_KEM);
+    const steps = new Map([
+      ['health', {}],
+      ['login', { auth: { client_token: 'test-token' } }],
+      ['_meta', { data: { data: { v: 1, publicKey: keys.publicKey } } }],
+      ['list', { data: { keys: ['EXAMPLE_KEY', 'LATER_KEY'] } }],
+    ]);
+    const seen: string[] = [];
+    const signals = new Set<AbortSignal | null | undefined>();
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const step = url.searchParams.has('list') ? 'list' : url.pathname.split('/').at(-1)!;
+      seen.push(step);
+      const signal = init?.signal;
+      signals.add(signal);
+      if (step === stalled) {
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }
+      return Response.json(steps.get(step));
+    };
+    await expect(openOpenBaoStore({
+      addr: 'http://127.0.0.1:8200', mount: 'secret', path: 'disco',
+      roleId: 'test-role', secretId: 'test-secret', healthTimeoutMs: 100, fetchImpl,
+    }, keys.privateKey)).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(seen.at(-1)).toBe(stalled);
+    expect(signals.size).toBe(1);
+  });
+
   it('enforces https for non-loopback OpenBao, bounds hung health checks, rolls back partial writes, and falls back to KEYSTORE_KEY_FILE', async () => {
     expect(() => openBaoConfigFromEnv({ OPENBAO_ADDR: 'http://bao.example.com:8200' })).toThrow(/must use https/);
     expect(openBaoConfigFromEnv({ OPENBAO_ADDR: 'https://bao.example.com:8200' })?.addr).toBe(

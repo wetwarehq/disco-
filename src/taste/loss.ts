@@ -1,5 +1,4 @@
 import { leq, type Mask } from './lattice.js';
-import type { OptionCount } from './options.js';
 
 /** One request. `picks` holds one entry per critic who picked: an option index, or null for "none". */
 export interface TasteRead {
@@ -64,17 +63,4 @@ export function tasteLoss(node: Mask, reads: readonly TasteRead[], opts: LossOpt
   const miss = judgedWeight ? missed / judgedWeight : 1;
   const merge = pairedWeight ? merged / pairedWeight : 1;
   return { loss: query * (missWeight * miss + (1 - missWeight) * merge), query, miss, merge, judged };
-}
-
-export interface GateOptions {
-  threshold: number;
-  /** Share of low-loss requests explored anyway. */
-  probeRate: number;
-  random?: () => number;
-}
-
-export function gate(loss: number, opts: GateOptions): { options: OptionCount; probe: boolean } {
-  if (loss >= opts.threshold) return { options: 4, probe: false };
-  const probe = (opts.random ?? Math.random)() < opts.probeRate;
-  return { options: probe ? 4 : 2, probe };
 }

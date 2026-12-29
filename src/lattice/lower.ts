@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, extname, join, posix, relative, resolve, sep } from 'node:path';
 import {
   createOp,
@@ -21,10 +21,28 @@ export interface LowerOptions {
 
 const DEFAULT_MAX_FILES = 600;
 const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
+const FILE_PROBE_BYTES = 8192;
 const SKIPPED_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', 'coverage', 'vendor']);
 const TS_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 const PY_EXTENSIONS = new Set(['.py', '.pyi']);
 const SH_EXTENSIONS = new Set(['.sh', '.bash', '.zsh']);
+const GENERIC_CODE_EXTENSIONS = new Set([
+  '.go',
+  '.rs',
+  '.lean',
+  '.c',
+  '.h',
+  '.cc',
+  '.cpp',
+  '.hpp',
+  '.java',
+  '.kt',
+  '.swift',
+  '.rb',
+  '.zig',
+  '.sol',
+  '.sql',
+]);
 
 const JS_CALL_KEYWORDS = new Set([
   'if',
@@ -179,6 +197,20 @@ function detectDialect(filePath: string, firstLine: string): DialectName {
     if (/\b(?:node|tsx|deno|bun)\b/.test(firstLine)) return 'ts';
   }
   return 'doc';
+}
+
+async function isAnalyzableSource(filePath: string): Promise<boolean> {
+  const file = await open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(FILE_PROBE_BYTES);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    const prefix = buffer.subarray(0, bytesRead);
+    if (prefix.includes(0)) return false;
+    const firstLine = prefix.toString('utf8').split(/\r\n?|\n/, 1)[0] ?? '';
+    return detectDialect(filePath, firstLine) !== 'doc' || GENERIC_CODE_EXTENSIONS.has(extname(filePath).toLowerCase());
+  } finally {
+    await file.close();
+  }
 }
 
 /** Strips JS/TS comments and string contents while preserving newlines so line numbers stay exact. */
@@ -391,7 +423,6 @@ function lowerTsFile(
               continue;
             }
             seenCalls.add(callKey);
-            if (seenCalls.size >= 40) callsTruncated = true;
             callCount += 1;
             bodyOps.push(
               createOp({
@@ -937,6 +968,7 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
   const symbols: Record<string, SymbolEntry> = {};
   const dialects: Record<string, number> = {};
   let skippedFiles = collected.skipped;
+  let truncated = collected.skipped > 0;
   let totalLines = 0;
   let totalBytes = 0;
   let totalImports = 0;
@@ -947,6 +979,7 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
     const absPath = resolve(realRoot, relPath);
     if (!isWithin(realRoot, absPath)) {
       skippedFiles += 1;
+      truncated = true;
       continue;
     }
     let info;
@@ -954,14 +987,21 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
       info = await lstat(absPath);
     } catch {
       skippedFiles += 1;
+      truncated = true;
       continue;
     }
-    if (!info.isFile() || info.isSymbolicLink() || info.size > maxFileBytes) {
+    if (!info.isFile() || info.isSymbolicLink()) {
       skippedFiles += 1;
+      truncated = true;
+      continue;
+    }
+    if (info.size > maxFileBytes) {
+      skippedFiles += 1;
+      if (!truncated && await isAnalyzableSource(absPath)) truncated = true;
       continue;
     }
     const raw = await readFile(absPath);
-    if (raw.subarray(0, 8192).includes(0)) {
+    if (raw.subarray(0, FILE_PROBE_BYTES).includes(0)) {
       skippedFiles += 1;
       continue;
     }
@@ -993,6 +1033,10 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
 
   let totalOps = 1;
   const countOps = (op: Operation): number => {
+    const { file } = op.loc;
+    if (op.attrs.callsTruncated === true && !file.startsWith('test/') && !file.endsWith('.test.ts')) {
+      truncated = true;
+    }
     let n = 1;
     for (const region of op.regions) {
       for (const block of region.blocks) {
@@ -1026,6 +1070,7 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
     stats: {
       files: files.length,
       skippedFiles,
+      truncated,
       totalLines,
       totalBytes,
       ops: totalOps,
