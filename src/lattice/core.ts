@@ -71,3 +71,110 @@ export function evaluateGate<T>(
   if (mode === 'shadow') return decision('shadow_only');
   return decision('ok', true);
 }
+
+export interface HasseReductionResult<N = string> {
+  nodes: N[];
+  edges: Array<[N, N]>;
+  removed: number;
+}
+
+/**
+ * Hasse Reduction (Transitive Reduction of a finite DAG / poset), matching
+ * NetworkX's `transitive_reduction`: removes every edge (u, v) where v is
+ * reachable from u via a directed path of length >= 2. Throws on cycles.
+ */
+export function hasseReduction<N>(
+  nodes: readonly N[],
+  edges: ReadonlyArray<readonly [N, N]>,
+): HasseReductionResult<N> {
+  const nodeSet = new Set<N>(nodes);
+  const adj = new Map<N, Set<N>>();
+  for (const node of nodeSet) adj.set(node, new Set());
+  let inputEdges = 0;
+  for (const [u, v] of edges) {
+    if (!nodeSet.has(u)) {
+      nodeSet.add(u);
+      adj.set(u, new Set());
+    }
+    if (!nodeSet.has(v)) {
+      nodeSet.add(v);
+      adj.set(v, new Set());
+    }
+    if (u === v) throw new Error('hasseReduction requires an acyclic graph (self-loop detected)');
+    if (!adj.get(u)!.has(v)) {
+      adj.get(u)!.add(v);
+      inputEdges += 1;
+    }
+  }
+
+  // Kahn's topological sort to detect cycles before computing reachability.
+  const inDegree = new Map<N, number>();
+  for (const node of nodeSet) inDegree.set(node, 0);
+  for (const [, targets] of adj) {
+    for (const v of targets) inDegree.set(v, (inDegree.get(v) ?? 0) + 1);
+  }
+  const queue: N[] = [];
+  for (const [node, deg] of inDegree) {
+    if (deg === 0) queue.push(node);
+  }
+  const topo: N[] = [];
+  for (let i = 0; i < queue.length; i += 1) {
+    const u = queue[i]!;
+    topo.push(u);
+    for (const v of adj.get(u)!) {
+      const next = inDegree.get(v)! - 1;
+      inDegree.set(v, next);
+      if (next === 0) queue.push(v);
+    }
+  }
+  if (topo.length !== nodeSet.size) {
+    throw new Error('hasseReduction requires a directed acyclic graph (cycle detected)');
+  }
+
+  // Bottom-up reachability in reverse topological order.
+  const descendants = new Map<N, Set<N>>();
+  for (let i = topo.length - 1; i >= 0; i -= 1) {
+    const u = topo[i]!;
+    const reach = new Set<N>();
+    for (const v of adj.get(u)!) {
+      reach.add(v);
+      for (const d of descendants.get(v)!) reach.add(d);
+    }
+    descendants.set(u, reach);
+  }
+
+  const reduced: Array<[N, N]> = [];
+  for (const u of topo) {
+    const neighbors = adj.get(u)!;
+    const indirect = new Set<N>();
+    for (const w of neighbors) {
+      for (const d of descendants.get(w)!) indirect.add(d);
+    }
+    for (const v of neighbors) {
+      if (!indirect.has(v)) reduced.push([u, v]);
+    }
+  }
+
+  return {
+    nodes: [...nodeSet],
+    edges: reduced,
+    removed: inputEdges - reduced.length,
+  };
+}
+
+/** Computes the Hasse cover edges of a finite poset defined by `leq(a, b)`. */
+export function hasseReductionPoset<T>(
+  items: readonly T[],
+  leq: (a: T, b: T) => boolean,
+): HasseReductionResult<number> {
+  const nodes = items.map((_, index) => index);
+  const edges: Array<[number, number]> = [];
+  for (let i = 0; i < items.length; i += 1) {
+    for (let j = 0; j < items.length; j += 1) {
+      if (i !== j && leq(items[i]!, items[j]!) && !leq(items[j]!, items[i]!)) {
+        edges.push([i, j]);
+      }
+    }
+  }
+  return hasseReduction(nodes, edges);
+}

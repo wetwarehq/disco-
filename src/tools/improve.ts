@@ -69,6 +69,7 @@ export interface ImproveDeps {
   fetchFn?: typeof fetch;
   builds: Pick<GitHubBuilds, 'start' | 'preflight' | 'reserve' | 'releaseReservation' | 'allowedRepos'>;
   check?: (prUrl: string) => Promise<ParsedTextResult>;
+  notifyLinear?: (title: string, body: string) => Promise<void>;
   log?: (message: string, extra: Record<string, unknown>) => void;
 }
 
@@ -483,6 +484,7 @@ export class ImproveService {
               maxSteps: 12,
               maxCostUsd: 0.35,
               timeoutMs: 180_000,
+              enableCompaction: true,
               fetchFn: this.fetchFn,
             });
             report = loopResult.text.trim() || fallbackIntrospectReport(repo, module, analysis, dah.rootHex);
@@ -555,6 +557,7 @@ export class ImproveService {
           maxSteps: 14,
           maxCostUsd: 0.45,
           timeoutMs: 210_000,
+          enableCompaction: true,
           fetchFn: this.fetchFn,
         });
         return { spec: loopResult.text.trim(), mlir, before };
@@ -655,6 +658,14 @@ export class ImproveService {
                 await thread.send(part);
               } catch {}
             }
+          }
+          if (this.deps.notifyLinear) {
+            try {
+              await this.deps.notifyLinear(
+                `[RSI/improve] ${goal.slice(0, 100)} (${repo})`,
+                `PR: ${prUrl}\n\n${diffMarkdown || goal}`,
+              );
+            } catch {}
           }
           if (!this.deps.check) return;
           let result = 'Check unavailable.';

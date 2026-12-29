@@ -365,6 +365,16 @@ const rsiResearchModel = fleet.integrations?.improve?.researchModel ?? DEFAULT_R
 const rsiEngineeringModel = fleet.integrations?.improve?.engineeringModel ?? DEFAULT_RSI_ENGINEERING_MODEL;
 const recurseResearchModel = fleet.integrations?.recurse?.researchModel ?? DEFAULT_RSI_RESEARCH_MODEL;
 const recurseEngineeringModel = fleet.integrations?.recurse?.engineeringModel ?? DEFAULT_RSI_ENGINEERING_MODEL;
+const notifyLinearNoticeboard =
+  linearClient && fleet.defaults.linearTeam
+    ? async (title: string, description: string) => {
+        await linearClient.createIssue({
+          teamKey: fleet.defaults.linearTeam!,
+          title,
+          description,
+        });
+      }
+    : undefined;
 const recurseRunner =
   rt.openrouterApiKey && analyzeRunners
     ? new RecurseService({
@@ -379,6 +389,7 @@ const recurseRunner =
         parse: parseUrl,
         builds: githubBuilds,
         check: analyzeRunners.check,
+        ...(notifyLinearNoticeboard ? { notifyLinear: notifyLinearNoticeboard } : {}),
         log: (message, extra) => log(message, extra),
         ...(nameThreadRunner ? { nameThread: nameThreadRunner } : {}),
       })
@@ -398,6 +409,7 @@ const improveRunner = new ImproveService({
   fetchFn: fetch,
   builds: githubBuilds,
   ...(analyzeRunners ? { check: analyzeRunners.check } : {}),
+  ...(notifyLinearNoticeboard ? { notifyLinear: notifyLinearNoticeboard } : {}),
   log: (msg, extra) => log(msg, extra),
 });
 

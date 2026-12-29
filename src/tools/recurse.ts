@@ -81,6 +81,7 @@ export interface RecurseDeps {
   parse?: ResearchDeps['parse'];
   builds: Pick<GitHubBuilds, 'start' | 'preflight' | 'reserve' | 'releaseReservation'>;
   check: (prUrl: string) => Promise<ParsedTextResult>;
+  notifyLinear?: (title: string, body: string) => Promise<void>;
   log?: (message: string, extra: Record<string, unknown>) => void;
   onResearchResult?: (result: { spec: string; research: ResearchMetadata }) => void;
   nameThread?: (subject: string) => Promise<string>;
@@ -692,6 +693,7 @@ export class RecurseService {
         maxSteps: 16,
         maxCostUsd: 0.5,
         timeoutMs: 240_000,
+        enableCompaction: true,
         fetchFn: this.fetchFn,
       });
       spec = result.text.trim();
@@ -808,6 +810,14 @@ export class RecurseService {
         },
         prBody: () => ledgerNote,
         onOpened: async (prUrl) => {
+          if (this.deps.notifyLinear) {
+            try {
+              await this.deps.notifyLinear(
+                `[RSI/recurse] ${feature.slice(0, 100)} (${repo})`,
+                `PR: ${prUrl}\n\n${ledgerNote || feature}`,
+              );
+            } catch {}
+          }
           let result = 'Check unavailable.';
           try {
             result = (await this.deps.check(prUrl)).text;
