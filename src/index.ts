@@ -361,22 +361,10 @@ const githubBuilds = new GitHubBuilds({
   notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
   log: (msg, extra) => log(msg, extra),
 });
-const rsiResearchModel =
-  fleet.integrations?.improve?.researchModel ??
-  fleet.defaults.models?.planning ??
-  DEFAULT_RSI_RESEARCH_MODEL;
-const rsiEngineeringModel =
-  fleet.integrations?.improve?.engineeringModel ??
-  fleet.defaults.models?.engineering ??
-  DEFAULT_RSI_ENGINEERING_MODEL;
-const recurseResearchModel =
-  fleet.integrations?.recurse?.researchModel ??
-  fleet.defaults.models?.planning ??
-  DEFAULT_RSI_RESEARCH_MODEL;
-const recurseEngineeringModel =
-  fleet.integrations?.recurse?.engineeringModel ??
-  fleet.defaults.models?.engineering ??
-  DEFAULT_RSI_ENGINEERING_MODEL;
+const rsiResearchModel = fleet.integrations?.improve?.researchModel ?? DEFAULT_RSI_RESEARCH_MODEL;
+const rsiEngineeringModel = fleet.integrations?.improve?.engineeringModel ?? DEFAULT_RSI_ENGINEERING_MODEL;
+const recurseResearchModel = fleet.integrations?.recurse?.researchModel ?? DEFAULT_RSI_RESEARCH_MODEL;
+const recurseEngineeringModel = fleet.integrations?.recurse?.engineeringModel ?? DEFAULT_RSI_ENGINEERING_MODEL;
 const recurseRunner =
   rt.openrouterApiKey && analyzeRunners
     ? new RecurseService({
