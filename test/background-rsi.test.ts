@@ -176,6 +176,39 @@ describe('BackgroundRsiService', () => {
     }
   });
 
+  it('polls older open and merged PRs despite newer terminal outcomes', async () => {
+    let now = 0;
+    const fixture = await makeService(Array.from({ length: 15 }, (_, i) => `root-${i}`), {
+      config: { cooldownMinutes: 0, maxPrsPerDay: 20 },
+      now: () => ++now,
+    });
+    const repo = 'owner/repo';
+    const prUrl = (number: number) => `https://github.com/${repo}/pull/${number}`;
+    let opened = 0;
+    fixture.improve.run.mockImplementation(async (request) => {
+      request.onPrOpened?.(prUrl(++opened));
+      return { status: 'started' };
+    });
+    try {
+      for (let i = 0; i < 14; i += 1) await fixture.service.tick();
+      expect(opened).toBe(12);
+      fixture.service.recordOutcome({ repo, prUrl: prUrl(2), status: 'merged', goal: 'Audit' });
+      for (let number = 3; number <= 12; number += 1) {
+        fixture.service.recordOutcome({
+          repo, prUrl: prUrl(number), status: number % 2 === 0 ? 'closed' : 'reverted', goal: 'Audit',
+        });
+      }
+      const check = vi.fn<NonNullable<BackgroundRsiDeps['checkPrOutcome']>>()
+        .mockResolvedValueOnce('merged')
+        .mockResolvedValueOnce(null);
+      fixture.deps.checkPrOutcome = check;
+      await fixture.service.tick();
+      expect(check.mock.calls).toEqual([[prUrl(2)], [prUrl(1)]]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('reads GitHub CI failures and canonical reverts', async () => {
     const sha = 'a'.repeat(40);
     const fetchFn = vi.fn<typeof fetch>(async (url) => {

@@ -341,15 +341,18 @@ export class BackgroundRsiService {
     const check = this.deps.checkPrOutcome;
     if (!check) return;
     const tracked = this.db.prepare(`
-      SELECT pr.pr_url, pr.goal, (
-        SELECT status FROM outcomes
-        WHERE repo = pr.repo AND pr_url = pr.pr_url
-        ORDER BY at DESC, rowid DESC LIMIT 1
-      ) AS status
-      FROM tracked_prs AS pr WHERE pr.repo = ? ORDER BY pr.at DESC, pr.rowid DESC LIMIT 10
+      SELECT pr_url, goal, status FROM (
+        SELECT pr.pr_url, pr.goal, pr.at, pr.rowid, (
+          SELECT status FROM outcomes
+          WHERE repo = pr.repo AND pr_url = pr.pr_url
+          ORDER BY at DESC, rowid DESC LIMIT 1
+        ) AS status
+        FROM tracked_prs AS pr WHERE pr.repo = ?
+      )
+      WHERE status IS NULL OR status NOT IN ('reverted', 'closed')
+      ORDER BY at DESC, rowid DESC LIMIT 10
     `).all(repo) as Row[];
     for (const row of tracked) {
-      if (row.status === 'reverted' || row.status === 'closed') continue;
       const prUrl = String(row.pr_url);
       try {
         const status = await check(prUrl);
