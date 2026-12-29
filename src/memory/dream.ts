@@ -6,6 +6,7 @@ import {
   createEmptyMemoryDah,
   makeHyperedge,
   makeMemoryVertex,
+  memoryClaimIdentity,
   normalizeNamespace,
   projectMemories,
   refFromHex,
@@ -265,6 +266,7 @@ export function buildDreamDelta(
     digest,
   });
   const byVid = new Map(existingViews.map((m) => [m.vid, m]));
+  const seen = new Set(existingViews.filter((m) => m.namespace === ns).map((m) => memoryClaimIdentity(m.memory)));
 
   // Include referenced existing vertices in the delta so the delta itself is a valid self-contained DAH.
   const vertexByVid = new Map<string, { vertex: Vertex; payload: MemoryVertexPayload }>();
@@ -294,6 +296,10 @@ export function buildDreamDelta(
   const docMaxRank = Math.max(...docRefs.map((r) => r.rank));
 
   for (const draft of drafts) {
+    const identity = memoryClaimIdentity(draft.memory);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+
     const resolveList = (ids?: string[]): Ref[] => {
       const refs: Ref[] = [];
       for (const id of ids ?? []) {

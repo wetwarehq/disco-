@@ -1,4 +1,4 @@
-import { hasseReduction, type HasseReductionResult, type LatticeValue } from '../lattice/core.js';
+import { hasseReduction, type HasseReductionResult, type JoinSemilattice, type LatticeValue } from '../lattice/core.js';
 import { blake3 } from '../ledger/blake3.js';
 import {
   emptyGraph,
@@ -27,6 +27,123 @@ import {
   type MemoryView,
   type TombstonePayload,
 } from './types.js';
+
+export interface MemoryClaim {
+  subject: string;
+  key: string;
+  value: string;
+}
+
+export type ClaimLatticeState =
+  | { kind: 'bot' }
+  | { kind: 'value'; claims: ReadonlyMap<string, string> }
+  | { kind: 'top' };
+
+export function canonicalizeMemoryText(content: string): string {
+  return content.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '').trimEnd();
+}
+
+export function extractMemoryClaim(content: string): MemoryClaim | null {
+  if (/[\r\n]/.test(content.trim())) return null;
+  const text = canonicalizeMemoryText(content);
+  const slot = /^[\p{L}\p{N}][\p{L}\p{N} _-]{0,79}$/u;
+  const colon = /^([^:]+):\s*(.+)$/.exec(text);
+  if (colon) {
+    const path = colon[1]!.trim();
+    const dot = path.lastIndexOf('.');
+    const subject = dot < 0 ? '' : path.slice(0, dot).trim();
+    const key = path.slice(dot + 1).trim();
+    const value = colon[2]!;
+    if (slot.test(key) && (dot < 0 || slot.test(subject)) && !value.startsWith('//')) {
+      return { subject, key, value };
+    }
+  }
+  const assertion = /^(.+?) (is|uses) (.+)$/.exec(text);
+  if (!assertion || !slot.test(assertion[1]!)) return null;
+  return { subject: assertion[1]!, key: assertion[2]!, value: assertion[3]! };
+}
+
+export function memoryClaimSlot(claim: MemoryClaim): string {
+  return JSON.stringify([claim.subject, claim.key]);
+}
+
+export function memoryClaimIdentity(content: string): string {
+  const claim = extractMemoryClaim(content);
+  return claim ? JSON.stringify([claim.subject, claim.key, claim.value]) : `text:${canonicalizeMemoryText(content)}`;
+}
+
+function claimState(claims: Map<string, string>): ClaimLatticeState {
+  return claims.size === 0 ? { kind: 'bot' } : { kind: 'value', claims };
+}
+
+export const memoryClaimLattice: JoinSemilattice<ClaimLatticeState> = {
+  bot: () => ({ kind: 'bot' }),
+  top: () => ({ kind: 'top' }),
+  isTop: (state) => state.kind === 'top',
+  leq: (a, b) => b.kind === 'top' || a.kind === 'bot' ||
+    (a.kind === 'value' && b.kind === 'value' && [...a.claims].every(([key, value]) => b.claims.get(key) === value)),
+  join: (a, b) => {
+    if (a.kind === 'top' || b.kind === 'top') return { kind: 'top' };
+    if (a.kind === 'bot') return b;
+    if (b.kind === 'bot') return a;
+    const claims = new Map(a.claims);
+    for (const [key, value] of b.claims) {
+      if (claims.has(key) && claims.get(key) !== value) return { kind: 'top' };
+      claims.set(key, value);
+    }
+    return claimState(claims);
+  },
+};
+
+export function meetMemoryClaims(a: ClaimLatticeState, b: ClaimLatticeState): ClaimLatticeState {
+  if (a.kind === 'top') return b;
+  if (b.kind === 'top') return a;
+  if (a.kind === 'bot' || b.kind === 'bot') return { kind: 'bot' };
+  return claimState(new Map([...a.claims].filter(([key, value]) => b.claims.get(key) === value)));
+}
+
+export function joinMemoryClaims(memories: readonly MemoryView[]) {
+  const superseded = new Set<string>();
+  for (const memory of memories) {
+    for (const rel of memory.relations) {
+      if (rel.label === 'updates') superseded.add(rel.direction === 'out' ? memory.vid : rel.peerVid);
+    }
+  }
+  const groups = new Map<string, MemoryView[]>();
+  const slots = new Map<string, { claim: MemoryClaim; values: Set<string>; vids: Set<string> }>();
+  let state = memoryClaimLattice.bot();
+  for (const memory of memories) {
+    if (!memory.isLatest || memory.isForgotten || superseded.has(memory.vid)) continue;
+    const identity = memoryClaimIdentity(memory.memory);
+    const group = groups.get(identity) ?? [];
+    group.push(memory);
+    groups.set(identity, group);
+    const claim = extractMemoryClaim(memory.memory);
+    if (!claim) continue;
+    const slot = memoryClaimSlot(claim);
+    state = memoryClaimLattice.join(state, claimState(new Map([[slot, claim.value]])));
+    const evidence = slots.get(slot) ?? { claim, values: new Set<string>(), vids: new Set<string>() };
+    evidence.values.add(claim.value);
+    evidence.vids.add(memory.vid);
+    slots.set(slot, evidence);
+  }
+  const entries = [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([identity, group]) => {
+    group.sort(compareMemoryRecency);
+    return { identity, memory: group[0]!, vids: [...new Set(group.map((m) => m.vid))].sort() };
+  });
+  const conflicts = [...slots].sort(([a], [b]) => a.localeCompare(b))
+    .filter(([, evidence]) => evidence.values.size > 1)
+    .map(([slot, { claim, values, vids }]) => ({
+      slot, key: claim.subject ? `${claim.subject}.${claim.key}` : claim.key,
+      values: [...values].sort(), vids: [...vids].sort(),
+    }));
+  return { state, entries, conflicts };
+}
+
+function compareMemoryRecency(a: MemoryView, b: MemoryView): number {
+  const timeDiff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+  return timeDiff || b.rank - a.rank || a.vid.localeCompare(b.vid);
+}
 
 function hex(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('hex');

@@ -3,10 +3,14 @@ import { blake3 } from '../ledger/blake3.js';
 import { vid, type Digest, type Ref, type Vertex } from '../ledger/git1.js';
 import {
   buildMemoryDah,
+  extractMemoryClaim,
   hasseReduceMemoryRelations,
+  joinMemoryClaims,
   makeDocumentVertex,
   makeHyperedge,
   makeTombstoneVertex,
+  memoryClaimIdentity,
+  memoryClaimSlot,
   normalizeNamespace,
   projectMemories,
   projectProfile,
@@ -147,13 +151,9 @@ export class MemoryService {
         now: nowIso,
       });
       if (drafts.length > 0) {
-        const dreamDelta = buildDreamDelta(ns, current, sourceDocs, drafts, {
-          now: nowIso,
-          digest: this.digest,
-        });
-        const dreamStep = this.store.commitDelta(ns, dreamDelta);
-        root = dreamStep.nextRoot;
-        extractedCount = drafts.length;
+        const committed = this.commitDreams(ns, sourceDocs, drafts, nowIso);
+        root = committed.root;
+        extractedCount = committed.extractedCount;
       }
     } else {
       this.store.enqueueDream(ns, doc.vidHex);
@@ -169,6 +169,22 @@ export class MemoryService {
       dreaming,
       extractedCount,
     };
+  }
+
+  private commitDreams(
+    namespace: string,
+    docs: DreamSourceDoc[],
+    drafts: Awaited<ReturnType<typeof extractMemoriesWithLlm>>,
+    now: string,
+  ): { root: string; extractedCount: number } {
+    const current = this.store.loadNamespace(namespace);
+    const delta = buildDreamDelta(namespace, current, docs, drafts, { now, digest: this.digest });
+    let extractedCount = 0;
+    for (const [vid, payload] of delta.payloads) {
+      if (payload.kind === 'memory' && !current.payloads.has(vid)) extractedCount += 1;
+    }
+    const root = extractedCount > 0 ? this.store.commitDelta(namespace, delta).nextRoot : current.root;
+    return { root, extractedCount };
   }
 
   private scheduleDrain(): void {
@@ -254,12 +270,7 @@ export class MemoryService {
             now: nowIso,
           });
           if (drafts.length > 0) {
-            const delta = buildDreamDelta(ns, current, docs, drafts, {
-              now: nowIso,
-              digest: this.digest,
-            });
-            this.store.commitDelta(ns, delta);
-            totalExtracted += drafts.length;
+            totalExtracted += this.commitDreams(ns, docs, drafts, nowIso).extractedCount;
           }
         }
 
@@ -533,22 +544,63 @@ export class MemoryService {
       now: opts.now,
     });
 
+    const selected = [...prof.static, ...prof.dynamic, ...hits.flatMap((hit) => hit.memory ? [hit.memory] : [])];
+    const claimSlot = (text: string) => {
+      const claim = extractMemoryClaim(text);
+      return claim ? memoryClaimSlot(claim) : null;
+    };
+    const slots = new Set(selected.map((memory) => claimSlot(memory.memory)).filter((slot) => slot !== null));
+    const peers = slots.size === 0 ? [] : projectMemories(this.load(namespaces), {
+      now: opts.now, digest: this.digest,
+    }).filter((memory) => {
+      const slot = claimSlot(memory.memory);
+      return slot !== null && slots.has(slot);
+    });
+    const { entries, conflicts } = joinMemoryClaims([...selected, ...peers]);
+    const contested = new Set(conflicts.map((conflict) => conflict.slot));
+    const canonical = new Map(entries.map(({ identity, memory }) => [identity, memory]));
+    const seen = new Set<string>();
+    const visible: MemoryView[] = [];
+    const include = (text: string): boolean => {
+      const identity = memoryClaimIdentity(text);
+      const slot = claimSlot(text);
+      if (seen.has(identity) || (slot !== null && contested.has(slot))) return false;
+      seen.add(identity);
+      return true;
+    };
+    const unique = (memories: MemoryView[]) => memories.flatMap((memory) => {
+      const representative = canonical.get(memoryClaimIdentity(memory.memory));
+      if (!representative || !include(memory.memory)) return [];
+      visible.push(representative);
+      return [representative];
+    });
+
     const lines: string[] = [];
-    if (prof.static.length > 0) {
+    if (conflicts.length > 0) {
+      lines.push('## Memory conflicts (⊤; unresolved, do not treat as facts)');
+      for (const { key, values } of conflicts) {
+        lines.push(`- ${escapeTurnContext(key)}: ${values.map((value) => escapeTurnContext(value.slice(0, 120))).join(' vs ')}`);
+      }
+    }
+    const staticMemories = unique(prof.static);
+    if (staticMemories.length > 0) {
       lines.push('## Profile (static)');
-      for (const m of prof.static) {
+      for (const m of staticMemories) {
         lines.push(`- ${escapeTurnContext(m.memory)}`);
       }
     }
-    if (prof.dynamic.length > 0) {
+    const dynamicMemories = unique(prof.dynamic);
+    if (dynamicMemories.length > 0) {
       lines.push('## Profile (dynamic)');
-      for (const m of prof.dynamic) {
+      for (const m of dynamicMemories) {
         lines.push(`- ${escapeTurnContext(m.memory)}`);
       }
     }
 
-    const seenProfileVids = new Set([...prof.static, ...prof.dynamic].map((m) => m.vid));
-    const recalledHits = hits.filter((h) => !(h.kind === 'memory' && seenProfileVids.has(h.vid)));
+    const recalledHits = hits.flatMap((hit) => {
+      if (!hit.memory) return include(hit.text) ? [hit] : [];
+      return unique([hit.memory]).map((memory) => ({ ...hit, text: memory.memory }));
+    });
     if (recalledHits.length > 0) {
       lines.push('## Recalled');
       for (const h of recalledHits) {
@@ -558,12 +610,7 @@ export class MemoryService {
     }
 
     if (opts.includeRelations) {
-      const memories = [
-        ...prof.static,
-        ...prof.dynamic,
-        ...recalledHits.flatMap((hit) => hit.memory ? [hit.memory] : []),
-      ];
-      const byVid = new Map(memories.map((memory) => [memory.vid, memory]));
+      const byVid = new Map(visible.map((memory) => [memory.vid, memory]));
       const recalled = toMemoryLatticeValue([...byVid.values()], prof.root);
       const { edges } = hasseReduceMemoryRelations(recalled.value);
       if (edges.length > 0) {
