@@ -391,7 +391,6 @@ function lowerTsFile(
               continue;
             }
             seenCalls.add(callKey);
-            if (seenCalls.size >= 40) callsTruncated = true;
             callCount += 1;
             bodyOps.push(
               createOp({
@@ -997,7 +996,10 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
 
   let totalOps = 1;
   const countOps = (op: Operation): number => {
-    if (op.attrs.callsTruncated === true) truncated = true;
+    const { file } = op.loc;
+    if (op.attrs.callsTruncated === true && !file.startsWith('test/') && !file.endsWith('.test.ts')) {
+      truncated = true;
+    }
     let n = 1;
     for (const region of op.regions) {
       for (const block of region.blocks) {

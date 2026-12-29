@@ -43,16 +43,22 @@ describe('EffectLattice algebraic laws', () => {
 });
 
 describe('MLIR source lattice lowering, analysis, DAH projection, and introspection', () => {
-  it('marks call truncation per TypeScript symbol at the 40-call cap', async () => {
+  it.each([
+    { file: 'src/calls.ts', callCount: 40, dropped: false, truncated: false },
+    { file: 'test/calls.ts', callCount: 41, dropped: true, truncated: false },
+    { file: 'src/calls.test.ts', callCount: 41, dropped: true, truncated: false },
+    { file: 'src/calls.ts', callCount: 41, dropped: true, truncated: true },
+  ])('tracks omitted calls for $file with $callCount calls', async ({ file, callCount, dropped, truncated }) => {
     const dir = await mkdtemp(join(tmpdir(), 'disco-lattice-call-cap-'));
     try {
       await mkdir(join(dir, 'src'), { recursive: true });
-      const calls = Array.from({ length: 40 }, (_, index) => `  target${index}();`).join('\n');
-      await writeFile(join(dir, 'src/calls.ts'), `export function capped() {\n${calls}\n}\nexport function belowCap() {\n  alpha();\n  beta();\n}\n`);
+      await mkdir(join(dir, 'test'), { recursive: true });
+      const calls = Array.from({ length: callCount }, (_, index) => `  target${index}();`).join('\n');
+      await writeFile(join(dir, file), `export function capped() {\n${calls}\n}\nexport function belowCap() {\n  alpha();\n  beta();\n}\n`);
       const module = await lowerRepository(dir, { name: 'test/call-cap' });
-      expect(module.stats.truncated).toBe(true);
+      expect(module.stats.truncated).toBe(truncated);
       const symbols = fileOps(module).flatMap((file) => [...walkOps(file)]).filter((op) => op.dialect === 'sym');
-      expect(symbols.find((op) => op.symName === 'capped')?.attrs.callsTruncated).toBe(true);
+      expect(symbols.find((op) => op.symName === 'capped')?.attrs.callsTruncated).toBe(dropped ? true : undefined);
       expect(symbols.find((op) => op.symName === 'belowCap')?.attrs.callsTruncated).toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });
