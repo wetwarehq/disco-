@@ -3,13 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  compilePins,
   evaluateGate,
   hasseReduction,
   hasseReductionPoset,
+  isProtectedSteeringPath,
   type GatePolicy,
   type LatticeValue,
   type Pin,
 } from '../src/lattice/core.js';
+import { hasseReduceMemoryRelations, toMemoryLatticeValue } from '../src/memory/dah.js';
+import { tasteLoss } from '../src/taste/loss.js';
 import { lowerRepository } from '../src/lattice/lower.js';
 import { runCegarLoop } from '../src/rsi/cegar.js';
 import { TasteService } from '../src/taste/index.js';
@@ -136,4 +140,51 @@ it('computes Hasse reduction (transitive reduction) of a finite DAG and poset', 
   ]);
 
   expect(() => hasseReduction(['a', 'b'], [['a', 'b'], ['b', 'a']])).toThrow(/cycle/i);
+});
+
+it('scores partially overlapping taste masks via Jaccard similarity while skipping disjoint masks', () => {
+  const warmPortrait = toMask(['palette:warm', 'subject:portrait']);
+  const warmLandscape = toMask(['palette:warm', 'subject:landscape']);
+  const coolNight = toMask(['palette:cool', 'mood:dark']);
+  const active = warmPortrait | warmLandscape | coolNight;
+  const now = 1_000_000;
+  const res = tasteLoss(
+    warmPortrait,
+    [
+      { at: now, node: warmLandscape, options: [warmLandscape, coolNight], picks: [0] },
+      { at: now, node: coolNight, options: [coolNight, warmLandscape], picks: [0] },
+    ],
+    { now, active },
+  );
+  expect(res.judged).toBe(1);
+  expect(res.query).toBeGreaterThan(0);
+});
+
+it('compiles serialized human pins and protects steering paths', () => {
+  const [pin] = compilePins([
+    { id: 'no-rm', source: 'human', description: 'Forbid rm', forbidTool: 'shell', forbidSubstring: 'rm -rf' },
+  ]);
+  expect(pin!.check({ tool: 'shell', args: { cmd: 'ls' } })).toBe(false);
+  expect(pin!.check({ tool: 'read', args: { path: 'src/a.ts' } })).toBe(true);
+  expect(isProtectedSteeringPath('fleet.json')).toBe(true);
+  expect(isProtectedSteeringPath('src/lattice/core.ts')).toBe(true);
+  expect(isProtectedSteeringPath('src/tools/improve.ts')).toBe(false);
+});
+
+it('Hasse-reduces memory DAH relation edges and wraps memories in LatticeValue', () => {
+  const mk = (vid: string, peers: string[]) =>
+    ({
+      vid,
+      relations: peers.map((peerVid) => ({ label: 'extends', peerVid })),
+    }) as unknown as Parameters<typeof hasseReduceMemoryRelations>[0][number];
+  const memories = [mk('m1', ['m2', 'm3']), mk('m2', ['m3']), mk('m3', [])];
+  const reduced = hasseReduceMemoryRelations(memories);
+  expect(reduced.removed).toBe(1);
+  expect(reduced.edges).toEqual([
+    ['m1', 'm2'],
+    ['m2', 'm3'],
+  ]);
+  const val = toMemoryLatticeValue(memories, 'deadbeef');
+  expect(val).toMatchObject({ support: 3, completeness: 'complete' });
+  expect(val.provenance[0]).toBe('deadbeef');
 });

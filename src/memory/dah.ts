@@ -1,3 +1,4 @@
+import { hasseReduction, type HasseReductionResult, type LatticeValue } from '../lattice/core.js';
 import { blake3 } from '../ledger/blake3.js';
 import {
   emptyGraph,
@@ -469,4 +470,45 @@ export function relatedMemories(
     }
   }
   return [...neighborVids].map((k) => byVid.get(k)!).filter((m) => !m.isForgotten);
+}
+
+/**
+ * Applies Hasse Reduction (transitive reduction) over directed `extends`/`derives`/`updates`
+ * memory relation edges so recall provenance contains only minimal cover edges.
+ * Falls back to the unreduced edges if a cycle is present.
+ */
+export function hasseReduceMemoryRelations(memories: readonly MemoryView[]): HasseReductionResult<string> {
+  const nodes = memories.map((m) => m.vid);
+  const nodeSet = new Set(nodes);
+  const edges: Array<[string, string]> = [];
+  for (const m of memories) {
+    for (const rel of m.relations) {
+      if (
+        (rel.label === 'extends' || rel.label === 'derives' || rel.label === 'updates') &&
+        nodeSet.has(rel.peerVid) &&
+        m.vid !== rel.peerVid
+      ) {
+        edges.push([m.vid, rel.peerVid]);
+      }
+    }
+  }
+  try {
+    return hasseReduction(nodes, edges);
+  } catch {
+    return { nodes, edges, removed: 0 };
+  }
+}
+
+/** Wraps projected memories in a typed `LatticeValue` with support and provenance. */
+export function toMemoryLatticeValue(
+  memories: MemoryView[],
+  dahRootHex: string,
+  truncated = false,
+): LatticeValue<MemoryView[]> {
+  return {
+    value: memories,
+    support: memories.length,
+    completeness: truncated ? 'truncated' : 'complete',
+    provenance: [dahRootHex, ...memories.slice(0, 8).map((m) => m.vid)],
+  };
 }

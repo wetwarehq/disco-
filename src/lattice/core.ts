@@ -40,6 +40,47 @@ export interface Pin<T> {
   check: (candidate: T) => boolean;
 }
 
+export interface SerializedPin {
+  id: string;
+  source: 'human' | 'system';
+  description: string;
+  /** Rejects candidates whose stringified form matches this substring (case-insensitive). */
+  forbidSubstring?: string;
+  /** Rejects candidates whose `tool` name matches this exact tool name. */
+  forbidTool?: string;
+}
+
+/** Paths that autonomous RSI is never allowed to self-modify (steering guardrail). */
+const PROTECTED_STEERING_PATTERNS = [
+  /(?:^|\/)fleet\.json$/i,
+  /(?:^|\/)src\/lattice\/core\.ts$/i,
+  /(?:^|\/)etc\/disco\//i,
+];
+
+export function isProtectedSteeringPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  return PROTECTED_STEERING_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+export function compilePins(
+  defs: readonly SerializedPin[],
+): Pin<{ tool?: string; text?: string; args?: Record<string, unknown> }>[] {
+  return defs.map((def) => ({
+    id: def.id,
+    source: def.source,
+    description: def.description,
+    check: (candidate) => {
+      if (def.forbidTool && candidate.tool === def.forbidTool) return false;
+      if (def.forbidSubstring) {
+        const needle = def.forbidSubstring.toLowerCase();
+        const hay = `${candidate.text ?? ''} ${candidate.args ? JSON.stringify(candidate.args) : ''}`.toLowerCase();
+        if (hay.includes(needle)) return false;
+      }
+      return true;
+    },
+  }));
+}
+
 export function evaluateGate<T>(
   input: LatticeValue<T>,
   policy: GatePolicy,

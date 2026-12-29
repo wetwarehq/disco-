@@ -179,6 +179,15 @@ export class BackgroundRsiService {
         UNIQUE (repo, kind, source_root)
       );
       CREATE INDEX IF NOT EXISTS idx_rsi_actions_repo_at ON actions (repo, at DESC);
+      CREATE TABLE IF NOT EXISTS outcomes (
+        id TEXT PRIMARY KEY,
+        repo TEXT NOT NULL,
+        pr_url TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('merged', 'reverted', 'closed', 'ci_failed')),
+        goal TEXT NOT NULL,
+        at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_rsi_outcomes_repo_at ON outcomes (repo, at DESC);
     `);
     const snapshotColumns = this.db.prepare('PRAGMA table_info(snapshots)').all() as Row[];
     if (!snapshotColumns.some((column) => column.name === 'cegar_status')) {
@@ -268,6 +277,46 @@ export class BackgroundRsiService {
       snapshot.stats.files,
       snapshot.stats.totalLines,
     );
+  }
+
+  recordOutcome(input: {
+    repo: string;
+    prUrl: string;
+    status: 'merged' | 'reverted' | 'closed' | 'ci_failed';
+    goal: string;
+  }): void {
+    const at = this.now();
+    this.db.prepare(`
+      INSERT INTO outcomes (id, repo, pr_url, status, goal, at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(randomUUID(), input.repo, input.prUrl, input.status, input.goal, at);
+  }
+
+  recentOutcomeScore(repo: string, limit = 10): {
+    total: number;
+    merged: number;
+    reverted: number;
+    ciFailed: number;
+    score: number;
+  } {
+    const rows = this.db.prepare(`
+      SELECT status FROM outcomes WHERE repo = ? ORDER BY at DESC, id DESC LIMIT ?
+    `).all(repo, limit) as Row[];
+    let merged = 0;
+    let reverted = 0;
+    let ciFailed = 0;
+    for (const row of rows) {
+      if (row.status === 'merged') merged += 1;
+      else if (row.status === 'reverted') reverted += 1;
+      else if (row.status === 'ci_failed') ciFailed += 1;
+    }
+    return {
+      total: rows.length,
+      merged,
+      reverted,
+      ciFailed,
+      score: merged - 2 * reverted - ciFailed,
+    };
   }
 
   private recentSnapshots(repo: string): StoredSnapshot[] {
