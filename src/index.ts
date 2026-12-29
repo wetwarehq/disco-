@@ -80,7 +80,11 @@ import { RollStoryService, narrateRollFrame } from './tools/roll-story.js';
 import { requestRollStagings, repairRollStagingPhysics } from './tools/roll-staging.js';
 import { runWaterRoll, runWaterVocabulary, type WaterRollInput } from './tools/water-roll.js';
 import { RecurseService } from './tools/recurse.js';
-import { ImproveService } from './tools/improve.js';
+import {
+  DEFAULT_RSI_ENGINEERING_MODEL,
+  DEFAULT_RSI_RESEARCH_MODEL,
+  ImproveService,
+} from './tools/improve.js';
 import { BackgroundRsiService } from './tools/background-rsi.js';
 
 await applyKeystore(process.env);
@@ -357,19 +361,41 @@ const githubBuilds = new GitHubBuilds({
   notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
   log: (msg, extra) => log(msg, extra),
 });
+const rsiResearchModel = fleet.integrations?.improve?.researchModel ?? DEFAULT_RSI_RESEARCH_MODEL;
+const rsiEngineeringModel = fleet.integrations?.improve?.engineeringModel ?? DEFAULT_RSI_ENGINEERING_MODEL;
+const recurseResearchModel = fleet.integrations?.recurse?.researchModel ?? DEFAULT_RSI_RESEARCH_MODEL;
+const recurseEngineeringModel = fleet.integrations?.recurse?.engineeringModel ?? DEFAULT_RSI_ENGINEERING_MODEL;
+const notifyLinearNoticeboard =
+  linearClient && fleet.defaults.linearTeam
+    ? async (title: string, description: string) => {
+        void linearClient
+          .createIssue({
+            teamKey: fleet.defaults.linearTeam!,
+            title,
+            description,
+          })
+          .catch((error) =>
+            log('linear noticeboard failed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+      }
+    : undefined;
 const recurseRunner =
   rt.openrouterApiKey && analyzeRunners
     ? new RecurseService({
         githubToken: rt.githubToken,
         apiKey: rt.openrouterApiKey,
         ledgerSigningKey: rt.ledgerSigningKey,
-        researchModel,
+        researchModel: recurseResearchModel,
+        engineeringModel: recurseEngineeringModel,
         conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
         alphaxivApiKey: rt.alphaxivApiKey,
         fetchFn: fetch,
         parse: parseUrl,
         builds: githubBuilds,
         check: analyzeRunners.check,
+        ...(notifyLinearNoticeboard ? { notifyLinear: notifyLinearNoticeboard } : {}),
         log: (message, extra) => log(message, extra),
         ...(nameThreadRunner ? { nameThread: nameThreadRunner } : {}),
       })
@@ -377,7 +403,8 @@ const recurseRunner =
 const improveRunner = new ImproveService({
   githubToken: rt.githubToken,
   apiKey: rt.openrouterApiKey,
-  researchModel,
+  researchModel: rsiResearchModel,
+  engineeringModel: rsiEngineeringModel,
   conversationModel: fleet.defaults.models?.conversation ?? fleet.defaults.model,
   ...(fleet.integrations?.improve?.defaultRepo ? { defaultRepo: fleet.integrations.improve.defaultRepo } : {}),
   ...(fleet.integrations?.improve?.maxFiles ? { maxFiles: fleet.integrations.improve.maxFiles } : {}),
@@ -388,6 +415,7 @@ const improveRunner = new ImproveService({
   fetchFn: fetch,
   builds: githubBuilds,
   ...(analyzeRunners ? { check: analyzeRunners.check } : {}),
+  ...(notifyLinearNoticeboard ? { notifyLinear: notifyLinearNoticeboard } : {}),
   log: (msg, extra) => log(msg, extra),
 });
 

@@ -18,6 +18,7 @@ export interface AgentLoop {
   maxCostUsd: number;
   timeoutMs: number;
   plugins?: unknown[];
+  enableCompaction?: boolean;
   fetchFn?: typeof fetch;
 }
 
@@ -61,6 +62,28 @@ export function untrusted(text: string, cap: number): string {
   const truncated = text.length > limit;
   const value = `${text.slice(0, limit).toWellFormed()}${truncated ? '[truncated]' : ''}`;
   return value.replace(/<(\/?)turn-context/gi, '&lt;$1turn-context');
+}
+
+const COMPACT_KEEP_RECENT_GROUPS = 2;
+const COMPACT_SUMMARY_CHARS = 240;
+
+function compactTurnMessages(messages: Record<string, unknown>[]): void {
+  // Layout: [system, initial user, ...turn groups]. Each turn group starts at an assistant message.
+  // Compact older tool results in-place so untrusted output stays in role='tool' and assistant
+  // tool_calls keep their file paths / URLs paired by tool_call_id.
+  const groupStarts: number[] = [];
+  for (let i = 2; i < messages.length; i += 1) {
+    if (messages[i]?.role === 'assistant') groupStarts.push(i);
+  }
+  if (groupStarts.length <= COMPACT_KEEP_RECENT_GROUPS) return;
+  const cutIndex = groupStarts[groupStarts.length - COMPACT_KEEP_RECENT_GROUPS]!;
+  for (let i = 2; i < cutIndex; i += 1) {
+    const msg = messages[i];
+    if (msg?.role === 'tool' && typeof msg.content === 'string' && msg.content.length > COMPACT_SUMMARY_CHARS) {
+      const snippet = msg.content.replace(/\s+/g, ' ').trim().slice(0, COMPACT_SUMMARY_CHARS);
+      msg.content = `[compacted] ${snippet}…`;
+    }
+  }
 }
 
 export async function runAgentLoop(loop: AgentLoop): Promise<AgentLoopResult> {
@@ -164,6 +187,7 @@ export async function runAgentLoop(loop: AgentLoop): Promise<AgentLoopResult> {
       if (signal.aborted) throw new Error('OpenRouter request timed out');
       messages.push({ role: 'tool', tool_call_id: call.id, content: result });
     }
+    if (loop.enableCompaction) compactTurnMessages(messages);
 
     if (steps >= loop.maxSteps || costUsd >= loop.maxCostUsd) {
       messages.push({ role: 'user', content: FINAL_INSTRUCTION });

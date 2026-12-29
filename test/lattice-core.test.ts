@@ -2,7 +2,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { evaluateGate, type GatePolicy, type LatticeValue, type Pin } from '../src/lattice/core.js';
+import {
+  evaluateGate,
+  hasseReduction,
+  hasseReductionPoset,
+  type GatePolicy,
+  type LatticeValue,
+  type Pin,
+} from '../src/lattice/core.js';
 import { lowerRepository } from '../src/lattice/lower.js';
 import { runCegarLoop } from '../src/rsi/cegar.js';
 import { TasteService } from '../src/taste/index.js';
@@ -96,4 +103,37 @@ it('does not mistake CEGAR convergence on a truncated checkout for complete evid
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('computes Hasse reduction (transitive reduction) of a finite DAG and poset', () => {
+  const diamond = hasseReduction(
+    ['bot', 'a', 'b', 'top'],
+    [
+      ['bot', 'a'],
+      ['bot', 'b'],
+      ['a', 'top'],
+      ['b', 'top'],
+      ['bot', 'top'],
+    ],
+  );
+  expect(diamond.removed).toBe(1);
+  expect(diamond.edges).toEqual([
+    ['bot', 'a'],
+    ['bot', 'b'],
+    ['a', 'top'],
+    ['b', 'top'],
+  ]);
+
+  // Bitmask subset poset: 0b00 < 0b01, 0b10 < 0b11
+  const masks = [0b00, 0b01, 0b10, 0b11];
+  const poset = hasseReductionPoset(masks, (x, y) => (x & y) === x);
+  expect(poset.removed).toBe(1);
+  expect(poset.edges).toEqual([
+    [0, 1],
+    [0, 2],
+    [1, 3],
+    [2, 3],
+  ]);
+
+  expect(() => hasseReduction(['a', 'b'], [['a', 'b'], ['b', 'a']])).toThrow(/cycle/i);
 });

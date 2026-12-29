@@ -30,6 +30,8 @@ import type { ParsedTextResult } from './parse-run.js';
 import { repoTools, withRepoCheckout } from './repo-tools.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+export const DEFAULT_RSI_RESEARCH_MODEL = 'openrouter/google/gemini-4-carbon';
+export const DEFAULT_RSI_ENGINEERING_MODEL = 'openrouter/x-ai/grok-4.7';
 export const DEFAULT_IMPROVE_REPO = 'wetwarehq/disco-';
 const SPEC_LIMIT = 24_000;
 
@@ -56,6 +58,7 @@ export interface ImproveDeps {
   githubToken?: string;
   apiKey?: string;
   researchModel: string;
+  engineeringModel?: string;
   conversationModel: string;
   defaultRepo?: string;
   maxFiles?: number;
@@ -66,6 +69,7 @@ export interface ImproveDeps {
   fetchFn?: typeof fetch;
   builds: Pick<GitHubBuilds, 'start' | 'preflight' | 'reserve' | 'releaseReservation' | 'allowedRepos'>;
   check?: (prUrl: string) => Promise<ParsedTextResult>;
+  notifyLinear?: (title: string, body: string) => Promise<void>;
   log?: (message: string, extra: Record<string, unknown>) => void;
 }
 
@@ -480,6 +484,7 @@ export class ImproveService {
               maxSteps: 12,
               maxCostUsd: 0.35,
               timeoutMs: 180_000,
+              enableCompaction: true,
               fetchFn: this.fetchFn,
             });
             report = loopResult.text.trim() || fallbackIntrospectReport(repo, module, analysis, dah.rootHex);
@@ -552,6 +557,7 @@ export class ImproveService {
           maxSteps: 14,
           maxCostUsd: 0.45,
           timeoutMs: 210_000,
+          enableCompaction: true,
           fetchFn: this.fetchFn,
         });
         return { spec: loopResult.text.trim(), mlir, before };
@@ -591,6 +597,7 @@ export class ImproveService {
         username: request.username,
         channelId: thread.channelId,
         envelope,
+        ...(this.deps.engineeringModel ? { model: this.deps.engineeringModel } : {}),
         onAgentSummary: (summary) => {
           buildSummary = summary;
         },
@@ -651,6 +658,14 @@ export class ImproveService {
                 await thread.send(part);
               } catch {}
             }
+          }
+          if (this.deps.notifyLinear) {
+            try {
+              await this.deps.notifyLinear(
+                `[RSI/improve] ${goal.slice(0, 100)} (${repo})`,
+                `PR: ${prUrl}\n\n${diffMarkdown || goal}`,
+              );
+            } catch {}
           }
           if (!this.deps.check) return;
           let result = 'Check unavailable.';
