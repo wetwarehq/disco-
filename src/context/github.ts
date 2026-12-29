@@ -51,11 +51,11 @@ export class GitHubReader {
     const isSha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value);
     if (pr.merged === true) {
       if (!isSha(pr.merge_commit_sha)) return 'merged';
-      const marker = `This reverts commit ${pr.merge_commit_sha}.`;
+      const marker = new RegExp(`^This reverts commit ${pr.merge_commit_sha}[.,]`, 'm');
       const query = encodeURIComponent(`repo:${repo} "${pr.merge_commit_sha}"`);
       const matches = await get(`/search/commits?q=${query}`);
       return matches.items?.some((item: { commit?: { message?: string } }) =>
-        item.commit?.message?.split(/\r?\n/).includes(marker)) ? 'reverted' : 'merged';
+        marker.test(item.commit?.message ?? '')) ? 'reverted' : 'merged';
     }
     if (pr.state === 'closed') return 'closed';
     if (pr.state !== 'open' || !isSha(pr.head?.sha)) return null;

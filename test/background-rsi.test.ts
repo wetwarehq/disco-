@@ -155,6 +155,20 @@ describe('BackgroundRsiService', () => {
   });
 
   it.each([
+    [', reversing changes made to the parent.', 'reverted'],
+    ['0.', 'merged'],
+  ])('matches a merge revert only at the SHA boundary: %s', async (suffix, expected) => {
+    const sha = 'a'.repeat(40);
+    const reader = new GitHubReader('test-token', async (url) => {
+      if (new URL(String(url)).pathname === '/search/commits') {
+        return Response.json({ items: [{ commit: { message: `Revert change\n\nThis reverts commit ${sha}${suffix}` } }] });
+      }
+      return Response.json({ merged: true, merge_commit_sha: sha });
+    });
+    await expect(reader.checkPrOutcome('https://github.com/owner/repo/pull/2')).resolves.toBe(expected);
+  });
+
+  it.each([
     ['apply', ['a', 'b'], true, true],
     ['recurse', ['a', 'a'], false, false],
   ] as const)('blocks %s on incomplete source evidence', async (_kind, roots, truncated, fixpointConverged) => {
