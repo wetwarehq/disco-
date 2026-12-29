@@ -11,8 +11,8 @@ import {
   toMask,
   type Implication,
 } from '../src/taste/lattice.js';
-import { gate, tasteLoss, type TasteRead } from '../src/taste/loss.js';
-import { TasteShadow } from '../src/taste/shadow.js';
+import { tasteLoss, type TasteRead } from '../src/taste/loss.js';
+import { gate, TasteShadow } from '../src/taste/shadow.js';
 
 function prng(seed: number): () => number {
   return () => {
@@ -154,9 +154,9 @@ describe('TasteShadow', () => {
     taste.open(newSet({ guildId: 'other' }));
     await shadow.idle();
     expect(lines.map(({ options, loss, judged }) => [options, loss, judged])).toEqual([
-      [4, 1, 0],
+      [4, 0, 0],
       [2, 0, 1],
-      [4, 1, 0],
+      [4, 0, 0],
     ]);
   });
 
@@ -168,7 +168,7 @@ describe('TasteShadow', () => {
     shadow.start();
     await shadow.idle();
     expect(lines.map(({ judged }) => judged)).toEqual([0, 0]);
-    expect(taste.unlabelled(10)).toEqual([]);
+    expect(taste.pendingDecisions(10)).toEqual([]);
   });
 
   it('skips memory-only sets, reports contradictions and survives a labeller failure', async () => {

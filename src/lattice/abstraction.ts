@@ -3,8 +3,8 @@ import {
   EffectLattice,
   type EffectLatticeValue,
   type EffectTag,
-  type JoinSemilattice,
 } from './analysis.js';
+import type { JoinSemilattice } from './core.js';
 
 export interface AbstractDomain<C, A> {
   lattice: JoinSemilattice<A>;
@@ -19,19 +19,18 @@ export function reducedProduct<C, A, B>(
   reduce: (a: A, b: B) => [A, B],
 ): AbstractDomain<C, [A, B]> {
   const lattice: JoinSemilattice<[A, B]> = {
-    bottom: () => [d1.lattice.bottom(), d2.lattice.bottom()],
+    bot: () => [d1.lattice.bot(), d2.lattice.bot()],
     top: () => [d1.lattice.top(), d2.lattice.top()],
+    isTop: ([a, b]) => d1.lattice.isTop(a) && d2.lattice.isTop(b),
+    leq: (a, b) => d1.leq(a[0], b[0]) && d2.leq(a[1], b[1]),
     join(left, right) {
       const [a, b] = reduce(d1.lattice.join(left[0], right[0]), d2.lattice.join(left[1], right[1]));
       return [a, b];
     },
-    equals(left, right) {
-      return d1.lattice.equals(left[0], right[0]) && d2.lattice.equals(left[1], right[1]);
-    },
   };
   return {
     lattice,
-    leq: (a, b) => d1.leq(a[0], b[0]) && d2.leq(a[1], b[1]),
+    leq: lattice.leq,
     alpha(concrete) {
       return reduce(d1.alpha(concrete), d2.alpha(concrete));
     },
@@ -94,9 +93,7 @@ export const EffectDomain: AbstractDomain<EffectTag[], EffectLatticeValue> = {
   get lattice() {
     return EffectLattice;
   },
-  leq(a, b) {
-    return b.kind === 'top' || (a.kind !== 'top' && a.tags.every((tag) => b.tags.includes(tag)));
-  },
+  leq: EffectLattice.leq,
   alpha(concrete) {
     return effectValueFromTags(concrete);
   },

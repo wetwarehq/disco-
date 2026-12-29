@@ -937,6 +937,7 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
   const symbols: Record<string, SymbolEntry> = {};
   const dialects: Record<string, number> = {};
   let skippedFiles = collected.skipped;
+  let truncated = collected.skipped > 0;
   let totalLines = 0;
   let totalBytes = 0;
   let totalImports = 0;
@@ -947,6 +948,7 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
     const absPath = resolve(realRoot, relPath);
     if (!isWithin(realRoot, absPath)) {
       skippedFiles += 1;
+      truncated = true;
       continue;
     }
     let info;
@@ -954,10 +956,12 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
       info = await lstat(absPath);
     } catch {
       skippedFiles += 1;
+      truncated = true;
       continue;
     }
     if (!info.isFile() || info.isSymbolicLink() || info.size > maxFileBytes) {
       skippedFiles += 1;
+      truncated = true;
       continue;
     }
     const raw = await readFile(absPath);
@@ -993,6 +997,7 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
 
   let totalOps = 1;
   const countOps = (op: Operation): number => {
+    if (op.attrs.callsTruncated === true) truncated = true;
     let n = 1;
     for (const region of op.regions) {
       for (const block of region.blocks) {
@@ -1026,6 +1031,7 @@ export async function lowerRepository(rootDir: string, options: LowerOptions = {
     stats: {
       files: files.length,
       skippedFiles,
+      truncated,
       totalLines,
       totalBytes,
       ops: totalOps,

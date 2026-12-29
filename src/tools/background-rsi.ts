@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { RecurseSource, RecurseService, RecurseThread } from './recurse.js';
 import type { ImproveService, ImproveSnapshot, ImproveThread } from './improve.js';
 import type { AbstractionConfig } from '../lattice/abstraction.js';
+import { evaluateGate, type Completeness } from '../lattice/core.js';
 import type { Envelope } from '../envelope.js';
 import type { CegarResult } from '../rsi/cegar.js';
 
@@ -356,6 +357,18 @@ export class BackgroundRsiService {
       });
     }
 
+    const completeness: Completeness = !snapshot.stats.truncated && snapshot.fixpointConverged ? 'complete' : 'truncated';
+    const gate = evaluateGate(
+      { value: snapshot, support: snapshot.stats.files, completeness, provenance: [snapshot.sourceRoot] },
+      { mode: this.autoApply ? 'live' : 'off', minSupport: 1, maxLoss: Infinity, requireComplete: true },
+      { loss: snapshot.loss.loss },
+    );
+    if (!gate.allowed && gate.reason !== 'off') {
+      this.decisions.set(repo, 'blocked');
+      this.deps.log?.('background RSI lattice gate blocked action', { repo, ...gate });
+      return;
+    }
+
     const preflight = this.deps.improve.preflight(repo, 'apply');
     if (preflight) {
       this.decisions.set(repo, preflight.status);
@@ -368,7 +381,7 @@ export class BackgroundRsiService {
     const dailyLimit = this.actionsToday(repo, at) >= this.maxPrsPerDay;
     const dedup = this.dedupHit(repo, actionKind, snapshot.sourceRoot);
     if (
-      !this.autoApply ||
+      !gate.allowed ||
       !this.deps.channelId ||
       !this.deps.openImproveThread ||
       cooling ||

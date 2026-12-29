@@ -249,6 +249,7 @@ describe('POST /hook improve', () => {
       stats: {
         files: 10,
         skippedFiles: 0,
+        truncated: false,
         totalLines: 500,
         totalBytes: 12000,
         ops: 80,

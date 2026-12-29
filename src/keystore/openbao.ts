@@ -129,7 +129,11 @@ function formatBaoError(status: number, body: OpenBaoResponse | undefined, conte
   return `openbao ${context} failed (HTTP ${status})${detail}`;
 }
 
-export async function waitForOpenBaoReady(config: OpenBaoConfig): Promise<void> {
+function readinessSignal(config: OpenBaoConfig): AbortSignal {
+  return AbortSignal.timeout(Math.min(2_147_483_647, Math.max(1, Math.floor(config.healthTimeoutMs ?? 5000))));
+}
+
+export async function waitForOpenBaoReady(config: OpenBaoConfig, signal = readinessSignal(config)): Promise<void> {
   const fetcher = config.fetchImpl ?? fetch;
   const timeoutMs = config.healthTimeoutMs ?? 5000;
   const pollMs = config.pollIntervalMs ?? 250;
@@ -138,12 +142,12 @@ export async function waitForOpenBaoReady(config: OpenBaoConfig): Promise<void> 
 
   let lastReason = 'unreachable';
   while (true) {
-    const remainingMs = deadline - Date.now();
     try {
+      signal.throwIfAborted();
       const response = await fetcher(url, {
         method: 'GET',
         headers: baseHeaders(config),
-        signal: AbortSignal.timeout(Math.max(1, remainingMs)),
+        signal,
       });
       // 200 = initialized & unsealed & active, 429 = unsealed & standby, 472/473 = DR/perf standby
       if (response.status === 200 || response.status === 429 || response.status === 472 || response.status === 473) {
@@ -161,14 +165,15 @@ export async function waitForOpenBaoReady(config: OpenBaoConfig): Promise<void> 
       }
     }
     const sleepMs = Math.min(pollMs, deadline - Date.now());
-    if (sleepMs <= 0) {
+    if (signal.aborted || sleepMs <= 0) {
       throw new Error(`openbao not ready at ${config.addr}: ${lastReason}`);
     }
     await new Promise((resolve) => setTimeout(resolve, sleepMs));
   }
 }
 
-export async function resolveOpenBaoToken(config: OpenBaoConfig): Promise<string> {
+export async function resolveOpenBaoToken(config: OpenBaoConfig, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   const fetcher = config.fetchImpl ?? fetch;
   if (config.roleId) {
     const secretId = config.secretIdFile
@@ -181,6 +186,7 @@ export async function resolveOpenBaoToken(config: OpenBaoConfig): Promise<string
       method: 'POST',
       headers: { ...baseHeaders(config), 'content-type': 'application/json' },
       body: JSON.stringify({ role_id: config.roleId, secret_id: secretId }),
+      signal: signal ?? null,
     });
     const body = await parseJsonBody<OpenBaoResponse>(response);
     if (!response.ok || !body?.auth?.client_token) {
@@ -233,12 +239,14 @@ export async function initOpenBaoStore(config: OpenBaoConfig, publicKey: PublicK
   }
 }
 
-export async function readOpenBaoPublicKey(config: OpenBaoConfig, token?: string): Promise<PublicKeyJson> {
-  const activeToken = token ?? (await resolveOpenBaoToken(config));
+export async function readOpenBaoPublicKey(config: OpenBaoConfig, token?: string, signal?: AbortSignal): Promise<PublicKeyJson> {
+  signal?.throwIfAborted();
+  const activeToken = token ?? (await resolveOpenBaoToken(config, signal));
   const fetcher = config.fetchImpl ?? fetch;
   const response = await fetcher(kvDataUrl(config, '_meta'), {
     method: 'GET',
     headers: baseHeaders(config, activeToken),
+    signal: signal ?? null,
   });
   const body = await parseJsonBody<OpenBaoResponse<Kv2ReadData<MetaPayload>>>(response);
   if (response.status === 404) {
@@ -254,12 +262,14 @@ export async function readOpenBaoPublicKey(config: OpenBaoConfig, token?: string
   return payload.publicKey;
 }
 
-export async function listOpenBaoSecrets(config: OpenBaoConfig, token?: string): Promise<string[]> {
-  const activeToken = token ?? (await resolveOpenBaoToken(config));
+export async function listOpenBaoSecrets(config: OpenBaoConfig, token?: string, signal?: AbortSignal): Promise<string[]> {
+  signal?.throwIfAborted();
+  const activeToken = token ?? (await resolveOpenBaoToken(config, signal));
   const fetcher = config.fetchImpl ?? fetch;
   const response = await fetcher(kvMetadataListUrl(config), {
     method: 'GET',
     headers: baseHeaders(config, activeToken),
+    signal: signal ?? null,
   });
   if (response.status === 404) return [];
   const body = await parseJsonBody<OpenBaoResponse<{ keys?: unknown }>>(response);
@@ -369,9 +379,10 @@ export async function sealIntoOpenBao(config: OpenBaoConfig, entries: Record<str
 }
 
 export async function openOpenBaoStore(config: OpenBaoConfig, privateKey: string): Promise<Record<string, string>> {
-  await waitForOpenBaoReady(config);
-  const token = await resolveOpenBaoToken(config);
-  const publicKey = await readOpenBaoPublicKey(config, token);
+  const signal = readinessSignal(config);
+  await waitForOpenBaoReady(config, signal);
+  const token = await resolveOpenBaoToken(config, signal);
+  const publicKey = await readOpenBaoPublicKey(config, token, signal);
   const derived = publicFromPrivate(privateKey);
   if (
     derived.v !== publicKey.v ||
@@ -381,13 +392,15 @@ export async function openOpenBaoStore(config: OpenBaoConfig, privateKey: string
   ) {
     throw new Error('keystore private key does not match OpenBao store public key');
   }
-  const names = await listOpenBaoSecrets(config, token);
+  const names = await listOpenBaoSecrets(config, token, signal);
   const fetcher = config.fetchImpl ?? fetch;
   const values: Record<string, string> = {};
   for (const name of names) {
+    signal.throwIfAborted();
     const response = await fetcher(kvDataUrl(config, name), {
       method: 'GET',
       headers: baseHeaders(config, token),
+      signal,
     });
     if (response.status === 404) continue;
     const body = await parseJsonBody<OpenBaoResponse<Kv2ReadData<SecretPayload>>>(response);
@@ -400,5 +413,6 @@ export async function openOpenBaoStore(config: OpenBaoConfig, privateKey: string
     }
     values[name] = open(privateKey, name, payload.record);
   }
+  signal.throwIfAborted();
   return values;
 }

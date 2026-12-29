@@ -1,15 +1,9 @@
+import type { JoinSemilattice } from './core.js';
 import { fileOps, walkOps, type ModuleOp, type SymbolEntry } from './ir.js';
 
 interface AbstractionConfig {
   generation: number;
   symbolScopedFiles: string[];
-}
-
-export interface JoinSemilattice<T> {
-  bottom(): T;
-  top(): T;
-  join(left: T, right: T): T;
-  equals(left: T, right: T): boolean;
 }
 
 export type EffectTag = 'untrusted' | 'secret' | 'exec' | 'eval' | 'fs-write' | 'network';
@@ -22,10 +16,16 @@ export interface EffectLatticeValue {
 const ALL_EFFECT_TAGS: EffectTag[] = ['eval', 'exec', 'fs-write', 'network', 'secret', 'untrusted'];
 const DEFAULT_ABSTRACTION: AbstractionConfig = { generation: 0, symbolScopedFiles: [] };
 
-export const EffectLattice: JoinSemilattice<EffectLatticeValue> = {
-  bottom: () => ({ kind: 'bottom', tags: [] }),
-  top: () => ({ kind: 'top', tags: [...ALL_EFFECT_TAGS] }),
-  join(left, right) {
+export const EffectLattice: JoinSemilattice<EffectLatticeValue> & {
+  bottom(): EffectLatticeValue;
+  equals(a: EffectLatticeValue, b: EffectLatticeValue): boolean;
+} = {
+  bot: (): EffectLatticeValue => ({ kind: 'bottom', tags: [] }),
+  bottom: (): EffectLatticeValue => EffectLattice.bot(),
+  top: (): EffectLatticeValue => ({ kind: 'top', tags: [...ALL_EFFECT_TAGS] }),
+  isTop: (value) => value.kind === 'top',
+  leq: (a, b) => b.kind === 'top' || (a.kind !== 'top' && a.tags.every((tag) => b.tags.includes(tag))),
+  join(left: EffectLatticeValue, right: EffectLatticeValue): EffectLatticeValue {
     if (left.kind === 'top' || right.kind === 'top') return EffectLattice.top();
     if (left.kind === 'bottom') return right;
     if (right.kind === 'bottom') return left;
@@ -33,10 +33,8 @@ export const EffectLattice: JoinSemilattice<EffectLatticeValue> = {
     if (merged.length === ALL_EFFECT_TAGS.length) return EffectLattice.top();
     return { kind: 'set', tags: merged };
   },
-  equals(left, right) {
-    if (left.kind !== right.kind) return false;
-    if (left.tags.length !== right.tags.length) return false;
-    return left.tags.every((tag, idx) => tag === right.tags[idx]);
+  equals(left: EffectLatticeValue, right: EffectLatticeValue) {
+    return EffectLattice.leq(left, right) && EffectLattice.leq(right, left);
   },
 };
 
@@ -57,7 +55,7 @@ export function solveFixpoint<T>(
   const sortedNodes = [...nodes].sort();
   const states: Record<string, T> = {};
   for (const node of sortedNodes) {
-    states[node] = initial[node] ?? lattice.bottom();
+    states[node] = initial[node] ?? lattice.bot();
   }
   let iterations = 0;
   let converged = false;
@@ -67,7 +65,7 @@ export function solveFixpoint<T>(
     for (const node of sortedNodes) {
       const prev = states[node]!;
       const next = lattice.join(prev, step(node, states));
-      if (!lattice.equals(prev, next)) {
+      if (!lattice.leq(next, prev)) {
         states[node] = next;
         changed = true;
       }
@@ -198,7 +196,7 @@ const ENTRYPOINT_BASENAMES = new Set([
 
 function symbolScopesForFile(
   fOp: ReturnType<typeof fileOps>[number],
-): { nodes: string[]; states: Record<string, EffectLatticeValue> } | null {
+): { nodes: string[]; states: Record<string, EffectLatticeValue>; converged: boolean } | null {
   if (fOp.dialect !== 'ts') return null;
   const symbols = fOp.regions.flatMap((region) => region.blocks.flatMap((block) =>
     block.ops.filter((op) => op.dialect === 'sym'),
@@ -259,7 +257,7 @@ function symbolScopesForFile(
     }
     return value;
   });
-  return { nodes, states: fixpoint.states };
+  return { nodes, states: fixpoint.states, converged: fixpoint.converged };
 }
 
 function isRefinableFile(module: ModuleOp, file: string): boolean {
@@ -338,6 +336,7 @@ export function analyzeModule(
   const suppressed: TaintFinding[] = [];
   const appliedScopedFiles: string[] = [];
   const scopedFiles = new Set(abstraction.symbolScopedFiles);
+  let fixpointConverged = fixpoint.converged;
   for (const file of files) {
     if (file.startsWith('test/') || file.endsWith('.test.ts')) continue;
     const direct = directEffects[file]!;
@@ -347,7 +346,10 @@ export function analyzeModule(
     const scopes = scopedFiles.has(file)
       ? symbolScopesForFile(fileOps(module).find((op) => op.loc.file === file)!)
       : null;
-    if (scopes) appliedScopedFiles.push(file);
+    if (scopes) {
+      appliedScopedFiles.push(file);
+      fixpointConverged &&= scopes.converged;
+    }
     const scopeValues = scopes ? Object.values(scopes.states) : [];
     const hasUntrustedExec = scopes
       ? scopeValues.some((value) => value.tags.includes('untrusted') && value.tags.includes('exec'))
@@ -450,7 +452,7 @@ export function analyzeModule(
     directEffects,
     propagatedEffects: fixpoint.states,
     fixpointIterations: fixpoint.iterations,
-    fixpointConverged: fixpoint.converged,
+    fixpointConverged,
     taintFindings,
     refinement: {
       generation: abstraction.generation,

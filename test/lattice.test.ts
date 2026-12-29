@@ -50,6 +50,7 @@ describe('MLIR source lattice lowering, analysis, DAH projection, and introspect
       const calls = Array.from({ length: 40 }, (_, index) => `  target${index}();`).join('\n');
       await writeFile(join(dir, 'src/calls.ts'), `export function capped() {\n${calls}\n}\nexport function belowCap() {\n  alpha();\n  beta();\n}\n`);
       const module = await lowerRepository(dir, { name: 'test/call-cap' });
+      expect(module.stats.truncated).toBe(true);
       const symbols = fileOps(module).flatMap((file) => [...walkOps(file)]).filter((op) => op.dialect === 'sym');
       expect(symbols.find((op) => op.symName === 'capped')?.attrs.callsTruncated).toBe(true);
       expect(symbols.find((op) => op.symName === 'belowCap')?.attrs.callsTruncated).toBeUndefined();
