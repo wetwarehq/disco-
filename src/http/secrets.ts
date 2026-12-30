@@ -13,7 +13,7 @@ import { fingerprint } from '../keystore/master.js';
 import { authorized, HttpError, MAX_BODY, readJson, sendJson } from './shared.js';
 
 export interface SecretsDeps {
-  token: string;
+  tokens: string[];
   openbao: OpenBaoConfig;
   privateKeyPath: string;
   log?: (msg: string, extra: object) => void;
@@ -60,7 +60,7 @@ export async function handleSecretsRequest(
     sendJson(res, 405, { error: 'method not allowed' });
     return;
   }
-  if (!authorized(req, deps.token)) {
+  if (!deps.tokens.some((token) => authorized(req, token))) {
     sendJson(res, 401, { error: 'unauthorized' });
     return;
   }

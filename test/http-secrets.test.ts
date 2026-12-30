@@ -12,6 +12,7 @@ import { runCliAsync } from '../src/keystore/cli.js';
 import { generateKeys, KEM, MASTER_KEM, open, seal, type SealedRecord } from '../src/keystore/seal.js';
 
 const httpToken = 'http-test-token';
+const hookToken = 'hook-test-token';
 const fleet = parseFleet({
   bots: [{ name: 'a', tokenEnv: 'TOKEN', role: 'builder', channels: [] }],
   defaults: { specbases: [] },
@@ -94,7 +95,7 @@ async function listenWithSecrets(harness: ReturnType<typeof createHarness>, log?
     fleet,
     answer: async () => ({ text: 'unused' }),
     secrets: {
-      token: httpToken,
+      tokens: [httpToken, hookToken],
       openbao: harness.openbao,
       privateKeyPath: harness.privateKeyPath,
       ...(log ? { log } : {}),
@@ -105,13 +106,13 @@ async function listenWithSecrets(harness: ReturnType<typeof createHarness>, log?
 async function postSecret(
   url: string,
   body: unknown,
-  auth = true,
+  auth: string | false = httpToken,
 ): Promise<Response> {
   return fetch(`${url}/api/secrets`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      ...(auth ? { authorization: `Bearer ${httpToken}` } : {}),
+      ...(auth ? { authorization: `Bearer ${auth}` } : {}),
     },
     body: JSON.stringify(body),
   });
@@ -154,6 +155,20 @@ describe('sealed secrets HTTP API', () => {
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'protected secret' });
     }
+  });
+
+  it('accepts the hook token and rejects unrelated bearer tokens', async () => {
+    const harness = createHarness();
+    const url = await listenWithSecrets(harness);
+    const accepted = await fetch(`${url}/api/secrets`, {
+      headers: { authorization: `Bearer ${hookToken}` },
+    });
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ names: [] });
+    const rejected = await fetch(`${url}/api/secrets`, {
+      headers: { authorization: 'Bearer unrelated-token' },
+    });
+    expect(rejected.status).toBe(401);
   });
 
   it('rejects records sealed under another name and a mismatched KEM without writing', async () => {
@@ -216,13 +231,13 @@ describe('sealed secrets HTTP API', () => {
     expect((await fetch(`${unconfigured}/api/secrets/pubkey`)).status).toBe(404);
   });
 
-  it('pushes a value by sealing it client-side and never prints plaintext', async () => {
+  it('prefers HTTP_TOKEN when pushing and never prints plaintext', async () => {
     const keys = generateKeys(MASTER_KEM);
     const requests: { url: string; init?: RequestInit }[] = [];
     let posted: { name: string; record: SealedRecord } | undefined;
     const stdout: string[] = [];
     await runCliAsync(['push', 'CLI_SECRET', '--url', 'https://disco.example/', '--overwrite'], {
-      env: { DISCO_HOOK_TOKEN: 'cli-token' },
+      env: { HTTP_TOKEN: 'http-cli-token', DISCO_HOOK_TOKEN: 'hook-cli-token' },
       readStdin: () => 'private-value\n\n',
       stdout: (text) => stdout.push(text),
       fetchImpl: async (input, init) => {
@@ -235,7 +250,7 @@ describe('sealed secrets HTTP API', () => {
     });
     expect(requests).toHaveLength(2);
     expect(new Headers(requests[0]?.init?.headers).get('authorization')).toBeNull();
-    expect(new Headers(requests[1]?.init?.headers).get('authorization')).toBe('Bearer cli-token');
+    expect(new Headers(requests[1]?.init?.headers).get('authorization')).toBe('Bearer http-cli-token');
     expect(posted?.name).toBe('CLI_SECRET');
     expect(open(keys.privateKey, 'CLI_SECRET', posted!.record)).toBe('private-value');
     expect(stdout[0]).toContain('CLI_SECRET');

@@ -1237,11 +1237,18 @@ const lumaWebhook =
       }
     : undefined;
 if (rt.httpToken || rt.hookToken || rt.appsToken) {
-  const secretsOpenBao = rt.httpToken ? openBaoConfigFromEnv() : undefined;
-  const secretsPrivateKeyPath = rt.httpToken ? privateKeyPath(process.env) : undefined;
+  const secretsTokens = [
+    ...new Set(
+      [rt.httpToken, rt.hookToken]
+        .map((token) => token?.trim())
+        .filter((token): token is string => Boolean(token)),
+    ),
+  ];
+  const secretsOpenBao = secretsTokens.length > 0 ? openBaoConfigFromEnv() : undefined;
+  const secretsPrivateKeyPath = secretsTokens.length > 0 ? privateKeyPath(process.env) : undefined;
   const secrets =
-    rt.httpToken && secretsOpenBao && secretsPrivateKeyPath
-      ? { token: rt.httpToken, openbao: secretsOpenBao, privateKeyPath: secretsPrivateKeyPath, log }
+    secretsTokens.length > 0 && secretsOpenBao && secretsPrivateKeyPath
+      ? { tokens: secretsTokens, openbao: secretsOpenBao, privateKeyPath: secretsPrivateKeyPath, log }
       : undefined;
   httpServer = createHttpServer({
     ...(rt.httpToken ? { token: rt.httpToken } : {}),

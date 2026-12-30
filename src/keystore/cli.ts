@@ -334,8 +334,8 @@ export async function runCliAsync(args: string[], io: CliIo = {}): Promise<void>
     ) {
       throw new Error('invalid --url base');
     }
-    const token = env.DISCO_HOOK_TOKEN || env.HTTP_TOKEN;
-    if (!token) throw new Error('push requires DISCO_HOOK_TOKEN or HTTP_TOKEN');
+    const token = env.HTTP_TOKEN || env.DISCO_HOOK_TOKEN;
+    if (!token) throw new Error('push requires HTTP_TOKEN or DISCO_HOOK_TOKEN');
     const value = (io.readStdin ?? (() => readFileSync(0, 'utf8')))().replace(/[\r\n]+$/, '');
     const fetcher = io.fetchImpl ?? fetch;
     const apiBase = url.toString().replace(/\/+$/, '');

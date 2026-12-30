@@ -9,6 +9,11 @@ describe('unified diff', () => {
     expect(applyFilePatch('one\nold\nthree\n', file!)).toBe('one\nnew\nthree\n');
   });
 
+  it('accepts an empty line as blank context inside a hunk', () => {
+    const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,3 @@\n top\n\n-old\n+new');
+    expect(applyFilePatch('top\n\nold\n', file!)).toBe('top\n\nnew\n');
+  });
+
   it('finds the nearest exact match when the stated position is wrong', () => {
     const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -5 +5 @@\n-old\n+new');
     expect(applyFilePatch('old\nkeep\n', file!)).toBe('new\nkeep\n');

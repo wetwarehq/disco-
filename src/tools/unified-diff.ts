@@ -131,6 +131,13 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
         (oldCount < hunk.oldLines || newCount < hunk.newLines || lines[i] === '\\ No newline at end of file')
       ) {
         const content = lines[i]!;
+        if (content === '' && oldCount < hunk.oldLines && newCount < hunk.newLines) {
+          hunk.lines.push({ op: ' ', text: '' });
+          oldCount += 1;
+          newCount += 1;
+          i += 1;
+          continue;
+        }
         if (content === '\\ No newline at end of file') {
           const previous = hunk.lines.at(-1);
           if (!previous) throw new Error('malformed unified diff: misplaced no-newline marker');
