@@ -17,7 +17,7 @@ export interface FilePatch {
   path: string;
   kind: 'modify' | 'add' | 'delete';
   hunks: Hunk[];
-  newMode?: string;
+  newMode?: '100644' | '100755';
   oldMode?: string;
 }
 
@@ -37,7 +37,7 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
   const seen = new Set<string>();
   let i = 0;
   let sawDiffHeader = false;
-  let pendingNewMode: string | undefined;
+  let pendingNewMode: '100644' | '100755' | undefined;
   let pendingOldMode: string | undefined;
 
   while (i < lines.length) {
@@ -69,8 +69,9 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
         const newMode = /^(?:new mode|new file mode) (.+)$/.exec(metadata);
         const oldMode = /^old mode (.+)$/.exec(metadata);
         if (newMode) {
-          if (newMode[1] !== '100644' && newMode[1] !== '100755') throw new Error('unsupported file mode');
-          pendingNewMode = newMode[1];
+          const mode = newMode[1];
+          if (mode !== '100644' && mode !== '100755') throw new Error('unsupported file mode');
+          pendingNewMode = mode;
           modeChange = true;
         }
         if (oldMode) {
@@ -289,5 +290,5 @@ export function applyFilePatch(original: string | null, fp: FilePatch): string |
     return null;
   }
   const joined = result.join('\n');
-  return outputTrailingNewline && result.length > 0 ? `${joined}${crlf ? '\r\n' : '\n'}` : joined;
+  return outputTrailingNewline && result.length > 0 ? `${joined}\n` : joined;
 }
