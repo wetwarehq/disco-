@@ -334,6 +334,12 @@ export async function runCliAsync(args: string[], io: CliIo = {}): Promise<void>
     ) {
       throw new Error('invalid --url base');
     }
+    if (
+      url.protocol === 'http:' &&
+      !['localhost', '127.0.0.1', '[::1]', '::1'].includes(url.hostname.toLowerCase())
+    ) {
+      throw new Error('push requires https (http is only allowed for localhost)');
+    }
     const token = env.HTTP_TOKEN || env.DISCO_HOOK_TOKEN;
     if (!token) throw new Error('push requires HTTP_TOKEN or DISCO_HOOK_TOKEN');
     const value = (io.readStdin ?? (() => readFileSync(0, 'utf8')))().replace(/[\r\n]+$/, '');

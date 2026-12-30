@@ -236,7 +236,7 @@ describe('sealed secrets HTTP API', () => {
     const requests: { url: string; init?: RequestInit }[] = [];
     let posted: { name: string; record: SealedRecord } | undefined;
     const stdout: string[] = [];
-    await runCliAsync(['push', 'CLI_SECRET', '--url', 'https://disco.example/', '--overwrite'], {
+    await runCliAsync(['push', 'CLI_SECRET', '--url', 'http://localhost:8787/', '--overwrite'], {
       env: { HTTP_TOKEN: 'http-cli-token', DISCO_HOOK_TOKEN: 'hook-cli-token' },
       readStdin: () => 'private-value\n\n',
       stdout: (text) => stdout.push(text),
@@ -255,5 +255,17 @@ describe('sealed secrets HTTP API', () => {
     expect(open(keys.privateKey, 'CLI_SECRET', posted!.record)).toBe('private-value');
     expect(stdout[0]).toContain('CLI_SECRET');
     expect(stdout[0]).not.toContain('private-value');
+  });
+
+  it('rejects cleartext remote URLs for push', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ publicKey: generateKeys(MASTER_KEM).publicKey }));
+    await expect(
+      runCliAsync(['push', 'CLI_SECRET', '--url', 'http://disco.example'], {
+        env: { HTTP_TOKEN: 'http-cli-token' },
+        readStdin: () => 'value',
+        fetchImpl,
+      }),
+    ).rejects.toThrow('push requires https (http is only allowed for localhost)');
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
