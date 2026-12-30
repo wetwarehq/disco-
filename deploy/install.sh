@@ -41,6 +41,11 @@ sudo -u disco -H env HOME=/opt/disco CI=true pnpm install --frozen-lockfile
 sudo -u disco -H env HOME=/opt/disco pnpm build
 sudo -u disco -H env HOME=/opt/disco CI=true pnpm prune --prod
 install -m 644 deploy/disco.service /etc/systemd/system/disco.service
+if [ -f /etc/disco/deploy_key ]; then
+  install -m 644 deploy/disco-autodeploy.service /etc/systemd/system/disco-autodeploy.service
+  install -m 644 deploy/disco-autodeploy.timer /etc/systemd/system/disco-autodeploy.timer
+  install -m 644 deploy/github_known_hosts /etc/disco/github_known_hosts
+fi
 if [ -f /etc/openbao/openbao.hcl ] && [ -x /usr/local/bin/bao ]; then
   install -m 644 deploy/disco-openbao.service /etc/systemd/system/disco-openbao.service
   systemctl daemon-reload
@@ -48,6 +53,13 @@ if [ -f /etc/openbao/openbao.hcl ] && [ -x /usr/local/bin/bao ]; then
   systemctl restart disco-openbao
 else
   systemctl daemon-reload
+fi
+if [ -f /etc/disco/deploy_key ]; then
+  if [ -n "${DISCO_DEPLOY_REV:-}" ] && [ ! -f /var/lib/disco-autodeploy/deployed ]; then
+    mkdir -p /var/lib/disco-autodeploy
+    printf '%s\n' "$DISCO_DEPLOY_REV" > /var/lib/disco-autodeploy/deployed
+  fi
+  systemctl enable --now disco-autodeploy.timer
 fi
 systemctl enable disco
 systemctl restart disco
