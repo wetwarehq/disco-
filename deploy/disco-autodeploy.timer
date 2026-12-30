@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll GitHub for Disco deployments
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+Persistent=true
+Unit=disco-autodeploy.service
+
+[Install]
+WantedBy=timers.target
