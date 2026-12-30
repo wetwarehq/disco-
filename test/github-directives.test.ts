@@ -442,4 +442,31 @@ describe('GitHubClient', () => {
       url: 'https://github.com/wetwarehq/disco-/tree/feat%2Fnew',
     });
   });
+
+  it('readFile fetches raw text when GitHub returns encoding=none for large files', async () => {
+    const fetchMock = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+      const accept = (init?.headers as Record<string, string>)?.accept;
+      if (accept === 'application/vnd.github.raw+json') {
+        return new Response('large-file-preview-content', { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          type: 'file',
+          path: 'big.txt',
+          sha: 'bigsha',
+          size: 2_000_000,
+          encoding: 'none',
+          content: '',
+          html_url: 'https://github.com/wetwarehq/disco-/blob/main/big.txt',
+        }),
+        { status: 200 },
+      );
+    });
+
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const res = await client.readFile('wetwarehq/disco-', 'big.txt');
+    expect(res.type).toBe('file');
+    expect(res.content).toBe('large-file-preview-content');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

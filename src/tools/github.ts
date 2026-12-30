@@ -269,6 +269,33 @@ export class GitHubClient {
     return parsed as T;
   }
 
+  private async requestRawText(
+    path: string,
+    query?: Record<string, string | number | undefined>,
+  ): Promise<string> {
+    const url = new URL(`${GITHUB_API_BASE}${path}`);
+    if (query) {
+      for (const [k, v] of Object.entries(query)) {
+        if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+      }
+    }
+    const res = await this.fetchFn(url.toString(), {
+      method: 'GET',
+      headers: {
+        accept: 'application/vnd.github.raw+json',
+        authorization: `Bearer ${this.token}`,
+        'user-agent': USER_AGENT,
+        'x-github-api-version': API_VERSION,
+      },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      redirect: 'error',
+    });
+    if (!res.ok) {
+      throw new GitHubApiError(res.status, `GitHub API returned ${res.status}`);
+    }
+    return await res.text();
+  }
+
   private requireRepo(repo: string): string {
     const normalized = normalizeGitHubRepo(repo);
     if (!normalized) throw new GitHubApiError(400, `Invalid GitHub repo: ${repo}`);
@@ -347,9 +374,12 @@ export class GitHubClient {
       };
     }
     const encoding = typeof data.encoding === 'string' ? data.encoding : '';
+    const size = typeof data.size === 'number' ? data.size : undefined;
     let content = '';
     if (encoding === 'base64' && typeof data.content === 'string') {
       content = Buffer.from(data.content.replace(/\n/g, ''), 'base64').toString('utf8');
+    } else if (encoding === 'none' && size !== undefined && size > 0) {
+      content = await this.requestRawText(apiPath, cleanRef ? { ref: cleanRef } : undefined);
     } else if (typeof data.content === 'string') {
       content = data.content;
     }
@@ -358,7 +388,7 @@ export class GitHubClient {
       type: 'file',
       path: String(data.path ?? cleanPath),
       sha: typeof data.sha === 'string' ? data.sha : undefined,
-      size: typeof data.size === 'number' ? data.size : undefined,
+      size,
       content: truncated ? content.slice(0, MAX_READ_CHARS) : content,
       truncated,
       url: String(data.html_url ?? `https://github.com/${full}/blob/${encodeURIComponent(cleanRef ?? 'HEAD')}/${cleanPath}`),
