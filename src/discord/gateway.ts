@@ -1923,7 +1923,7 @@ export class BotClient implements DiscordBridge {
     const guild = await this.client.guilds.fetch(guildId);
     const member = await guild.members.fetch(userId);
     const bit = (PermissionFlagsBits as unknown as Record<string, bigint>)[permission];
-    if (bit === undefined) return true;
+    if (bit === undefined) return false;
     if (!channelId) return member.permissions.has(bit);
     const channel = await guild.channels.fetch(channelId);
     if (!channel || channel.guildId !== guildId || !('permissionsFor' in channel)) return false;
