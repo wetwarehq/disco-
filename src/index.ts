@@ -15,6 +15,12 @@ import { publishPromptBook as publishPromptBookApp } from './apps/prompt-book.js
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { formatGuildEmojisContext, parseEmoteDirectives } from './discord/emote.js';
+import {
+  executeDiscordDirectives,
+  formatDiscordTurnContext,
+  parseDiscordDirectives,
+} from './discord/discord-directives.js';
+import { compactReply, overflowsDiscord, replyPage } from './discord/compact.js';
 import { createReplySummarizer } from './discord/reply-chain.js';
 import {
   stepForTask,
@@ -482,6 +488,20 @@ const publishVideo = rt.appsToken
       }
   }
   : null;
+const publishReply = rt.appsToken
+  ? async (text: string) => {
+      const appDir = join(rt.dataDir, 'tmp', `reply-${randomUUID()}`);
+      mkdirSync(appDir, { recursive: true });
+      try {
+        writeFileSync(join(appDir, 'index.html'), replyPage(text));
+        const hash = appHash(appDir);
+        if (!hash) throw new Error('reply app is missing index.html');
+        return await publishApp(rt, 'disco-reply', appDir, hash);
+      } finally {
+        rmSync(appDir, { recursive: true, force: true });
+      }
+    }
+  : null;
 /** Clips go up one by one because a set can exceed the per-app size limit; the page plays them by path. */
 const publishVideos = publishVideo
   ? async (clips: { label: string; bytes: Buffer }[]) => {
@@ -816,6 +836,17 @@ async function answerInner(
     githubClient && !e.ephemeral && e.userId !== 'http'
       ? [formatGitHubTurnContext(fleet.integrations?.github?.repos)]
       : [];
+  const discordContext =
+    e.guildId && !e.ephemeral && e.userId !== 'http'
+      ? [
+          formatDiscordTurnContext({
+            guildId: e.guildId,
+            channelId: e.channelId,
+            messageId: e.messageId,
+            ...(e.threadId ? { threadId: e.threadId } : {}),
+          }),
+        ]
+      : [];
   const improveContext =
     rt.openrouterApiKey && !e.ephemeral && e.userId !== 'http' && !isFrontend(r.task)
       ? [
@@ -843,6 +874,7 @@ async function answerInner(
           ...linearContext,
           ...xContext,
           ...githubContext,
+          ...discordContext,
         ],
       });
       emit(stepForTask(r.task));
@@ -926,6 +958,7 @@ async function answerInner(
     ...linearContext,
     ...xContext,
     ...githubContext,
+    ...discordContext,
     ...improveContext,
   ];
   const prompt = await gate.prompt(e, r, {
@@ -1024,6 +1057,25 @@ async function applyGitHubDirectives(
   return { visible: parsed.visible, outputs };
 }
 
+async function applyDiscordDirectives(
+  text: string,
+  e: Envelope,
+  bot: BotClient,
+): Promise<{ visible: string; outputs: string[] }> {
+  if (!e.guildId || e.ephemeral || e.userId === 'http') return { visible: text, outputs: [] };
+  const parsed = parseDiscordDirectives(text);
+  if (parsed.malformed > 0) {
+    log('discord directive malformed', { bot: e.bot, count: parsed.malformed });
+  }
+  if (parsed.directives.length === 0) return { visible: parsed.visible, outputs: [] };
+  const outputs = await executeDiscordDirectives(bot, parsed.directives, {
+    guildId: e.guildId,
+    userId: e.userId,
+    channelId: e.threadId ?? e.channelId,
+  });
+  return { visible: parsed.visible, outputs };
+}
+
 async function applyImproveDirectives(
   text: string,
   e: Envelope,
@@ -1102,20 +1154,40 @@ async function run(job: Job): Promise<void> {
     const linearApplied = await applyLinearDirectives(eventsParsed.visible, e);
     const xApplied = await applyXDirectives(linearApplied.visible, e);
     const githubApplied = await applyGitHubDirectives(xApplied.visible, e);
+    const discordApplied = await applyDiscordDirectives(githubApplied.visible, e, bot);
     const improveApplied = !isFrontend(r.task)
-      ? await applyImproveDirectives(githubApplied.visible, e, bot)
-      : { visible: githubApplied.visible, outputs: [] };
+      ? await applyImproveDirectives(discordApplied.visible, e, bot)
+      : { visible: discordApplied.visible, outputs: [] };
     const visible = [
       improveApplied.visible,
       ...eventOutputs,
       ...linearApplied.outputs,
       ...xApplied.outputs,
       ...githubApplied.outputs,
+      ...discordApplied.outputs,
       ...improveApplied.outputs,
     ]
       .filter(Boolean)
       .join('\n\n');
-    const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
+    let text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
+    let replyApp: { id: string; url: string } | null = null;
+    if (
+      publishReply &&
+      e.guildId &&
+      !e.ephemeral &&
+      !e.voice &&
+      !e.privateThread &&
+      e.userId !== 'http' &&
+      overflowsDiscord(text)
+    ) {
+      try {
+        if (!(await bot.isPublicChannel(e.guildId, e.threadId ?? e.channelId))) throw new Error('channel is not public');
+        replyApp = await publishReply(text);
+        text = compactReply(text, replyApp.url);
+      } catch (error) {
+        log('reply compaction failed', { bot: e.bot, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
     if (e.voice && visible) void bot.say(e.channelId, visible, e.ephemeral);
@@ -1239,6 +1311,13 @@ async function run(job: Job): Promise<void> {
             error: error instanceof Error ? error.message : String(error),
           });
         }
+      }
+    }
+    if (replyApp) {
+      try {
+        await bot.sendLaunch(e.threadId ?? e.channelId, replyApp, 'Open the full reply:');
+      } catch (error) {
+        log('reply launch failed', { bot: e.bot, error: error instanceof Error ? error.message : String(error) });
       }
     }
   } catch (err) {

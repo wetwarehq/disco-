@@ -281,7 +281,12 @@ async function directLesson(
     signal: AbortSignal.timeout(45_000),
   });
   if (!response.ok) return '';
-  const data = (await response.json()) as { choices?: { message?: { content?: string | null } }[] };
+  let data: { choices?: { message?: { content?: string | null } }[] };
+  try {
+    data = (await response.json()) as { choices?: { message?: { content?: string | null } }[] };
+  } catch {
+    return '';
+  }
   return (data.choices?.[0]?.message?.content ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 220);
 }
 
@@ -489,7 +494,7 @@ export class ImproveService {
               tools,
               maxSteps: 12,
               maxCostUsd: 0.35,
-              timeoutMs: 180_000,
+              timeoutMs: 420_000,
               enableCompaction: true,
               fetchFn: this.fetchFn,
             });
@@ -563,7 +568,7 @@ export class ImproveService {
           tools,
           maxSteps: 14,
           maxCostUsd: 0.45,
-          timeoutMs: 210_000,
+          timeoutMs: 420_000,
           enableCompaction: true,
           fetchFn: this.fetchFn,
         });

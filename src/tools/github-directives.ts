@@ -10,7 +10,7 @@ import {
 export type GitHubDirective =
   | { op: 'repo'; repo: string }
   | { op: 'repos'; owner?: string; limit?: number }
-  | { op: 'read-file'; repo: string; path: string; ref?: string }
+  | { op: 'read-file'; repo: string; path: string; ref?: string; offset?: number; limit?: number }
   | { op: 'write-file'; repo: string; path: string; content: string; message: string; branch?: string; sha?: string }
   | { op: 'delete-file'; repo: string; path: string; message: string; branch?: string; sha?: string }
   | { op: 'branches'; repo: string; limit?: number }
@@ -132,7 +132,10 @@ function parseSingleDirective(raw: unknown): GitHubDirective | null {
     const rawRef = asNonEmptyString(raw.ref ?? raw.branch);
     const ref = rawRef !== undefined ? normalizeGitHubRef(rawRef) : undefined;
     if (rawRef !== undefined && !ref) return null;
-    return { op: 'read-file', repo, path, ...(ref ? { ref } : {}) };
+    const offset = raw.offset === undefined ? 1 : asLimit(raw.offset, Number.MAX_SAFE_INTEGER);
+    const limit = raw.limit === undefined ? 250 : asLimit(raw.limit, 500);
+    if (offset === undefined || limit === undefined) return null;
+    return { op: 'read-file', repo, path, ...(ref ? { ref } : {}), offset, limit };
   }
 
   if (op === 'write-file' || op === 'write' || op === 'put-file' || op === 'update-file' || op === 'create-file') {
@@ -445,7 +448,7 @@ export function formatGitHubTurnContext(repos?: string[]): string {
     '```',
     'Supported ops:',
     '- `{"op":"repo","repo":"owner/name"}` / `{"op":"repos","owner":"optional-org-or-user","limit":10}`',
-    '- `{"op":"read-file","repo":"owner/name","path":"README.md","ref":"optional-branch"}` (empty `path` lists repo root)',
+    '- `{"op":"read-file","repo":"owner/name","path":"README.md","ref":"optional-branch","offset":1,"limit":250}` (1-based `offset`, `limit` 1–500; empty `path` lists repo root)',
     '- `{"op":"write-file","repo":"owner/name","path":"path/to/file","content":"...","message":"commit msg","branch":"optional"}`',
     '- `{"op":"delete-file","repo":"owner/name","path":"path/to/file","message":"commit msg","branch":"optional"}`',
     '- `{"op":"branches","repo":"owner/name","limit":15}` / `{"op":"create-branch","repo":"owner/name","branch":"new-branch","from":"optional-base"}`',
@@ -578,9 +581,42 @@ export async function executeGitHubDirectives(
             : '';
           outputs.push(`**${d.repo}:${res.path}** (<${res.url}>)\n${listing || '(empty)'}${note}`);
         } else {
-          const snippet = (res.content ?? '').slice(0, 1500);
-          const note = res.truncated || (res.content?.length ?? 0) > 1500 ? '\n...(truncated)' : '';
-          outputs.push(`**${d.repo}:${res.path}** (<${res.url}>)\n\`\`\`\n${snippet}${note}\n\`\`\``);
+          const content = res.content ?? '';
+          const lines = content === '' ? [] : content.split('\n');
+          if (content.endsWith('\n')) lines.pop();
+          const total = lines.length;
+          const start = d.offset ?? 1;
+          const limit = d.limit ?? 250;
+          if (total > 0 && start > total) {
+            outputs.push(`**${d.repo}:${res.path}** offset ${start} is past the end (${total} lines) (<${res.url}>)`);
+            continue;
+          }
+          const available = lines.slice(start - 1, Math.min(total, start - 1 + limit));
+          const selected: string[] = [];
+          let selectedChars = 0;
+          let cut = '';
+          for (const line of available) {
+            const nextChars = selectedChars + (selected.length ? 1 : 0) + line.length;
+            if (nextChars > 12_000) {
+              if (selected.length === 0) {
+                selected.push(line.slice(0, 12_000));
+                cut = ` (line ${start} cut at 12,000 chars)`;
+              }
+              break;
+            }
+            selected.push(line);
+            selectedChars = nextChars;
+          }
+          const end = start + selected.length - 1;
+          const longestBacktickRun = Math.max(
+            0,
+            ...Array.from(selected.join('\n').matchAll(/`+/g), (match) => match[0].length),
+          );
+          const fence = '`'.repeat(Math.max(3, longestBacktickRun + 1));
+          const more = end < total ? `\n...(more: next offset ${end + 1})` : '';
+          outputs.push(
+            `**${d.repo}:${res.path}** lines ${start}–${end} of ${total}${cut} (<${res.url}>)\n${fence}\n${selected.join('\n')}\n${fence}${more}`,
+          );
         }
       } else if (d.op === 'write-file') {
         const res = await client.writeFile(d.repo, d.path, {

@@ -240,6 +240,7 @@ describe('formatGitHubTurnContext', () => {
     expect(ctx).toContain('never say you do not have GitHub read or write access');
     expect(ctx).toContain('draft PRs must be marked ready before `merge-pr`');
     expect(ctx).toContain('atomic unified diff in a JSON string');
+    expect(ctx).toContain('"offset":1,"limit":250');
   });
 });
 
@@ -326,6 +327,25 @@ describe('parseGitHubDirectives', () => {
       { op: 'apply-patch', repo: 'wetwarehq/disco-', ref: 'feature', patch, message: 'Patch' },
       { op: 'apply-patch', repo: 'wetwarehq/disco-', ref: 'fix', patch, message: 'Patch alias' },
     ]);
+  });
+
+  it('validates read-file offset and limit and supplies defaults', () => {
+    const parseRead = (fields: Record<string, unknown>) =>
+      parseGitHubDirectives(
+        `\`\`\`github\n${JSON.stringify({ op: 'read-file', repo: 'owner/repo', path: 'file.ts', ...fields })}\n\`\`\``,
+      );
+
+    expect(parseRead({ offset: 4, limit: 500 }).directives).toEqual([
+      { op: 'read-file', repo: 'owner/repo', path: 'file.ts', offset: 4, limit: 500 },
+    ]);
+    expect(parseRead({}).directives).toEqual([
+      { op: 'read-file', repo: 'owner/repo', path: 'file.ts', offset: 1, limit: 250 },
+    ]);
+    for (const fields of [{ offset: 0 }, { offset: 1.5 }, { limit: 0 }, { limit: 501 }]) {
+      const parsed = parseRead(fields);
+      expect(parsed.directives).toEqual([]);
+      expect(parsed.malformed).toBe(1);
+    }
   });
 });
 
@@ -630,6 +650,52 @@ describe('executeGitHubDirectives', () => {
       'GitHub error: Pull Request is not mergeable',
     ]);
   });
+
+  it('pages read-file output by lines, caps at whole lines, and fences embedded backticks', async () => {
+    const read = async (content: string, window: { offset?: number; limit?: number } = {}) => {
+      const client = fakeClient({
+        readFile: vi.fn(async (_repo: string, path: string) => ({
+          type: 'file' as const,
+          path,
+          content,
+          url: 'https://github.com/owner/repo/blob/main/file.ts',
+        })),
+      });
+      return (
+        await executeGitHubDirectives(client, [
+          { op: 'read-file', repo: 'owner/repo', path: 'file.ts', ...window },
+        ])
+      )[0]!;
+    };
+
+    await expect(read('one\ntwo\nthree\nfour\n')).resolves.toBe(
+      '**owner/repo:file.ts** lines 1–4 of 4 (<https://github.com/owner/repo/blob/main/file.ts>)\n```\none\ntwo\nthree\nfour\n```',
+    );
+    const middle = await read('one\ntwo\nthree\nfour', { offset: 2, limit: 2 });
+    expect(middle).toContain('**owner/repo:file.ts** lines 2–3 of 4');
+    expect(middle).toContain('two\nthree\n```\n...(more: next offset 4)');
+    const last = await read('one\ntwo\nthree\nfour', { offset: 3, limit: 2 });
+    expect(last).toContain('**owner/repo:file.ts** lines 3–4 of 4');
+    expect(last).not.toContain('...(more:');
+
+    const capped = await read(`${'a'.repeat(11_999)}\nsecond`);
+    expect(capped).toContain('**owner/repo:file.ts** lines 1–1 of 2');
+    expect(capped).toContain('...(more: next offset 2)');
+    expect(capped.split('\n')[2]).toHaveLength(11_999);
+    expect(capped).not.toContain('second');
+
+    const minified = await read(`${'m'.repeat(20_000)}\nnext`);
+    expect(minified).toContain('lines 1–1 of 2 (line 1 cut at 12,000 chars)');
+    expect(minified).toContain('...(more: next offset 2)');
+    expect(minified.split('\n')[2]).toHaveLength(12_000);
+
+    await expect(read('one\ntwo', { offset: 5 })).resolves.toBe(
+      '**owner/repo:file.ts** offset 5 is past the end (2 lines) (<https://github.com/owner/repo/blob/main/file.ts>)',
+    );
+
+    const fenced = await read('text ``` code');
+    expect(fenced).toContain('\n````\ntext ``` code\n````');
+  });
 });
 
 describe('GitHubClient', () => {
@@ -768,7 +834,25 @@ describe('GitHubClient', () => {
     const res = await client.readFile('wetwarehq/disco-', 'big.txt');
     expect(res.type).toBe('file');
     expect(res.content).toBe('large-file-preview-content');
+    expect(res.truncated).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('readFile returns full decoded content up to the base64 API limit', async () => {
+    const content = 'x'.repeat(9_000);
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        type: 'file',
+        path: 'large.txt',
+        size: content.length,
+        encoding: 'base64',
+        content: Buffer.from(content).toString('base64'),
+      }),
+    );
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const result = await client.readFile('wetwarehq/disco-', 'large.txt');
+    expect(result.content).toBe(content);
+    expect(result.truncated).toBeUndefined();
   });
 
   it('getIssue fetches the latest comments page on issues with many comments', async () => {
