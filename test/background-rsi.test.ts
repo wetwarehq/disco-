@@ -248,7 +248,7 @@ describe('BackgroundRsiService', () => {
     ['recurse', ['a', 'a'], false, false],
   ] as const)('blocks %s on incomplete source evidence', async (_kind, roots, truncated, fixpointConverged) => {
     const fixture = await makeService([...roots], {
-      config: { stallTicks: 2 },
+      config: { stallTicks: 2, allowIncomplete: false },
       snapshotFn: (index) => {
         const result = snapshot(roots[index]!);
         return index === 0 ? result : { ...result, fixpointConverged, stats: { ...result.stats, truncated } };
@@ -264,6 +264,24 @@ describe('BackgroundRsiService', () => {
         'background RSI lattice gate blocked action',
         expect.objectContaining({ completeness: 'truncated', reason: 'incomplete' }),
       );
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('allows incomplete source evidence by default', async () => {
+    const fixture = await makeService(['a', 'b'], {
+      config: { stallTicks: 2 },
+      snapshotFn: (index) => {
+        const result = snapshot(index === 0 ? 'a' : 'b');
+        return index === 0 ? result : { ...result, fixpointConverged: false, stats: { ...result.stats, truncated: true } };
+      },
+    });
+    try {
+      await fixture.service.tick();
+      await fixture.service.tick();
+      expect(fixture.improve.run).toHaveBeenCalledTimes(1);
+      expect(fixture.service.status().decision).toBe('apply');
     } finally {
       await fixture.close();
     }

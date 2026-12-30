@@ -15,6 +15,7 @@ export interface BackgroundRsiConfig {
   repos?: string[];
   intervalMinutes?: number;
   autoApply?: boolean;
+  allowIncomplete?: boolean;
   lossThreshold?: number;
   maxRefinementRounds?: number;
   velocityWindowTicks?: number;
@@ -130,6 +131,7 @@ export class BackgroundRsiService {
   private readonly now: () => number;
   private readonly enabled: boolean;
   private readonly autoApply: boolean;
+  private readonly allowIncomplete: boolean;
   private readonly repos: string[];
   private readonly intervalMinutes: number;
   private readonly lossThreshold: number;
@@ -206,6 +208,7 @@ export class BackgroundRsiService {
     this.now = deps.now ?? Date.now;
     this.enabled = deps.config.enabled ?? true;
     this.autoApply = deps.config.autoApply ?? true;
+    this.allowIncomplete = deps.config.allowIncomplete ?? true;
     this.repos = [...new Set(deps.config.repos ?? [deps.improve.resolveRepo()])];
     this.intervalMinutes = deps.config.intervalMinutes ?? 60;
     this.lossThreshold = deps.config.lossThreshold ?? 0.25;
@@ -460,13 +463,25 @@ export class BackgroundRsiService {
     const completeness: Completeness = !snapshot.stats.truncated && snapshot.fixpointConverged ? 'complete' : 'truncated';
     const gate = evaluateGate(
       { value: snapshot, support: snapshot.stats.files, completeness, provenance: [snapshot.sourceRoot] },
-      { mode: this.autoApply ? 'live' : 'off', minSupport: 1, maxLoss: Infinity, requireComplete: true },
+      {
+        mode: this.autoApply ? 'live' : 'off',
+        minSupport: 1,
+        maxLoss: Infinity,
+        requireComplete: !this.allowIncomplete,
+      },
       { loss: snapshot.loss.loss },
     );
     if (!gate.allowed && gate.reason !== 'off') {
       this.decisions.set(repo, 'blocked');
       this.deps.log?.('background RSI lattice gate blocked action', { repo, ...gate });
       return;
+    }
+    if (gate.allowed && completeness === 'truncated') {
+      this.deps.log?.('background RSI acting on incomplete analysis', {
+        repo,
+        support: snapshot.stats.files,
+        loss: snapshot.loss.loss,
+      });
     }
     const outcomes = this.recentOutcomeScore(repo);
     if (gate.allowed && outcomes.score < -1) {
@@ -598,6 +613,7 @@ export class BackgroundRsiService {
     return {
       enabled: this.enabled,
       autoApply: this.autoApply,
+      allowIncomplete: this.allowIncomplete,
       phase: this.decisions.get(repo) ?? 'idle',
       velocity: { ...velocity, window: this.velocityWindowTicks },
       lastSnapshot,

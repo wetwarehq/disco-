@@ -77,6 +77,11 @@ import {
   parseGitHubDirectives,
 } from './tools/github-directives.js';
 import {
+  executeImproveDirectives,
+  formatImproveTurnContext,
+  parseImproveDirectives,
+} from './tools/improve-directives.js';
+import {
   formatEventsTurnContext,
   parseEventsDirectives,
   runEventsCommand,
@@ -667,6 +672,7 @@ const backgroundRsi = new BackgroundRsiService({
     repos: fleet.integrations?.improve?.repos,
     intervalMinutes: fleet.integrations?.improve?.intervalMinutes,
     autoApply: fleet.integrations?.improve?.autoApply,
+    allowIncomplete: fleet.integrations?.improve?.allowIncomplete,
     lossThreshold: fleet.integrations?.improve?.lossThreshold,
     maxRefinementRounds: fleet.integrations?.improve?.maxRefinementRounds,
     velocityWindowTicks: fleet.integrations?.improve?.velocityWindowTicks,
@@ -810,6 +816,15 @@ async function answerInner(
     githubClient && !e.ephemeral && e.userId !== 'http'
       ? [formatGitHubTurnContext(fleet.integrations?.github?.repos)]
       : [];
+  const improveContext =
+    rt.openrouterApiKey && !e.ephemeral && e.userId !== 'http' && !isFrontend(r.task)
+      ? [
+          formatImproveTurnContext({
+            defaultRepo: fleet.integrations?.improve?.defaultRepo,
+            repos: fleet.integrations?.improve?.repos,
+          }),
+        ]
+      : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -904,7 +919,15 @@ async function answerInner(
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const turnContext = [...roomContext, ...emoteContext, ...eventsContext, ...linearContext, ...xContext, ...githubContext];
+  const turnContext = [
+    ...roomContext,
+    ...emoteContext,
+    ...eventsContext,
+    ...linearContext,
+    ...xContext,
+    ...githubContext,
+    ...improveContext,
+  ];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
     ...(turnContext.length ? { turnContext } : {}),
@@ -1001,6 +1024,29 @@ async function applyGitHubDirectives(
   return { visible: parsed.visible, outputs };
 }
 
+async function applyImproveDirectives(
+  text: string,
+  e: Envelope,
+  bot: BotClient,
+): Promise<{ visible: string; outputs: string[] }> {
+  if (!rt.openrouterApiKey || e.ephemeral || e.userId === 'http') return { visible: text, outputs: [] };
+  const parsed = parseImproveDirectives(text);
+  if (parsed.malformed > 0) {
+    log('improve directive malformed', { bot: e.bot, count: parsed.malformed });
+  }
+  if (parsed.directives.length === 0) return { visible: parsed.visible, outputs: [] };
+  const outputs = await executeImproveDirectives(improveRunner, parsed.directives, {
+    envelope: e,
+    username: e.userName,
+    channelId: e.channelId,
+    rsi: backgroundRsi,
+    openThread: (name, header, spec, mlir) =>
+      bots.get(firstBotName)!.startImproveThread(e.channelId, name, header, spec, mlir),
+    log: (msg, extra) => log(msg, { bot: e.bot, ...extra }),
+  });
+  return { visible: parsed.visible, outputs };
+}
+
 async function run(job: Job): Promise<void> {
   const e = job.envelope;
   const bot = bots.get(e.bot)!;
@@ -1056,12 +1102,16 @@ async function run(job: Job): Promise<void> {
     const linearApplied = await applyLinearDirectives(eventsParsed.visible, e);
     const xApplied = await applyXDirectives(linearApplied.visible, e);
     const githubApplied = await applyGitHubDirectives(xApplied.visible, e);
+    const improveApplied = !isFrontend(r.task)
+      ? await applyImproveDirectives(githubApplied.visible, e, bot)
+      : { visible: githubApplied.visible, outputs: [] };
     const visible = [
-      githubApplied.visible,
+      improveApplied.visible,
       ...eventOutputs,
       ...linearApplied.outputs,
       ...xApplied.outputs,
       ...githubApplied.outputs,
+      ...improveApplied.outputs,
     ]
       .filter(Boolean)
       .join('\n\n');

@@ -121,6 +121,7 @@ describe('POST /hook', () => {
     const state = {
       enabled: true,
       autoApply: true,
+      allowIncomplete: true,
       phase: 'growing',
       velocity: { phase: 'growing', rootChanges: 1, window: 6 },
       lastSnapshot: {
