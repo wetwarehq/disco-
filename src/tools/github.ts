@@ -1,4 +1,5 @@
 import type { Fetch } from '../context/github.js';
+import { applyHunks, parseUnifiedDiff, PatchError, type FileEdit } from './git-patch.js';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const USER_AGENT = 'wetware-disco';
@@ -8,7 +9,6 @@ const MAX_READ_CHARS = 8_000;
 
 export class GitHubApiError extends Error {
   readonly status: number;
-
   constructor(status: number, message: string) {
     super(message);
     this.name = 'GitHubApiError';
@@ -153,7 +153,7 @@ export function normalizeGitHubPath(input: string): string | null {
 export function normalizeGitHubRef(input: string): string | null {
   const trimmed = input.trim().replace(/^refs\/heads\//, '');
   if (!trimmed || trimmed.length > 250) return null;
-  if (/[\s~^:?*[\]\\]/.test(trimmed) || trimmed.includes('..') || trimmed.includes('@{')) return null;
+  if (/[\s~^:?*\[\]\\]/.test(trimmed) || trimmed.includes('..') || trimmed.includes('@{')) return null;
   if (trimmed.startsWith('/') || trimmed.endsWith('/') || trimmed.endsWith('.') || trimmed.endsWith('.lock')) {
     return null;
   }
@@ -172,7 +172,7 @@ export function resolveGitHubNumber(input: unknown): number | null {
     const url = new URL(trimmed);
     const host = url.hostname.toLowerCase();
     if (url.protocol === 'https:' && (host === 'github.com' || host === 'www.github.com')) {
-      const m = /^\/[^/]+\/[^/]+\/(?:issues|pull)\/([1-9]\d*)(?:\/|$)/.exec(url.pathname);
+      const m = /^\/[^\/]+\/[^\/]+\/(?:issues|pull)\/([1-9]\d*)(?:\/|$)/.exec(url.pathname);
       if (m) return Number(m[1]);
     }
   } catch {
@@ -215,12 +215,10 @@ function extractErrorMessage(body: unknown, status: number): string {
 export class GitHubClient {
   private readonly token: string;
   private readonly fetchFn: Fetch;
-
   constructor(token: string, fetchFn: Fetch = fetch) {
     this.token = token;
     this.fetchFn = fetchFn;
   }
-
   private async request<T>(
     method: string,
     path: string,
@@ -269,7 +267,6 @@ export class GitHubClient {
     }
     return parsed as T;
   }
-
   private async requestRawText(
     path: string,
     query?: Record<string, string | number | undefined>,
@@ -296,13 +293,11 @@ export class GitHubClient {
     }
     return await res.text();
   }
-
   private requireRepo(repo: string): string {
     const normalized = normalizeGitHubRepo(repo);
     if (!normalized) throw new GitHubApiError(400, `Invalid GitHub repo: ${repo}`);
     return normalized;
   }
-
   async getRepo(repo: string): Promise<GitHubRepoSummary> {
     const full = this.requireRepo(repo);
     const data = await this.request<Record<string, unknown>>('GET', `/repos/${full}`);
@@ -316,7 +311,6 @@ export class GitHubClient {
       url: String(data.html_url ?? `https://github.com/${full}`),
     };
   }
-
   async listRepos(owner?: string, limit = 10): Promise<GitHubRepoSummary[]> {
     const perPage = Math.max(1, Math.min(20, Math.floor(limit)));
     let items: Record<string, unknown>[];
@@ -351,7 +345,6 @@ export class GitHubClient {
       url: String(data.html_url ?? ''),
     }));
   }
-
   async readFile(repo: string, path: string, ref?: string): Promise<GitHubFileResult> {
     const full = this.requireRepo(repo);
     const cleanPath = normalizeGitHubPath(path);
@@ -398,7 +391,6 @@ export class GitHubClient {
       url: String(data.html_url ?? `https://github.com/${full}/blob/${encodeURIComponent(cleanRef ?? 'HEAD')}/${cleanPath}`),
     };
   }
-
   async writeFile(
     repo: string,
     path: string,
@@ -440,7 +432,6 @@ export class GitHubClient {
       url: res.content?.html_url ?? res.commit?.html_url ?? `https://github.com/${full}/blob/${cleanBranch ?? 'HEAD'}/${cleanPath}`,
     };
   }
-
   async deleteFile(
     repo: string,
     path: string,
@@ -479,149 +470,103 @@ export class GitHubClient {
     return {
       path: cleanPath,
       commitSha: res.commit?.sha ?? '',
-      url: res.commit?.html_url ?? `https://github.com/${full}`,
+      url: `https://github.com/${full}/commit/${res.commit?.sha ?? ''}`,
     };
   }
-
-  async listBranches(repo: string, limit = 15): Promise<GitHubBranchSummary[]> {
+  async listBranches(repo: string, limit = 30): Promise<GitHubBranchSummary[]> {
     const full = this.requireRepo(repo);
-    const perPage = Math.max(1, Math.min(30, Math.floor(limit)));
+    const perPage = Math.max(1, Math.min(100, Math.floor(limit)));
     const items = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/branches`, {
       query: { per_page: perPage },
     });
     return items.slice(0, perPage).map((b) => ({
       name: String(b.name ?? ''),
-      sha: String((b.commit as { sha?: string } | undefined)?.sha ?? '').slice(0, 7),
+      sha: String((b.commit as { sha?: string } | null)?.sha ?? ''),
       protected: Boolean(b.protected),
     }));
   }
-
   async createBranch(repo: string, branch: string, from?: string): Promise<{ branch: string; sha: string; url: string }> {
     const full = this.requireRepo(repo);
     const cleanBranch = normalizeGitHubRef(branch);
     if (!cleanBranch) throw new GitHubApiError(400, `Invalid branch name: ${branch}`);
-    let baseRef = from !== undefined ? normalizeGitHubRef(from) : null;
-    if (from !== undefined && !baseRef) throw new GitHubApiError(400, `Invalid base branch: ${from}`);
-    if (!baseRef) {
-      const repoInfo = await this.getRepo(full);
-      baseRef = repoInfo.defaultBranch;
+    let baseSha: string;
+    if (from) {
+      const cleanFrom = normalizeGitHubRef(from);
+      if (!cleanFrom) throw new GitHubApiError(400, `Invalid base ref: ${from}`);
+      const refPath = `heads/${cleanFrom.split('/').map((part) => encodeURIComponent(part)).join('/')}`;
+      const ref = await this.request<{ object?: { sha?: string } }>('GET', `/repos/${full}/git/refs/${refPath}`);
+      baseSha = ref.object?.sha ?? '';
+      if (!baseSha) throw new GitHubApiError(404, `Base ref not found: ${from}`);
+    } else {
+      const info = await this.getRepo(full);
+      const refPath = `heads/${info.defaultBranch.split('/').map((part) => encodeURIComponent(part)).join('/')}`;
+      const ref = await this.request<{ object?: { sha?: string } }>('GET', `/repos/${full}/git/refs/${refPath}`);
+      baseSha = ref.object?.sha ?? '';
+      if (!baseSha) throw new GitHubApiError(404, `Default branch not found: ${info.defaultBranch}`);
     }
-    const refData = await this.request<{ object?: { sha?: string } }>(
-      'GET',
-      `/repos/${full}/git/ref/heads/${encodePathSegments(baseRef)}`,
-    );
-    const sha = refData.object?.sha;
-    if (!sha) throw new GitHubApiError(404, `Base branch not found: ${baseRef}`);
-    await this.request('POST', `/repos/${full}/git/refs`, {
-      body: { ref: `refs/heads/${cleanBranch}`, sha },
+    const created = await this.request<{ object?: { sha?: string } }>('POST', `/repos/${full}/git/refs`, {
+      body: { ref: `refs/heads/${cleanBranch}`, sha: baseSha },
     });
     return {
       branch: cleanBranch,
-      sha,
-      url: `https://github.com/${full}/tree/${encodeURIComponent(cleanBranch)}`,
+      sha: created.object?.sha ?? baseSha,
+      url: `https://github.com/${full}/tree/${cleanBranch}`,
     };
   }
-
   async listCommits(repo: string, ref?: string, limit = 10): Promise<GitHubCommitSummary[]> {
     const full = this.requireRepo(repo);
+    const perPage = Math.max(1, Math.min(100, Math.floor(limit)));
     const cleanRef = ref !== undefined ? normalizeGitHubRef(ref) : undefined;
-    if (ref !== undefined && !cleanRef) throw new GitHubApiError(400, `Invalid git ref: ${ref}`);
-    const perPage = Math.max(1, Math.min(20, Math.floor(limit)));
+    if (ref !== undefined && !cleanRef) throw new GitHubApiError(400, `Invalid ref: ${ref}`);
     const items = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/commits`, {
-      query: { ...(cleanRef ? { sha: cleanRef } : {}), per_page: perPage },
+      query: { sha: cleanRef, per_page: perPage },
     });
-    return items.slice(0, perPage).map((c) => {
-      const commit = (c.commit ?? {}) as { message?: string; author?: { name?: string; date?: string } };
-      const author = (c.author as { login?: string } | null)?.login ?? commit.author?.name ?? 'unknown';
-      return {
-        sha: String(c.sha ?? '').slice(0, 7),
-        message: (commit.message ?? '').split('\n')[0] ?? '',
-        author,
-        date: commit.author?.date,
-        url: String(c.html_url ?? ''),
-      };
+    return items.slice(0, perPage).map((c) => ({
+      sha: String(c.sha ?? ''),
+      message: String((c.commit as { message?: string } | null)?.message ?? ''),
+      author: String(((c.commit as { author?: { name?: string } } | null)?.author?.name) ?? ''),
+      date: typeof (c.commit as { author?: { date?: string } } | null)?.author?.date === 'string' ? (c.commit as { author?: { date?: string } } | null)?.author?.date : undefined,
+      url: String(c.html_url ?? `https://github.com/${full}/commit/${c.sha}`),
+    }));
+  }
+  async listIssues(repo: string, options: { state?: 'open' | 'closed' | 'all'; labels?: string[]; limit?: number } = {}): Promise<GitHubIssueSummary[]> {
+    const full = this.requireRepo(repo);
+    const perPage = Math.max(1, Math.min(100, Math.floor(options.limit ?? 30)));
+    const query: Record<string, string> = { per_page: String(perPage) };
+    if (options.state) query.state = options.state;
+    if (options.labels && options.labels.length > 0) query.labels = options.labels.join(',');
+    const items = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues`, { query });
+    return items.slice(0, perPage).map((i) => this.mapIssue(i));
+  }
+  async getIssue(repo: string, number: number): Promise<{ issue: GitHubIssueSummary; comments: GitHubCommentSummary[] }> {
+    const full = this.requireRepo(repo);
+    const issue = await this.request<Record<string, unknown>>('GET', `/repos/${full}/issues/${number}`);
+    const comments = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues/${number}/comments`, {
+      query: { per_page: '10' },
     });
-  }
-
-  async listIssues(
-    repo: string,
-    options: { state?: 'open' | 'closed' | 'all'; labels?: string[]; limit?: number } = {},
-  ): Promise<GitHubIssueSummary[]> {
-    const full = this.requireRepo(repo);
-    const limit = Math.max(1, Math.min(20, Math.floor(options.limit ?? 10)));
-    const perPage = 100;
-    const maxPages = 5;
-    const issues: GitHubIssueSummary[] = [];
-    for (let page = 1; page <= maxPages && issues.length < limit; page += 1) {
-      const items = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues`, {
-        query: {
-          state: options.state ?? 'open',
-          ...(options.labels?.length ? { labels: options.labels.join(',') } : {}),
-          per_page: perPage,
-          page,
-        },
-      });
-      for (const item of items) {
-        if (item.pull_request) continue;
-        issues.push(this.mapIssue(item));
-        if (issues.length >= limit) break;
-      }
-      if (items.length < perPage) break;
-    }
-    return issues;
-  }
-
-  async getIssue(
-    repo: string,
-    number: number,
-  ): Promise<{ issue: GitHubIssueSummary; comments: GitHubCommentSummary[] }> {
-    const full = this.requireRepo(repo);
-    const raw = await this.request<Record<string, unknown>>('GET', `/repos/${full}/issues/${number}`);
-    const issue = this.mapIssue(raw);
-    let rawComments: Record<string, unknown>[] = [];
-    if (issue.comments > 0) {
-      const perPage = 30;
-      const lastPage = Math.max(1, Math.ceil(issue.comments / perPage));
-      const latest = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues/${number}/comments`, {
-        query: { per_page: perPage, page: lastPage },
-      });
-      if (lastPage > 1 && latest.length < 10) {
-        const prev = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues/${number}/comments`, {
-          query: { per_page: perPage, page: lastPage - 1 },
-        });
-        rawComments = [...prev, ...latest].slice(-10);
-      } else {
-        rawComments = latest.slice(-10);
-      }
-    }
     return {
-      issue,
-      comments: rawComments.map((c) => ({
+      issue: this.mapIssue(issue),
+      comments: comments.map((c) => ({
         id: Number(c.id ?? 0),
         author: String((c.user as { login?: string } | null)?.login ?? 'unknown'),
         body: typeof c.body === 'string' ? c.body : '',
         createdAt: typeof c.created_at === 'string' ? c.created_at : undefined,
-        url: String(c.html_url ?? ''),
+        url: String(c.html_url ?? `https://github.com/${full}/issues/${number}#issuecomment-${c.id}`),
       })),
     };
   }
-
-  async createIssue(
-    repo: string,
-    input: { title: string; body?: string; labels?: string[]; assignees?: string[] },
-  ): Promise<GitHubIssueSummary> {
+  async createIssue(repo: string, input: { title: string; body?: string; labels?: string[]; assignees?: string[] }): Promise<GitHubIssueSummary> {
     const full = this.requireRepo(repo);
     const raw = await this.request<Record<string, unknown>>('POST', `/repos/${full}/issues`, {
       body: {
         title: input.title,
         ...(input.body !== undefined ? { body: input.body } : {}),
-        ...(input.labels?.length ? { labels: input.labels } : {}),
-        ...(input.assignees?.length ? { assignees: input.assignees } : {}),
+        ...(input.labels ? { labels: input.labels } : {}),
+        ...(input.assignees ? { assignees: input.assignees } : {}),
       },
     });
     return this.mapIssue(raw);
   }
-
   async updateIssue(
     repo: string,
     number: number,
@@ -647,7 +592,6 @@ export class GitHubClient {
     });
     return this.mapIssue(raw);
   }
-
   async comment(repo: string, number: number, body: string): Promise<GitHubCommentSummary> {
     const full = this.requireRepo(repo);
     const raw = await this.request<Record<string, unknown>>('POST', `/repos/${full}/issues/${number}/comments`, {
@@ -661,7 +605,6 @@ export class GitHubClient {
       url: String(raw.html_url ?? `https://github.com/${full}/issues/${number}`),
     };
   }
-
   async listPrs(
     repo: string,
     options: { state?: 'open' | 'closed' | 'all'; limit?: number } = {},
@@ -673,13 +616,11 @@ export class GitHubClient {
     });
     return items.slice(0, limit).map((item) => this.mapPr(item));
   }
-
   async getPr(repo: string, number: number): Promise<GitHubPrSummary> {
     const full = this.requireRepo(repo);
     const raw = await this.request<Record<string, unknown>>('GET', `/repos/${full}/pulls/${number}`);
     return this.mapPr(raw);
   }
-
   async createPr(
     repo: string,
     input: { title: string; head: string; base?: string; body?: string; draft?: boolean },
@@ -701,7 +642,6 @@ export class GitHubClient {
     });
     return this.mapPr(raw);
   }
-
   async updatePr(
     repo: string,
     number: number,
@@ -718,7 +658,6 @@ export class GitHubClient {
     });
     return this.mapPr(raw);
   }
-
   async reviewPr(
     repo: string,
     number: number,
@@ -737,7 +676,129 @@ export class GitHubClient {
       url: String(raw.html_url ?? `https://github.com/${full}/pull/${number}`),
     };
   }
-
+  async markReady(repo: string, number: number): Promise<GitHubPrSummary> {
+    const full = this.requireRepo(repo);
+    if (!Number.isSafeInteger(number) || number < 1) {
+      throw new GitHubApiError(400, `Invalid pull request number: ${number}`);
+    }
+    const raw = await this.request<Record<string, unknown>>(
+      'POST',
+      `/repos/${full}/pulls/${number}/ready_for_review`,
+      { body: {} },
+    );
+    return this.mapPr(raw);
+  }
+  async applyPatch(
+    repo: string,
+    patch: string,
+    options: { message: string; ref?: string },
+  ): Promise<{ commitSha: string; url: string; files: string[]; branch: string }> {
+    const full = this.requireRepo(repo);
+    const message = options.message.trim();
+    if (!message) throw new GitHubApiError(400, 'Commit message is required');
+    let edits: FileEdit[];
+    try {
+      edits = parseUnifiedDiff(patch);
+    } catch (error) {
+      if (error instanceof PatchError) throw new GitHubApiError(422, error.message);
+      throw error;
+    }
+    const branch = await this.resolveBranch(full, options.ref);
+    const parent = await this.branchHead(full, branch);
+    const parentCommit = await this.request<{ tree?: { sha?: string } }>('GET', `/repos/${full}/git/commits/${parent}`);
+    const baseTree = parentCommit.tree?.sha;
+    if (!baseTree) throw new GitHubApiError(422, 'Base commit has no tree');
+    const tree: { path: string; mode?: string; type?: string; sha: string | null }[] = [];
+    const files: string[] = [];
+    for (const edit of edits) {
+      const sourcePath = edit.kind === 'add' ? null : (edit.oldPath ?? edit.path);
+      let source = '';
+      if (sourcePath) {
+        const existing = await this.readTextAtRef(full, sourcePath, branch);
+        if (existing === null) throw new GitHubApiError(404, `File not found: ${sourcePath}`);
+        source = existing;
+      }
+      if (edit.kind === 'delete') {
+        tree.push({ path: sourcePath ?? edit.path, sha: null });
+        files.push(sourcePath ?? edit.path);
+        continue;
+      }
+      let next = source;
+      try {
+        next = applyHunks(source, edit.hunks);
+      } catch (error) {
+        if (error instanceof PatchError) throw new GitHubApiError(422, `${edit.path}: ${error.message}`);
+        throw error;
+      }
+      if (next.includes('\0')) throw new GitHubApiError(422, `${edit.path}: binary patch is not supported`);
+      if (next.length > 1_000_000) throw new GitHubApiError(422, `${edit.path}: result exceeds 1000000 characters`);
+      const blob = await this.request<{ sha?: string }>('POST', `/repos/${full}/git/blobs`, {
+        body: { content: next, encoding: 'utf-8' },
+      });
+      if (!blob.sha) throw new GitHubApiError(422, `GitHub did not return a blob sha for ${edit.path}`);
+      if (edit.kind === 'rename' && sourcePath && sourcePath !== edit.path) {
+        tree.push({ path: sourcePath, sha: null });
+      }
+      tree.push({ path: edit.path, mode: edit.mode, type: 'blob', sha: blob.sha });
+      files.push(edit.path);
+    }
+    if (tree.length === 0) throw new GitHubApiError(422, 'patch produced no changes');
+    const createdTree = await this.request<{ sha?: string }>('POST', `/repos/${full}/git/trees`, {
+      body: { base_tree: baseTree, tree },
+    });
+    if (!createdTree.sha) throw new GitHubApiError(422, 'GitHub did not return a tree sha');
+    const commit = await this.request<{ sha?: string }>('POST', `/repos/${full}/git/commits`, {
+      body: { message, tree: createdTree.sha, parents: [parent] },
+    });
+    if (!commit.sha) throw new GitHubApiError(422, 'GitHub did not return a commit sha');
+    const refPath = `heads/${branch.split('/').map((part) => encodeURIComponent(part)).join('/')}`;
+    await this.request('PATCH', `/repos/${full}/git/refs/${refPath}`, { body: { sha: commit.sha } });
+    return {
+      commitSha: commit.sha,
+      url: `https://github.com/${full}/commit/${commit.sha}`,
+      files,
+      branch,
+    };
+  }
+  private async resolveBranch(full: string, ref?: string): Promise<string> {
+    if (ref !== undefined) {
+      const clean = normalizeGitHubRef(ref);
+      if (!clean) throw new GitHubApiError(400, `Invalid git ref: ${ref}`);
+      return clean;
+    }
+    return (await this.getRepo(full)).defaultBranch;
+  }
+  private async branchHead(full: string, branch: string): Promise<string> {
+    const refPath = `heads/${branch.split('/').map((part) => encodeURIComponent(part)).join('/')}`;
+    const ref = await this.request<{ object?: { sha?: string } }>('GET', `/repos/${full}/git/refs/${refPath}`);
+    const sha = ref.object?.sha;
+    if (!sha) throw new GitHubApiError(404, `Branch not found: ${branch}`);
+    return sha;
+  }
+  private async readTextAtRef(full: string, path: string, ref: string): Promise<string | null> {
+    const data = await this.request<Record<string, unknown> | null>(
+      'GET',
+      `/repos/${full}/contents/${encodePathSegments(path)}`,
+      { query: { ref }, allow404: true },
+    );
+    if (!data) return null;
+    if (data.type === 'dir') throw new GitHubApiError(400, `Not a file: ${path}`);
+    const encoding = typeof data.encoding === 'string' ? data.encoding : '';
+    if (encoding === 'base64' && typeof data.content === 'string') {
+      return Buffer.from(data.content.replace(/\n/g, ''), 'base64').toString('utf8');
+    }
+    if (encoding === 'none') {
+      return this.requestRawText(`/repos/${full}/contents/${encodePathSegments(path)}`, { ref });
+    }
+    if (typeof data.content === 'string' && data.content.length > 0) return data.content;
+    if (data.sha && typeof data.sha === 'string') {
+      const blob = await this.request<{ content?: string; encoding?: string }>('GET', `/repos/${full}/git/blobs/${data.sha}`);
+      if (blob.encoding === 'base64' && typeof blob.content === 'string') {
+        return Buffer.from(blob.content.replace(/\n/g, ''), 'base64').toString('utf8');
+      }
+    }
+    return '';
+  }
   async mergePr(
     repo: string,
     number: number,
@@ -757,7 +818,6 @@ export class GitHubClient {
       message: typeof raw.message === 'string' ? raw.message : 'Merged',
     };
   }
-
   async search(
     kind: 'issues' | 'code' | 'repos',
     query: string,
@@ -794,7 +854,6 @@ export class GitHubClient {
       };
     });
   }
-
   private mapIssue(raw: Record<string, unknown>): GitHubIssueSummary {
     const labels = Array.isArray(raw.labels)
       ? raw.labels
@@ -819,7 +878,6 @@ export class GitHubClient {
       ...(raw.pull_request ? { isPullRequest: true } : {}),
     };
   }
-
   private mapPr(raw: Record<string, unknown>): GitHubPrSummary {
     const head = raw.head as { ref?: string; label?: string } | undefined;
     const base = raw.base as { ref?: string } | undefined;
