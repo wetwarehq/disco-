@@ -44,6 +44,7 @@ install -m 644 deploy/disco.service /etc/systemd/system/disco.service
 if [ -f /etc/disco/deploy_key ]; then
   install -m 644 deploy/disco-autodeploy.service /etc/systemd/system/disco-autodeploy.service
   install -m 644 deploy/disco-autodeploy.timer /etc/systemd/system/disco-autodeploy.timer
+  install -m 644 deploy/github_known_hosts /etc/disco/github_known_hosts
 fi
 if [ -f /etc/openbao/openbao.hcl ] && [ -x /usr/local/bin/bao ]; then
   install -m 644 deploy/disco-openbao.service /etc/systemd/system/disco-openbao.service

@@ -10,6 +10,7 @@ REPO_URL="${REPO_URL:-git@github.com:wetwarehq/disco-.git}"
 BRANCH="${BRANCH:-main}"
 STATE_DIR="${STATE_DIR:-/var/lib/disco-autodeploy}"
 DEPLOY_KEY="${DEPLOY_KEY:-/etc/disco/deploy_key}"
+KNOWN_HOSTS="${KNOWN_HOSTS:-/etc/disco/github_known_hosts}"
 LOCK_FILE="${AUTODEPLOY_LOCK_FILE:-/run/disco-autodeploy.lock}"
 
 exec 9>"$LOCK_FILE"
@@ -20,7 +21,7 @@ if [[ "$STATE_DIR" == "/" ]]; then
   exit 1
 fi
 
-export GIT_SSH_COMMAND="ssh -i $DEPLOY_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+export GIT_SSH_COMMAND="ssh -i $DEPLOY_KEY -o IdentitiesOnly=yes -o UserKnownHostsFile=$KNOWN_HOSTS -o StrictHostKeyChecking=yes"
 mkdir -p -- "$STATE_DIR"
 
 mirror="$STATE_DIR/repo.git"
