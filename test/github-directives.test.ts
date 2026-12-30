@@ -525,6 +525,33 @@ describe('GitHubClient applyPatch', () => {
       ),
     ).rejects.toMatchObject({ status: 422, message: 'unsupported file mode' });
   });
+
+  it('preserves a UTF-8 BOM when applying a patch', async () => {
+    const calls: { method: string; url: string; body?: Record<string, unknown> }[] = [];
+    const client = new GitHubClient('token', async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+      calls.push({ method, url, body });
+      if (url.includes('/git/ref/heads/feature')) return Response.json({ object: { sha: 'headsha' } });
+      if (url.includes('/git/commits/headsha')) return Response.json({ tree: { sha: 'basetree' } });
+      if (url.includes('/git/trees/basetree')) return Response.json({ tree: [{ path: 'file.txt', mode: '100644', type: 'blob' }] });
+      if (url.includes('/contents/file.txt')) return new Response('\uFEFFa\nb\n');
+      if (url.endsWith('/git/blobs')) return Response.json({ sha: 'newblob' });
+      if (url.endsWith('/git/trees')) return Response.json({ sha: 'newtree' });
+      if (url.endsWith('/git/commits')) return Response.json({ sha: 'newcommit', html_url: 'https://github.com/o/r/commit/newcommit' });
+      if (url.endsWith('/git/refs/heads/feature')) return Response.json({ ref: 'refs/heads/feature' });
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    await client.applyPatch(
+      'owner/repo',
+      'feature',
+      '--- a/file.txt\n+++ b/file.txt\n@@ -2 +2 @@\n-b\n+B',
+      'Edit line two',
+    );
+    const blobWrite = calls.find((call) => call.method === 'POST' && call.url.endsWith('/git/blobs'))!;
+    expect(blobWrite.body?.content).toBe('\uFEFFa\nB\n');
+  });
 });
 
 describe('executeGitHubDirectives new operations', () => {

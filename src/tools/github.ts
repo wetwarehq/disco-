@@ -280,6 +280,7 @@ export class GitHubClient {
   private async requestRawText(
     path: string,
     query?: Record<string, string | number | undefined>,
+    options: { keepBom?: boolean } = {},
   ): Promise<string> {
     const url = new URL(`${GITHUB_API_BASE}${path}`);
     if (query) {
@@ -300,6 +301,9 @@ export class GitHubClient {
     });
     if (!res.ok) {
       throw new GitHubApiError(res.status, `GitHub API returned ${res.status}`);
+    }
+    if (options.keepBom) {
+      return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await res.arrayBuffer());
     }
     return await res.text();
   }
@@ -578,9 +582,10 @@ export class GitHubClient {
       if (filePatch.kind !== 'add') {
         try {
           original = await this.requestRawText(
-            `/repos/${full}/contents/${encodePathSegments(filePatch.path)}`,
-            { ref: head },
-          );
+          `/repos/${full}/contents/${encodePathSegments(filePatch.path)}`,
+          { ref: head },
+          { keepBom: true },
+        );
         } catch (error) {
           if (error instanceof GitHubApiError && error.status === 404) {
             throw new GitHubApiError(404, `File not found: ${filePatch.path}`);
