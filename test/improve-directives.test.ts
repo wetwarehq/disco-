@@ -107,6 +107,15 @@ describe('parseImproveDirectives', () => {
 });
 
 describe('executeImproveDirectives', () => {
+  it('includes the dialect-filtered MLIR for introspection with a dialect', async () => {
+    const run = vi.fn(async () => ({ status: 'ok', mode: 'introspect', repo: 'wetwarehq/disco-', dahRoot: 'root', report: 'Report', mlir: 'func.func @a()', stats: {} as never, cycles: 0, taintFindings: 0 }) as const);
+    const improve = { run } as unknown as Pick<ImproveService, 'run'>;
+    const directives = parseImproveDirectives('```improve\n{"op":"introspect","goal":"g","dialect":"func"}\n```').directives;
+    const [output] = await executeImproveDirectives(improve, directives, { envelope, username: 'alice', channelId: envelope.channelId });
+    expect(output).toContain('`func` dialect:');
+    expect(output).toContain('func.func @a()');
+  });
+
   it('runs introspection and apply through ImproveService, passing the thread opener only for apply', async () => {
     const report = { status: 'ok', mode: 'introspect', repo: 'wetwarehq/disco-', dahRoot: 'root', report: 'Report', mlir: '', stats: {} as never, cycles: 0, taintFindings: 0 } as const;
     const run = vi.fn(async (request: { mode?: string }, _openThread?: ImproveThreadOpener) =>

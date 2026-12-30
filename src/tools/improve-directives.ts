@@ -172,9 +172,15 @@ export function parseImproveDirectives(text: string): {
   return { visible: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(), directives, malformed };
 }
 
-function formatResult(result: ImproveResult, mode: 'introspect' | 'apply', repo?: string): string {
+const MAX_CHAT_MLIR = 1500;
+
+function formatResult(result: ImproveResult, mode: 'introspect' | 'apply', repo?: string, dialect?: string): string {
   if (result.status === 'ok') {
-    return `${result.report}\n\nLattice: \`${result.dahRoot}\`; cycles: ${result.cycles}; taint findings: ${result.taintFindings}.`;
+    const summary = `${result.report}\n\nLattice: \`${result.dahRoot}\`; cycles: ${result.cycles}; taint findings: ${result.taintFindings}.`;
+    if (!dialect || !result.mlir) return summary;
+    const mlir =
+      result.mlir.length > MAX_CHAT_MLIR ? `${result.mlir.slice(0, MAX_CHAT_MLIR)}\n// … truncated` : result.mlir;
+    return `${summary}\n\n\`${dialect}\` dialect:\n\`\`\`mlir\n${mlir.replace(/```/g, '`\u200b``')}\n\`\`\``;
   }
   if (result.status === 'started') return `Improve ${mode} started${repo ? ` for \`${repo}\`` : ''}.`;
   if (result.status === 'busy') return 'Improve is busy; try again after the current run finishes.';
@@ -232,7 +238,7 @@ export async function executeImproveDirectives(
         },
         directive.mode === 'apply' ? options.openThread : undefined,
       );
-      outputs.push(formatResult(result, directive.mode, directive.repo));
+      outputs.push(formatResult(result, directive.mode, directive.repo, directive.dialect));
     } catch (error) {
       options.log?.('improve directive failed', {
         op: directive.op,
