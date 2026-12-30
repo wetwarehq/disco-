@@ -340,7 +340,7 @@ Logs: `journalctl -u disco -f`. State (queue, sessions, working folders) lives i
 
 ## Auto-deploy
 
-Install a read-only GitHub deploy key for `wetwarehq/disco-` at `/etc/disco/deploy_key` (owned by root, mode `600`), then run `sudo deploy/install.sh`. When the key exists, install enables a root systemd timer that polls `main` every two minutes. The bare mirror and deployment state are kept in `/var/lib/disco-autodeploy`; `deployed` records the active revision and `failed` suppresses automatic retries of the last failed revision. To retry it after fixing the cause, remove the marker with `sudo rm /var/lib/disco-autodeploy/failed`. View runs with `journalctl -u disco-autodeploy.service`.
+Install a read-only GitHub deploy key for `wetwarehq/disco-` at `/etc/disco/deploy_key` (owned by root, mode `600`), then run `sudo deploy/install.sh`. When the key exists, install enables a root systemd timer that polls `main` every two minutes. The bare mirror and deployment state are kept in `/var/lib/disco-autodeploy`; `deployed` records the active revision and `failed` suppresses automatic retries of the last failed revision. To retry it after fixing the cause, remove the marker with `sudo rm /var/lib/disco-autodeploy/failed`. View runs with `journalctl -u disco-autodeploy.service`. For a manual install, pass `DISCO_DEPLOY_REV=<full sha>` (e.g. `sudo DISCO_DEPLOY_REV=$(git rev-parse HEAD) deploy/install.sh`) so the first automatic deploy has a revision to roll back to; it is only recorded when `deployed` does not exist yet. GitHub's SSH host key is pinned in `deploy/github_known_hosts`.
 
 ## Not built yet
 

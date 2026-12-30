@@ -55,6 +55,10 @@ else
   systemctl daemon-reload
 fi
 if [ -f /etc/disco/deploy_key ]; then
+  if [ -n "${DISCO_DEPLOY_REV:-}" ] && [ ! -f /var/lib/disco-autodeploy/deployed ]; then
+    mkdir -p /var/lib/disco-autodeploy
+    printf '%s\n' "$DISCO_DEPLOY_REV" > /var/lib/disco-autodeploy/deployed
+  fi
   systemctl enable --now disco-autodeploy.timer
 fi
 systemctl enable disco
