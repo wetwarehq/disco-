@@ -88,6 +88,16 @@ describe('unified diff', () => {
     expect(applyFilePatch('one\r\nold\r\n', file!)).toBe('one\r\nnew\r\n');
   });
 
+  it('detects transport from headers, not CRLF-heavy content', () => {
+    const files = parseUnifiedDiff(
+      '--- a/win.txt\n+++ b/win.txt\n@@ -1,3 +1,3 @@\n a\r\n-b\r\n+B\r\n c\r\n' +
+        '--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,1 @@\n+lf\n',
+    );
+    expect(files.every((file) => file.crlf === undefined)).toBe(true);
+    expect(applyFilePatch('a\r\nb\r\nc\r\n', files[0]!)).toBe('a\r\nB\r\nc\r\n');
+    expect(applyFilePatch(null, files[1]!)).toBe('lf\n');
+  });
+
   it('preserves CRLF written in a new-file CRLF-transported diff', () => {
     const [file] = parseUnifiedDiff(
       '--- /dev/null\r\n+++ b/new.txt\r\n@@ -0,0 +1,2 @@\r\n+first\r\n+second\r\n',

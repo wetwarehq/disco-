@@ -34,9 +34,9 @@ function withoutTrailingCarriageReturn(line: string): string {
 
 export function parseUnifiedDiff(patch: string): FilePatch[] {
   const lines = patch.split('\n');
-  const newlineTerminatedLines = lines.length - 1;
-  const crlfLines = lines.slice(0, newlineTerminatedLines).filter((line) => line.endsWith('\r')).length;
-  const patchCrlf = newlineTerminatedLines > 0 && crlfLines * 2 >= newlineTerminatedLines;
+  const headerLines = lines.filter((line) => /^(?:--- |\+\+\+ |@@ )/.test(line));
+  const crlfHeaders = headerLines.filter((line) => line.endsWith('\r')).length;
+  const patchCrlf = headerLines.length > 0 && crlfHeaders * 2 > headerLines.length;
   const files: FilePatch[] = [];
   const seen = new Set<string>();
   let i = 0;
