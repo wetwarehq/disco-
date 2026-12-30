@@ -1924,10 +1924,29 @@ export class BotClient implements DiscordBridge {
     const member = await guild.members.fetch(userId);
     const bit = (PermissionFlagsBits as unknown as Record<string, bigint>)[permission];
     if (bit === undefined) return false;
+    const readOnly = permission === 'ViewChannel' || permission === 'ReadMessageHistory';
+    if (!readOnly && member.isCommunicationDisabled()) return false;
     if (!channelId) return member.permissions.has(bit);
     const channel = await guild.channels.fetch(channelId);
     if (!channel || channel.guildId !== guildId || !('permissionsFor' in channel)) return false;
-    return channel.permissionsFor(member)?.has(bit) === true;
+    const permissions = channel.permissionsFor(member);
+    if (channel.type === ChannelType.PrivateThread && permissions?.has(PermissionFlagsBits.ManageThreads) !== true) {
+      const joined = await channel.members.fetch({ member: userId }).then(() => true, () => false);
+      if (!joined) return false;
+    }
+    return permissions?.has(bit) === true;
+  }
+
+  async channelManagePermission(guildId: string, channelId: string): Promise<DiscordPermission> {
+    const channel = await this.directiveChannel(guildId, channelId);
+    return channel.isThread() ? 'ManageThreads' : 'ManageChannels';
+  }
+
+  async isPublicChannel(guildId: string, channelId: string): Promise<boolean> {
+    const guild = await this.client.guilds.fetch(guildId);
+    const channel = await this.directiveChannel(guildId, channelId);
+    if (channel.type === ChannelType.PrivateThread || !('permissionsFor' in channel)) return false;
+    return channel.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel) === true;
   }
 
   async sendPermission(guildId: string, channelId: string): Promise<DiscordPermission> {
@@ -2052,13 +2071,22 @@ export class BotClient implements DiscordBridge {
       const channel = await this.directiveChannel(guildId, directive.threadId);
       if (!channel.isThread()) throw new Error('channel is not a thread');
       if (directive.op === 'archive-thread') await channel.setArchived(true);
-      else await channel.setLocked(true);
+      else if (channel.archived) {
+        await channel.edit({ archived: false, locked: true });
+        await channel.setArchived(true);
+      } else await channel.setLocked(true);
       return `${directive.op === 'archive-thread' ? 'Archived' : 'Locked'} thread <#${directive.threadId}>`;
     }
     if (directive.op === 'list-channels') {
       const channels = await guild.channels.fetch();
+      const requester = await guild.members.fetch(userId);
       return [...channels.values()]
         .filter((channel) => channel !== null)
+        .filter(
+          (channel) =>
+            channel.permissionsFor(requester).has(PermissionFlagsBits.ViewChannel) &&
+            channel.permissionsFor(guild.roles.everyone).has(PermissionFlagsBits.ViewChannel),
+        )
         .map((channel) => `- ${channel.id} | ${channel.name} | ${channel.type} | ${channel.parentId ?? '-'}`)
         .join('\n') || 'No channels found';
     }

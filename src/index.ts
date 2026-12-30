@@ -1056,6 +1056,7 @@ async function applyDiscordDirectives(
   const outputs = await executeDiscordDirectives(bot, parsed.directives, {
     guildId: e.guildId,
     userId: e.userId,
+    channelId: e.threadId ?? e.channelId,
   });
   return { visible: parsed.visible, outputs };
 }

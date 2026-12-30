@@ -50,6 +50,8 @@ export interface DiscordBridge {
     channelId?: string,
   ): Promise<boolean>;
   sendPermission(guildId: string, channelId: string): Promise<DiscordPermission>;
+  channelManagePermission(guildId: string, channelId: string): Promise<DiscordPermission>;
+  isPublicChannel(guildId: string, channelId: string): Promise<boolean>;
   isBotMessage(guildId: string, channelId: string, messageId: string): Promise<boolean>;
   canManageRole(guildId: string, userId: string, roleId: string): Promise<boolean>;
   canCreateRole(guildId: string, userId: string): Promise<boolean>;
@@ -398,10 +400,7 @@ function permissionsFor(directive: DiscordDirective): { permission: DiscordPermi
     ];
   }
   if (directive.op === 'pin' || directive.op === 'unpin') {
-    return [
-      { permission: 'ManageMessages', channelId },
-      { permission: 'PinMessages', channelId },
-    ];
+    return [{ permission: 'PinMessages', channelId }];
   }
   if (directive.op === 'react' || directive.op === 'unreact') return [{ permission: 'AddReactions', channelId }];
   if (directive.op === 'create-thread') return [{ permission: 'CreatePublicThreads', channelId }];
@@ -428,7 +427,7 @@ function permissionsFor(directive: DiscordDirective): { permission: DiscordPermi
 export async function executeDiscordDirectives(
   bridge: DiscordBridge,
   directives: DiscordDirective[],
-  context: { guildId: string; userId: string },
+  context: { guildId: string; userId: string; channelId?: string },
 ): Promise<string[]> {
   const outputs: string[] = [];
   for (const directive of directives) {
@@ -454,7 +453,19 @@ export async function executeDiscordDirectives(
       const permissions =
         directive.op === 'send'
           ? [{ permission: await bridge.sendPermission(context.guildId, directive.channelId), channelId: directive.channelId }]
-          : permissionsFor(directive);
+          : directive.op === 'edit-channel' || directive.op === 'delete-channel'
+            ? [{
+                permission: await bridge.channelManagePermission(context.guildId, directive.channelId),
+                channelId: directive.channelId,
+              }]
+            : directive.op === 'edit'
+              ? [
+                  { permission: 'ViewChannel' as const, channelId: directive.channelId },
+                  { permission: await bridge.sendPermission(context.guildId, directive.channelId), channelId: directive.channelId },
+                ]
+              : directive.op === 'delete'
+                ? [{ permission: 'ViewChannel' as const, channelId: directive.channelId }, ...permissionsFor(directive)]
+                : permissionsFor(directive);
       let denied = false;
       for (const required of permissions) {
         if (!(await bridge.hasPermission(context.guildId, context.userId, required.permission, required.channelId))) {
@@ -466,6 +477,15 @@ export async function executeDiscordDirectives(
         }
       }
       if (denied) continue;
+      if (
+        directive.op === 'read' &&
+        context.channelId &&
+        directive.channelId !== context.channelId &&
+        !(await bridge.isPublicChannel(context.guildId, directive.channelId))
+      ) {
+        outputs.push(`Discord denied: <#${directive.channelId}> is not public, so its messages can only be read from inside it`);
+        continue;
+      }
       if (directive.op === 'edit' && !(await bridge.isBotMessage(context.guildId, directive.channelId, directive.messageId))) {
         outputs.push(`Discord denied: only the bot's own messages can be edited in <#${directive.channelId}>`);
         continue;

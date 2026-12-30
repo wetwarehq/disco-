@@ -19,6 +19,8 @@ function fakeBridge(overrides: Partial<DiscordBridge> = {}): DiscordBridge {
     verifyChannel: vi.fn(async () => true),
     hasPermission: vi.fn(async () => true),
     sendPermission: vi.fn(async () => 'SendMessages' as const),
+    channelManagePermission: vi.fn(async () => 'ManageChannels' as const),
+    isPublicChannel: vi.fn(async () => true),
     isBotMessage: vi.fn(async () => false),
     canManageRole: vi.fn(async () => true),
     canCreateRole: vi.fn(async () => true),
@@ -119,8 +121,34 @@ describe('executeDiscordDirectives', () => {
     });
     await expect(
       executeDiscordDirectives(bridge, [{ op: 'delete-channel', channelId }], { guildId, userId }),
-    ).resolves.toEqual(['Discord denied: you lack ManageChannels in this server']);
+    ).resolves.toEqual([`Discord denied: you lack ManageChannels in <#${channelId}>`]);
     expect(bridge.execute).not.toHaveBeenCalled();
+  });
+
+  it('checks only PinMessages for pins and thread-aware manage permission for channel edits', async () => {
+    const bridge = fakeBridge({ channelManagePermission: vi.fn(async () => 'ManageThreads' as const) });
+    await executeDiscordDirectives(
+      bridge,
+      [{ op: 'pin', channelId, messageId: channelId }, { op: 'delete-channel', channelId }],
+      { guildId, userId },
+    );
+    const checked = vi.mocked(bridge.hasPermission).mock.calls.map((call) => call[2]);
+    expect(checked).toContain('PinMessages');
+    expect(checked).not.toContain('ManageMessages');
+    expect(checked).toContain('ManageThreads');
+    expect(checked).not.toContain('ManageChannels');
+  });
+
+  it('refuses to relay reads of a non-public channel into another channel', async () => {
+    const bridge = fakeBridge({ isPublicChannel: vi.fn(async () => false) });
+    const turnChannel = '222222222222222222';
+    await expect(
+      executeDiscordDirectives(bridge, [{ op: 'read', channelId, limit: 10 }], { guildId, userId, channelId: turnChannel }),
+    ).resolves.toEqual([`Discord denied: <#${channelId}> is not public, so its messages can only be read from inside it`]);
+    expect(bridge.execute).not.toHaveBeenCalled();
+    await expect(
+      executeDiscordDirectives(bridge, [{ op: 'read', channelId, limit: 10 }], { guildId, userId, channelId }),
+    ).resolves.toEqual(['ok:read']);
   });
 
   it('denies a target channel outside the turn guild', async () => {
