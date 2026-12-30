@@ -62,6 +62,23 @@ describe('unified diff', () => {
     expect(applyFilePatch('one\r\nold\r\n', file!)).toBe('one\r\nnew\r\n');
   });
 
+  it('preserves mixed line endings on untouched context lines', () => {
+    const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -2,2 +2,2 @@\n b\n-c\n+C');
+    expect(applyFilePatch('a\r\nb\nc\r\n', file!)).toBe('a\r\nb\nC\r\n');
+  });
+
+  it('adds CRLF to additions when patching a CRLF-dominant file with an LF diff', () => {
+    const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+B');
+    expect(applyFilePatch('a\r\nb\r\n', file!)).toBe('a\r\nB\r\n');
+  });
+
+  it('preserves CRLF written in a new-file diff', () => {
+    const [file] = parseUnifiedDiff(
+      '--- /dev/null\r\n+++ b/new.txt\r\n@@ -0,0 +1,2 @@\r\n+first\r\n+second\r\n',
+    );
+    expect(applyFilePatch(null, file!)).toBe('first\r\nsecond\r\n');
+  });
+
   it('uses no-newline markers to adjust trailing newline state', () => {
     const [addsNewline] = parseUnifiedDiff(
       '--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new',

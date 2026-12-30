@@ -27,8 +27,12 @@ function parsePath(value: string, prefix: 'a/' | 'b/'): string | null {
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
 
+function withoutTrailingCarriageReturn(line: string): string {
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
 export function parseUnifiedDiff(patch: string): FilePatch[] {
-  const lines = patch.split(/\r?\n/);
+  const lines = patch.split('\n');
   const files: FilePatch[] = [];
   const seen = new Set<string>();
   let i = 0;
@@ -37,7 +41,7 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
   let pendingOldMode: string | undefined;
 
   while (i < lines.length) {
-    const line = lines[i]!;
+    const line = withoutTrailingCarriageReturn(lines[i]!);
     if (!line) {
       i += 1;
       continue;
@@ -55,7 +59,7 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
       i += 1;
       let modeChange = false;
       while (i < lines.length && !lines[i]!.startsWith('--- ') && !lines[i]!.startsWith('diff --git ')) {
-        const metadata = lines[i]!;
+        const metadata = withoutTrailingCarriageReturn(lines[i]!);
         if (/^(?:rename from|rename to|copy from|copy to) /.test(metadata)) {
           throw new Error('renames and copies are not supported');
         }
@@ -76,7 +80,7 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
         if (/^deleted file mode /.test(metadata)) modeChange = true;
         i += 1;
       }
-      if (modeChange && !lines[i]?.startsWith('--- ')) {
+      if (modeChange && !withoutTrailingCarriageReturn(lines[i] ?? '').startsWith('--- ')) {
         throw new Error('mode-change-only patches are not supported');
       }
       continue;
@@ -109,7 +113,7 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
     const hunks: Hunk[] = [];
 
     while (i < lines.length) {
-      const hunkLine = lines[i]!;
+      const hunkLine = withoutTrailingCarriageReturn(lines[i]!);
       if (hunkLine.startsWith('diff --git ') || hunkLine.startsWith('--- ')) break;
       if (!hunkLine.startsWith('@@ ')) {
         if (
@@ -145,17 +149,20 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
       let newCount = 0;
       while (
         i < lines.length &&
-        (oldCount < hunk.oldLines || newCount < hunk.newLines || lines[i] === '\\ No newline at end of file')
+        (oldCount < hunk.oldLines ||
+          newCount < hunk.newLines ||
+          withoutTrailingCarriageReturn(lines[i]!) === '\\ No newline at end of file')
       ) {
         const content = lines[i]!;
-        if (content === '' && oldCount < hunk.oldLines && newCount < hunk.newLines) {
+        const markerContent = withoutTrailingCarriageReturn(content);
+        if (markerContent === '' && oldCount < hunk.oldLines && newCount < hunk.newLines) {
           hunk.lines.push({ op: ' ', text: '' });
           oldCount += 1;
           newCount += 1;
           i += 1;
           continue;
         }
-        if (content === '\\ No newline at end of file') {
+        if (markerContent === '\\ No newline at end of file') {
           const previous = hunk.lines.at(-1);
           if (!previous) throw new Error('malformed unified diff: misplaced no-newline marker');
           if (previous.op !== '+') hunk.oldNoNewline = true;
@@ -198,17 +205,23 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
   return files;
 }
 
-function splitContent(content: string): { lines: string[]; trailingNewline: boolean; crlf: boolean } {
-  const crlf = content.includes('\r\n');
-  const normalized = content.replace(/\r\n/g, '\n');
-  const trailingNewline = normalized.endsWith('\n');
-  const lines = normalized === '' ? [] : normalized.split('\n');
+function splitContent(content: string): {
+  lines: string[];
+  trailingNewline: boolean;
+  crlfDominant: boolean;
+} {
+  const trailingNewline = content.endsWith('\n');
+  const lines = content === '' ? [] : content.split('\n');
   if (trailingNewline) lines.pop();
-  return { lines, trailingNewline, crlf };
+  const newlineCount = (content.match(/\n/g) ?? []).length;
+  const crlfCount = lines.slice(0, newlineCount).filter((line) => line.endsWith('\r')).length;
+  return { lines, trailingNewline, crlfDominant: newlineCount > 0 && crlfCount * 2 >= newlineCount };
 }
 
 function matchesAt(lines: string[], expected: string[], at: number): boolean {
-  return expected.every((line, offset) => lines[at + offset] === line);
+  return expected.every(
+    (line, offset) => withoutTrailingCarriageReturn(lines[at + offset] ?? '') === withoutTrailingCarriageReturn(line),
+  );
 }
 
 export function applyFilePatch(original: string | null, fp: FilePatch): string | null {
@@ -219,7 +232,7 @@ export function applyFilePatch(original: string | null, fp: FilePatch): string |
     throw new Error(`file does not exist: ${fp.path}`);
   }
   const content = original ?? '';
-  const { lines: source, trailingNewline, crlf } = splitContent(content);
+  const { lines: source, trailingNewline, crlfDominant } = splitContent(content);
   let result = [...source];
   let delta = 0;
   let previousEnd = 0;
@@ -228,7 +241,6 @@ export function applyFilePatch(original: string | null, fp: FilePatch): string |
   for (let index = 0; index < fp.hunks.length; index += 1) {
     const hunk = fp.hunks[index]!;
     const oldBlock = hunk.lines.filter((line) => line.op !== '+').map((line) => line.text);
-    const newBlock = hunk.lines.filter((line) => line.op !== '-').map((line) => line.text);
     if (fp.kind === 'delete' && (fp.hunks.length !== 1 || oldBlock.length !== source.length)) {
       throw new Error(`hunk ${index + 1} of ${fp.path} does not apply`);
     }
@@ -251,6 +263,20 @@ export function applyFilePatch(original: string | null, fp: FilePatch): string |
       }
     }
     if (position < 0) throw new Error(`hunk ${index + 1} of ${fp.path} does not apply`);
+    const newBlock: string[] = [];
+    let oldOffset = 0;
+    for (const line of hunk.lines) {
+      if (line.op === ' ') {
+        newBlock.push(result[position + oldOffset]!);
+        oldOffset += 1;
+      } else if (line.op === '-') {
+        oldOffset += 1;
+      } else {
+        newBlock.push(
+          original !== null && crlfDominant && !line.text.endsWith('\r') ? `${line.text}\r` : line.text,
+        );
+      }
+    }
     result.splice(position, oldBlock.length, ...newBlock);
     delta += newBlock.length - oldBlock.length;
     previousEnd = position + newBlock.length;
@@ -262,6 +288,6 @@ export function applyFilePatch(original: string | null, fp: FilePatch): string |
     if (result.length !== 0) throw new Error(`hunk 1 of ${fp.path} does not apply`);
     return null;
   }
-  const joined = result.join(crlf ? '\r\n' : '\n');
+  const joined = result.join('\n');
   return outputTrailingNewline && result.length > 0 ? `${joined}${crlf ? '\r\n' : '\n'}` : joined;
 }
