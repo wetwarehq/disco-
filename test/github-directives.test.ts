@@ -486,6 +486,45 @@ describe('GitHubClient applyPatch', () => {
       client.applyPatch('owner/repo', 'feature', '--- a/link\n+++ b/link\n@@ -1 +1 @@\n-a\n+b', 'Patch'),
     ).rejects.toMatchObject({ status: 422, message: 'symlinks are not supported: link' });
   });
+
+  it('commits executable file mode metadata and rejects symlink mode metadata', async () => {
+    const calls: { method: string; url: string; body?: Record<string, unknown> }[] = [];
+    const client = new GitHubClient('token', async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+      calls.push({ method, url, body });
+      if (url.includes('/git/ref/heads/feature')) return Response.json({ object: { sha: 'headsha' } });
+      if (url.includes('/git/commits/headsha')) return Response.json({ tree: { sha: 'basetree' } });
+      if (url.includes('/git/trees/basetree')) return Response.json({ tree: [] });
+      if (url.endsWith('/git/blobs')) return Response.json({ sha: 'newblob' });
+      if (url.endsWith('/git/trees')) return Response.json({ sha: 'newtree' });
+      if (url.endsWith('/git/commits')) return Response.json({ sha: 'newcommit', html_url: 'https://github.com/o/r/commit/newcommit' });
+      if (url.endsWith('/git/refs/heads/feature')) return Response.json({ ref: 'refs/heads/feature' });
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    await client.applyPatch(
+      'owner/repo',
+      'feature',
+      'diff --git a/run.sh b/run.sh\nnew file mode 100755\n--- /dev/null\n+++ b/run.sh\n@@ -0,0 +1 @@\n+echo run',
+      'Add executable',
+    );
+    const treeWrite = calls.find((call) => call.method === 'POST' && call.url.endsWith('/git/trees'))!;
+    expect(treeWrite.body?.tree).toContainEqual({
+      path: 'run.sh',
+      mode: '100755',
+      type: 'blob',
+      sha: 'newblob',
+    });
+    await expect(
+      client.applyPatch(
+        'owner/repo',
+        'feature',
+        'diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target',
+        'Add symlink',
+      ),
+    ).rejects.toMatchObject({ status: 422, message: 'unsupported file mode' });
+  });
 });
 
 describe('executeGitHubDirectives new operations', () => {

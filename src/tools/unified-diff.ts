@@ -17,6 +17,8 @@ export interface FilePatch {
   path: string;
   kind: 'modify' | 'add' | 'delete';
   hunks: Hunk[];
+  newMode?: string;
+  oldMode?: string;
 }
 
 function parsePath(value: string, prefix: 'a/' | 'b/'): string | null {
@@ -31,6 +33,8 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
   const seen = new Set<string>();
   let i = 0;
   let sawDiffHeader = false;
+  let pendingNewMode: string | undefined;
+  let pendingOldMode: string | undefined;
 
   while (i < lines.length) {
     const line = lines[i]!;
@@ -46,6 +50,8 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
     }
     if (line.startsWith('diff --git ')) {
       sawDiffHeader = true;
+      pendingNewMode = undefined;
+      pendingOldMode = undefined;
       i += 1;
       let modeChange = false;
       while (i < lines.length && !lines[i]!.startsWith('--- ') && !lines[i]!.startsWith('diff --git ')) {
@@ -56,7 +62,18 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
         if (metadata === 'GIT binary patch' || metadata.startsWith('Binary files ')) {
           throw new Error('binary patches are not supported');
         }
-        if (/^(?:old mode|new mode|new file mode|deleted file mode) /.test(metadata)) modeChange = true;
+        const newMode = /^(?:new mode|new file mode) (.+)$/.exec(metadata);
+        const oldMode = /^old mode (.+)$/.exec(metadata);
+        if (newMode) {
+          if (newMode[1] !== '100644' && newMode[1] !== '100755') throw new Error('unsupported file mode');
+          pendingNewMode = newMode[1];
+          modeChange = true;
+        }
+        if (oldMode) {
+          pendingOldMode = oldMode[1];
+          modeChange = true;
+        }
+        if (/^deleted file mode /.test(metadata)) modeChange = true;
         i += 1;
       }
       if (modeChange && !lines[i]?.startsWith('--- ')) {
@@ -166,7 +183,15 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
     if (hunks.length === 0) {
       throw new Error(sawDiffHeader ? 'mode-change-only patches are not supported' : 'file patch has no hunks');
     }
-    files.push({ path, kind: oldPath === null ? 'add' : newPath === null ? 'delete' : 'modify', hunks });
+    files.push({
+      path,
+      kind: oldPath === null ? 'add' : newPath === null ? 'delete' : 'modify',
+      hunks,
+      ...(pendingNewMode ? { newMode: pendingNewMode } : {}),
+      ...(pendingOldMode ? { oldMode: pendingOldMode } : {}),
+    });
+    pendingNewMode = undefined;
+    pendingOldMode = undefined;
   }
 
   if (files.length === 0) throw new Error('unified diff contains no files');

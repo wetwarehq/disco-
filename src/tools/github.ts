@@ -597,7 +597,7 @@ export class GitHubClient {
       prepared.push({
         path: filePatch.path,
         kind: filePatch.kind,
-        mode: existing?.mode === '100755' ? '100755' : '100644',
+        mode: filePatch.newMode ?? (existing?.mode === '100755' ? '100755' : '100644'),
         content,
       });
     }

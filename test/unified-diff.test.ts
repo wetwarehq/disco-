@@ -44,6 +44,19 @@ describe('unified diff', () => {
     expect(applyFilePatch('old', deleted!)).toBeNull();
   });
 
+  it('parses executable file modes and rejects unsupported modes', () => {
+    const [executable] = parseUnifiedDiff(
+      'diff --git a/run.sh b/run.sh\nnew file mode 100755\n--- /dev/null\n+++ b/run.sh\n@@ -0,0 +1 @@\n+echo run',
+    );
+    expect(executable?.newMode).toBe('100755');
+    expect(executable?.oldMode).toBeUndefined();
+    expect(() =>
+      parseUnifiedDiff(
+        'diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target',
+      ),
+    ).toThrow('unsupported file mode');
+  });
+
   it('preserves CRLF line endings', () => {
     const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n one\n-old\n+new');
     expect(applyFilePatch('one\r\nold\r\n', file!)).toBe('one\r\nnew\r\n');
