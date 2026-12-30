@@ -572,14 +572,26 @@ export class GitHubClient {
     number: number,
   ): Promise<{ issue: GitHubIssueSummary; comments: GitHubCommentSummary[] }> {
     const full = this.requireRepo(repo);
-    const [raw, rawComments] = await Promise.all([
-      this.request<Record<string, unknown>>('GET', `/repos/${full}/issues/${number}`),
-      this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues/${number}/comments`, {
-        query: { per_page: 10 },
-      }),
-    ]);
+    const raw = await this.request<Record<string, unknown>>('GET', `/repos/${full}/issues/${number}`);
+    const issue = this.mapIssue(raw);
+    let rawComments: Record<string, unknown>[] = [];
+    if (issue.comments > 0) {
+      const perPage = 30;
+      const lastPage = Math.max(1, Math.ceil(issue.comments / perPage));
+      const latest = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues/${number}/comments`, {
+        query: { per_page: perPage, page: lastPage },
+      });
+      if (lastPage > 1 && latest.length < 10) {
+        const prev = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues/${number}/comments`, {
+          query: { per_page: perPage, page: lastPage - 1 },
+        });
+        rawComments = [...prev, ...latest].slice(-10);
+      } else {
+        rawComments = latest.slice(-10);
+      }
+    }
     return {
-      issue: this.mapIssue(raw),
+      issue,
       comments: rawComments.map((c) => ({
         id: Number(c.id ?? 0),
         author: String((c.user as { login?: string } | null)?.login ?? 'unknown'),

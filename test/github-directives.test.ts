@@ -469,4 +469,46 @@ describe('GitHubClient', () => {
     expect(res.content).toBe('large-file-preview-content');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('getIssue fetches the latest comments page on issues with many comments', async () => {
+    const pages: number[] = [];
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/repos/wetwarehq/disco-/issues/42') {
+        return new Response(
+          JSON.stringify({
+            number: 42,
+            title: 'Long thread',
+            state: 'open',
+            comments: 31,
+            user: { login: 'wetwarehq' },
+            labels: [],
+            assignees: [],
+            html_url: 'https://github.com/wetwarehq/disco-/issues/42',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === '/repos/wetwarehq/disco-/issues/42/comments') {
+        const page = Number(url.searchParams.get('page') ?? '1');
+        pages.push(page);
+        if (page === 2) {
+          return new Response(
+            JSON.stringify([{ id: 31, user: { login: 'latest' }, body: 'Newest comment', html_url: 'https://github.com/c/31' }]),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify([{ id: 30, user: { login: 'prev' }, body: 'Previous comment', html_url: 'https://github.com/c/30' }]),
+          { status: 200 },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const res = await client.getIssue('wetwarehq/disco-', 42);
+    expect(pages).toEqual([2, 1]);
+    expect(res.comments.map((c) => c.id)).toEqual([30, 31]);
+  });
 });
