@@ -15,6 +15,11 @@ import { publishPromptBook as publishPromptBookApp } from './apps/prompt-book.js
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
 import { BotClient } from './discord/gateway.js';
 import { formatGuildEmojisContext, parseEmoteDirectives } from './discord/emote.js';
+import {
+  executeDiscordDirectives,
+  formatDiscordTurnContext,
+  parseDiscordDirectives,
+} from './discord/discord-directives.js';
 import { createReplySummarizer } from './discord/reply-chain.js';
 import {
   stepForTask,
@@ -816,6 +821,17 @@ async function answerInner(
     githubClient && !e.ephemeral && e.userId !== 'http'
       ? [formatGitHubTurnContext(fleet.integrations?.github?.repos)]
       : [];
+  const discordContext =
+    e.guildId && !e.ephemeral && e.userId !== 'http'
+      ? [
+          formatDiscordTurnContext({
+            guildId: e.guildId,
+            channelId: e.channelId,
+            messageId: e.messageId,
+            ...(e.threadId ? { threadId: e.threadId } : {}),
+          }),
+        ]
+      : [];
   const improveContext =
     rt.openrouterApiKey && !e.ephemeral && e.userId !== 'http' && !isFrontend(r.task)
       ? [
@@ -843,6 +859,7 @@ async function answerInner(
           ...linearContext,
           ...xContext,
           ...githubContext,
+          ...discordContext,
         ],
       });
       emit(stepForTask(r.task));
@@ -926,6 +943,7 @@ async function answerInner(
     ...linearContext,
     ...xContext,
     ...githubContext,
+    ...discordContext,
     ...improveContext,
   ];
   const prompt = await gate.prompt(e, r, {
@@ -1024,6 +1042,24 @@ async function applyGitHubDirectives(
   return { visible: parsed.visible, outputs };
 }
 
+async function applyDiscordDirectives(
+  text: string,
+  e: Envelope,
+  bot: BotClient,
+): Promise<{ visible: string; outputs: string[] }> {
+  if (!e.guildId || e.ephemeral || e.userId === 'http') return { visible: text, outputs: [] };
+  const parsed = parseDiscordDirectives(text);
+  if (parsed.malformed > 0) {
+    log('discord directive malformed', { bot: e.bot, count: parsed.malformed });
+  }
+  if (parsed.directives.length === 0) return { visible: parsed.visible, outputs: [] };
+  const outputs = await executeDiscordDirectives(bot, parsed.directives, {
+    guildId: e.guildId,
+    userId: e.userId,
+  });
+  return { visible: parsed.visible, outputs };
+}
+
 async function applyImproveDirectives(
   text: string,
   e: Envelope,
@@ -1102,15 +1138,17 @@ async function run(job: Job): Promise<void> {
     const linearApplied = await applyLinearDirectives(eventsParsed.visible, e);
     const xApplied = await applyXDirectives(linearApplied.visible, e);
     const githubApplied = await applyGitHubDirectives(xApplied.visible, e);
+    const discordApplied = await applyDiscordDirectives(githubApplied.visible, e, bot);
     const improveApplied = !isFrontend(r.task)
-      ? await applyImproveDirectives(githubApplied.visible, e, bot)
-      : { visible: githubApplied.visible, outputs: [] };
+      ? await applyImproveDirectives(discordApplied.visible, e, bot)
+      : { visible: discordApplied.visible, outputs: [] };
     const visible = [
       improveApplied.visible,
       ...eventOutputs,
       ...linearApplied.outputs,
       ...xApplied.outputs,
       ...githubApplied.outputs,
+      ...discordApplied.outputs,
       ...improveApplied.outputs,
     ]
       .filter(Boolean)

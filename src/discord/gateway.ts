@@ -26,6 +26,11 @@ import {
 } from 'discord.js';
 import QRCode from 'qrcode';
 import type { Envelope } from '../envelope.js';
+import type {
+  DiscordBridge,
+  DiscordDirective,
+  DiscordPermission,
+} from './discord-directives.js';
 import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
@@ -516,7 +521,7 @@ function splitLabels(value: string | null): string[] | undefined {
 }
 
 /** One Gateway connection per bot identity. */
-export class BotClient {
+export class BotClient implements DiscordBridge {
   readonly client: Client;
   private static videoUsers = new Set<string>();
   private static videoCooldowns = new Map<string, number>();
@@ -1888,6 +1893,275 @@ export class BotClient {
       ? `<${reaction.emoji.animated ? 'a' : ''}:${reaction.emoji.name ?? reaction.emoji.id}:${reaction.emoji.id}>`
       : display;
     return { emoji: resolvedDisplay, messageId: message.id };
+  }
+
+  async verifyRequester(guildId: string, userId: string): Promise<boolean> {
+    try {
+      const guild = await this.client.guilds.fetch(guildId);
+      await guild.members.fetch(userId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async verifyChannel(guildId: string, channelId: string): Promise<boolean> {
+    try {
+      await this.directiveChannel(guildId, channelId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async hasPermission(
+    guildId: string,
+    userId: string,
+    permission: DiscordPermission,
+    channelId?: string,
+  ): Promise<boolean> {
+    const guild = await this.client.guilds.fetch(guildId);
+    const member = await guild.members.fetch(userId);
+    const bit = (PermissionFlagsBits as unknown as Record<string, bigint>)[permission];
+    if (bit === undefined) return true;
+    if (!channelId) return member.permissions.has(bit);
+    const channel = await guild.channels.fetch(channelId);
+    if (!channel || channel.guildId !== guildId || !('permissionsFor' in channel)) return false;
+    return channel.permissionsFor(member)?.has(bit) === true;
+  }
+
+  async sendPermission(guildId: string, channelId: string): Promise<DiscordPermission> {
+    const channel = await this.directiveChannel(guildId, channelId);
+    return channel.isThread() ? 'SendMessagesInThreads' : 'SendMessages';
+  }
+
+  async isBotMessage(guildId: string, channelId: string, messageId: string): Promise<boolean> {
+    const message = await this.directiveMessage(guildId, channelId, messageId);
+    return message.author.id === this.client.user?.id;
+  }
+
+  async canManageRole(guildId: string, userId: string, roleId: string): Promise<boolean> {
+    const guild = await this.client.guilds.fetch(guildId);
+    const requester = await guild.members.fetch(userId);
+    const role = await guild.roles.fetch(roleId);
+    if (!role || role.id === guild.id) return false;
+    return requester.id === guild.ownerId || role.position < requester.roles.highest.position;
+  }
+
+  async canCreateRole(guildId: string, userId: string): Promise<boolean> {
+    const guild = await this.client.guilds.fetch(guildId);
+    const requester = await guild.members.fetch(userId);
+    return requester.id === guild.ownerId || requester.roles.highest.position > 1;
+  }
+
+  async canManageMember(guildId: string, userId: string, targetId: string): Promise<boolean> {
+    const guild = await this.client.guilds.fetch(guildId);
+    if (targetId === guild.ownerId || targetId === this.client.user?.id) return false;
+    const requester = await guild.members.fetch(userId);
+    const target = await guild.members.fetch(targetId).catch(() => null);
+    if (!target) return true;
+    return requester.id === guild.ownerId || target.roles.highest.position < requester.roles.highest.position;
+  }
+
+  private async directiveChannel(guildId: string, channelId: string) {
+    const guild = await this.client.guilds.fetch(guildId);
+    const channel = await guild.channels.fetch(channelId);
+    if (!channel || channel.guildId !== guildId) throw new Error('channel is not in the turn guild');
+    return channel;
+  }
+
+  private async directiveMessage(guildId: string, channelId: string, messageId: string): Promise<Message> {
+    const channel = await this.directiveChannel(guildId, channelId);
+    if (!channel.isTextBased() || !('messages' in channel)) throw new Error('channel does not support messages');
+    return channel.messages.fetch(messageId);
+  }
+
+  async execute(guildId: string, userId: string, directive: DiscordDirective): Promise<string> {
+    const guild = await this.client.guilds.fetch(guildId);
+    if (directive.op === 'send') {
+      const channel = await this.directiveChannel(guildId, directive.channelId);
+      if (!channel.isSendable()) throw new Error('channel is not sendable');
+      const options = { content: directive.content, allowedMentions: { parse: [] as const } };
+      const message = directive.replyTo
+        ? await (await this.directiveMessage(guildId, directive.channelId, directive.replyTo)).reply(options)
+        : await channel.send(options);
+      return `Sent message ${message.id} in <#${directive.channelId}>`;
+    }
+    if (directive.op === 'edit') {
+      const message = await this.directiveMessage(guildId, directive.channelId, directive.messageId);
+      if (message.author.id !== this.client.user?.id) throw new Error('message is not owned by this bot');
+      await message.edit({ content: directive.content, allowedMentions: { parse: [] } });
+      return `Edited message ${directive.messageId} in <#${directive.channelId}>`;
+    }
+    if (directive.op === 'delete') {
+      const message = await this.directiveMessage(guildId, directive.channelId, directive.messageId);
+      if (message.author.id !== this.client.user?.id) {
+        const requester = await guild.members.fetch(userId);
+        const channel = await this.directiveChannel(guildId, directive.channelId);
+        const canManage =
+          'permissionsFor' in channel &&
+          channel.permissionsFor(requester)?.has(PermissionFlagsBits.ManageMessages) === true;
+        if (!canManage) throw new Error('ManageMessages is required to delete another member’s message');
+      }
+      await message.delete();
+      return `Deleted message ${directive.messageId} in <#${directive.channelId}>`;
+    }
+    if (directive.op === 'read') {
+      const channel = await this.directiveChannel(guildId, directive.channelId);
+      if (!channel.isTextBased() || !('messages' in channel)) throw new Error('channel does not support messages');
+      const messages = await channel.messages.fetch({
+        limit: directive.limit,
+        ...(directive.before ? { before: directive.before } : {}),
+        ...(directive.after ? { after: directive.after } : {}),
+      });
+      const lines = [...messages.values()].map((message) =>
+        `- ${message.author.username} | ${message.id} | ${message.createdAt.toISOString()} | ${message.content.slice(0, 300)}`,
+      );
+      return lines.length ? `Read ${lines.length} messages in <#${directive.channelId}>:\n${lines.join('\n')}` : `No messages in <#${directive.channelId}>`;
+    }
+    if (directive.op === 'pin' || directive.op === 'unpin') {
+      const message = await this.directiveMessage(guildId, directive.channelId, directive.messageId);
+      if (directive.op === 'pin') await message.pin();
+      else await message.unpin();
+      return `${directive.op === 'pin' ? 'Pinned' : 'Unpinned'} message ${directive.messageId}`;
+    }
+    if (directive.op === 'react' || directive.op === 'unreact') {
+      const result =
+        directive.op === 'react'
+          ? await this.reactToMessage(directive.channelId, directive.messageId, directive.emoji)
+          : await this.unreactFromMessage(directive.channelId, directive.messageId, directive.emoji);
+      return `${directive.op === 'react' ? 'Reacted' : 'Removed reaction'} ${result.emoji} on ${result.messageId}`;
+    }
+    if (directive.op === 'create-thread') {
+      const channel = await this.directiveChannel(guildId, directive.channelId);
+      const archive = (directive.autoArchiveMinutes ?? 1440) as 60 | 1440 | 4320 | 10080;
+      let thread;
+      if (directive.messageId) {
+        thread = await (await this.directiveMessage(guildId, directive.channelId, directive.messageId)).startThread({
+          name: directive.name,
+          autoArchiveDuration: archive,
+        });
+      } else if (channel.type === ChannelType.GuildText) {
+        thread = await channel.threads.create({ name: directive.name, autoArchiveDuration: archive });
+      } else {
+        throw new Error('channel cannot create a public thread without a message');
+      }
+      return `Created thread <#${thread.id}>`;
+    }
+    if (directive.op === 'archive-thread' || directive.op === 'lock-thread') {
+      const channel = await this.directiveChannel(guildId, directive.threadId);
+      if (!channel.isThread()) throw new Error('channel is not a thread');
+      if (directive.op === 'archive-thread') await channel.setArchived(true);
+      else await channel.setLocked(true);
+      return `${directive.op === 'archive-thread' ? 'Archived' : 'Locked'} thread <#${directive.threadId}>`;
+    }
+    if (directive.op === 'list-channels') {
+      const channels = await guild.channels.fetch();
+      return [...channels.values()]
+        .filter((channel) => channel !== null)
+        .map((channel) => `- ${channel.id} | ${channel.name} | ${channel.type} | ${channel.parentId ?? '-'}`)
+        .join('\n') || 'No channels found';
+    }
+    if (directive.op === 'create-channel') {
+      const types = {
+        text: ChannelType.GuildText,
+        voice: ChannelType.GuildVoice,
+        category: ChannelType.GuildCategory,
+        forum: ChannelType.GuildForum,
+      } as const;
+      const channel = await guild.channels.create({
+        name: directive.name,
+        type: types[directive.type],
+        ...(directive.parentId ? { parent: directive.parentId } : {}),
+        ...(directive.topic !== undefined ? { topic: directive.topic } : {}),
+      });
+      return `Created channel <#${channel.id}>`;
+    }
+    if (directive.op === 'edit-channel') {
+      const channel = await this.directiveChannel(guildId, directive.channelId);
+      await channel.edit({
+        ...(directive.name ? { name: directive.name } : {}),
+        ...(directive.topic !== undefined ? { topic: directive.topic } : {}),
+        ...(directive.parentId ? { parent: directive.parentId } : {}),
+      });
+      return `Updated channel <#${directive.channelId}>`;
+    }
+    if (directive.op === 'delete-channel') {
+      const channel = await this.directiveChannel(guildId, directive.channelId);
+      await channel.delete();
+      return `Deleted channel ${directive.channelId}`;
+    }
+    if (directive.op === 'list-roles') {
+      const roles = await guild.roles.fetch();
+      return [...roles.values()]
+        .map((role) => `- ${role.id} | ${role.name} | position ${role.position}`)
+        .join('\n') || 'No roles found';
+    }
+    if (directive.op === 'create-role') {
+      const requester = await guild.members.fetch(userId);
+      const role = await guild.roles.create({
+        name: directive.name,
+        ...(directive.color !== undefined ? { color: directive.color } : {}),
+        ...(directive.mentionable !== undefined ? { mentionable: directive.mentionable } : {}),
+        ...(directive.hoist !== undefined ? { hoist: directive.hoist } : {}),
+        ...(requester.id === guild.ownerId ? {} : { position: requester.roles.highest.position - 1 }),
+      });
+      return `Created role **${role.name}** (${role.id})`;
+    }
+    if (directive.op === 'edit-role') {
+      const role = await guild.roles.fetch(directive.roleId);
+      if (!role) throw new Error('role not found');
+      await role.edit({
+        ...(directive.name ? { name: directive.name } : {}),
+        ...(directive.color !== undefined ? { color: directive.color } : {}),
+        ...(directive.mentionable !== undefined ? { mentionable: directive.mentionable } : {}),
+        ...(directive.hoist !== undefined ? { hoist: directive.hoist } : {}),
+      });
+      return `Updated role ${directive.roleId}`;
+    }
+    if (directive.op === 'delete-role') {
+      const role = await guild.roles.fetch(directive.roleId);
+      if (!role) throw new Error('role not found');
+      await role.delete();
+      return `Deleted role ${directive.roleId}`;
+    }
+    if (directive.op === 'add-role' || directive.op === 'remove-role') {
+      const member = await guild.members.fetch(directive.userId);
+      const role = await guild.roles.fetch(directive.roleId);
+      if (!role) throw new Error('role not found');
+      if (directive.op === 'add-role') await member.roles.add(role);
+      else await member.roles.remove(role);
+      return `${directive.op === 'add-role' ? 'Added' : 'Removed'} role ${role.name} for ${directive.userId}`;
+    }
+    if (directive.op === 'member') {
+      const member = await guild.members.fetch(directive.userId);
+      const roles = member.roles.cache.filter((role) => role.id !== guild.id).map((role) => role.name);
+      return `Member ${directive.userId}: roles ${roles.join(', ') || '(none)'}; joined ${member.joinedAt?.toISOString() ?? 'unknown'}`;
+    }
+    if (directive.op === 'timeout') {
+      const member = await guild.members.fetch(directive.userId);
+      await member.timeout(directive.minutes * 60_000, directive.reason);
+      return `Timed out ${directive.userId} for ${directive.minutes} minutes`;
+    }
+    if (directive.op === 'kick') {
+      const member = await guild.members.fetch(directive.userId);
+      await member.kick(directive.reason);
+      return `Kicked ${directive.userId}`;
+    }
+    if (directive.op === 'ban') {
+      await guild.members.ban(directive.userId, {
+        ...(directive.reason !== undefined ? { reason: directive.reason } : {}),
+        ...(directive.deleteMessageSeconds !== undefined
+          ? { deleteMessageSeconds: directive.deleteMessageSeconds }
+          : {}),
+      });
+      return `Banned ${directive.userId}`;
+    }
+    if (directive.op === 'unban') {
+      await guild.members.unban(directive.userId);
+      return `Unbanned ${directive.userId}`;
+    }
+    return 'Discord error: unsupported operation';
   }
 
   private async handleEmoteCommand(interaction: ChatInputCommandInteraction): Promise<void> {
