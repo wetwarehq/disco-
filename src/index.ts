@@ -69,6 +69,12 @@ import { planLinearWrites } from './tools/linear-intent.js';
 import { LumaApiError, LumaClient, LumaResolveError } from './tools/luma.js';
 import { XClient } from './tools/x.js';
 import { executeXDirectives, formatXTurnContext, parseXDirectives } from './tools/x-directives.js';
+import { GitHubClient } from './tools/github.js';
+import {
+  executeGitHubDirectives,
+  formatGitHubTurnContext,
+  parseGitHubDirectives,
+} from './tools/github-directives.js';
 import {
   formatEventsTurnContext,
   parseEventsDirectives,
@@ -179,6 +185,7 @@ const updatesService =
       });
 const gate = new ContextGate(rt, fleet, fetch, sheafService, memoryService);
 const linearClient = rt.linearApiKey ? new LinearClient(rt.linearApiKey) : null;
+const githubClient = rt.githubToken ? new GitHubClient(rt.githubToken) : null;
 const xClient =
   rt.xOAuth2ClientId && rt.xOAuth2ClientSecret
     ? new XClient({
@@ -798,6 +805,10 @@ async function answerInner(
   const linearContext =
     linearOps && !e.ephemeral && e.userId !== 'http' ? [formatLinearTurnContext(fleet.defaults.linearTeam)] : [];
   const xContext = xClient && !e.ephemeral && e.userId !== 'http' ? [formatXTurnContext()] : [];
+  const githubContext =
+    githubClient && !e.ephemeral && e.userId !== 'http'
+      ? [formatGitHubTurnContext(fleet.integrations?.github?.repos)]
+      : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -815,6 +826,7 @@ async function answerInner(
           ...eventsContext,
           ...linearContext,
           ...xContext,
+          ...githubContext,
         ],
       });
       emit(stepForTask(r.task));
@@ -891,7 +903,7 @@ async function answerInner(
       log('app hash failed', { workdir: r.workdir, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  const turnContext = [...roomContext, ...emoteContext, ...eventsContext, ...linearContext, ...xContext];
+  const turnContext = [...roomContext, ...emoteContext, ...eventsContext, ...linearContext, ...xContext, ...githubContext];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
     ...(turnContext.length ? { turnContext } : {}),
@@ -972,6 +984,22 @@ async function applyXDirectives(
   return { visible: parsed.visible, outputs };
 }
 
+async function applyGitHubDirectives(
+  text: string,
+  e: Envelope,
+): Promise<{ visible: string; outputs: string[] }> {
+  if (!githubClient || e.ephemeral || e.userId === 'http') return { visible: text, outputs: [] };
+  const parsed = parseGitHubDirectives(text);
+  if (parsed.malformed > 0) {
+    log('github directive malformed', { bot: e.bot, count: parsed.malformed });
+  }
+  if (parsed.directives.length === 0) return { visible: parsed.visible, outputs: [] };
+  const outputs = await executeGitHubDirectives(githubClient, parsed.directives, {
+    log: (msg, extra) => log(msg, { bot: e.bot, ...extra }),
+  });
+  return { visible: parsed.visible, outputs };
+}
+
 async function run(job: Job): Promise<void> {
   const e = job.envelope;
   const bot = bots.get(e.bot)!;
@@ -1026,7 +1054,14 @@ async function run(job: Job): Promise<void> {
     }
     const linearApplied = await applyLinearDirectives(eventsParsed.visible, e);
     const xApplied = await applyXDirectives(linearApplied.visible, e);
-    const visible = [xApplied.visible, ...eventOutputs, ...linearApplied.outputs, ...xApplied.outputs]
+    const githubApplied = await applyGitHubDirectives(xApplied.visible, e);
+    const visible = [
+      githubApplied.visible,
+      ...eventOutputs,
+      ...linearApplied.outputs,
+      ...xApplied.outputs,
+      ...githubApplied.outputs,
+    ]
       .filter(Boolean)
       .join('\n\n');
     const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
