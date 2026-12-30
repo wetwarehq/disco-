@@ -34,6 +34,7 @@ export interface GitHubFileResult {
   content?: string;
   truncated?: boolean;
   entries?: { name: string; path: string; type: string }[];
+  totalEntries?: number;
   url: string;
 }
 
@@ -362,14 +363,17 @@ export class GitHubClient {
       query: cleanRef ? { ref: cleanRef } : undefined,
     });
     if (Array.isArray(data)) {
+      const entries = data.slice(0, 50).map((entry) => ({
+        name: String(entry.name ?? ''),
+        path: String(entry.path ?? ''),
+        type: String(entry.type ?? 'file'),
+      }));
       return {
         type: 'dir',
         path: cleanPath || '.',
-        entries: data.slice(0, 50).map((entry) => ({
-          name: String(entry.name ?? ''),
-          path: String(entry.path ?? ''),
-          type: String(entry.type ?? 'file'),
-        })),
+        entries,
+        totalEntries: data.length,
+        truncated: data.length > entries.length,
         url: `https://github.com/${full}/tree/${encodeURIComponent(cleanRef ?? 'HEAD')}/${cleanPath}`.replace(/\/$/, ''),
       };
     }

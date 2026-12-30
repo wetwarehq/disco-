@@ -511,4 +511,28 @@ describe('GitHubClient', () => {
     expect(pages).toEqual([2, 1]);
     expect(res.comments.map((c) => c.id)).toEqual([30, 31]);
   });
+
+  it('readFile marks directory listings as truncated when more than 50 entries exist', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify(
+          Array.from({ length: 55 }, (_, i) => ({
+            name: `file-${i}.ts`,
+            path: `src/file-${i}.ts`,
+            type: 'file',
+          })),
+        ),
+        { status: 200 },
+      ),
+    );
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const res = await client.readFile('wetwarehq/disco-', 'src');
+    expect(res.type).toBe('dir');
+    expect(res.entries).toHaveLength(50);
+    expect(res.totalEntries).toBe(55);
+    expect(res.truncated).toBe(true);
+
+    const outputs = await executeGitHubDirectives(client, [{ op: 'read-file', repo: 'wetwarehq/disco-', path: 'src' }]);
+    expect(outputs[0]).toContain('...(5 more entries)');
+  });
 });

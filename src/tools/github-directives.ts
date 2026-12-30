@@ -547,10 +547,15 @@ export async function executeGitHubDirectives(
       } else if (d.op === 'read-file') {
         const res = await client.readFile(d.repo, d.path, d.ref);
         if (res.type === 'dir') {
-          const listing = (res.entries ?? [])
+          const entries = res.entries ?? [];
+          const listing = entries
             .map((e) => `- \`${e.path}${e.type === 'dir' ? '/' : ''}\``)
             .join('\n');
-          outputs.push(`**${d.repo}:${res.path}** (<${res.url}>)\n${listing || '(empty)'}`);
+          const remaining = res.totalEntries !== undefined ? Math.max(0, res.totalEntries - entries.length) : 0;
+          const note = res.truncated
+            ? `\n...(${remaining > 0 ? `${remaining} more entries` : 'truncated'})`
+            : '';
+          outputs.push(`**${d.repo}:${res.path}** (<${res.url}>)\n${listing || '(empty)'}${note}`);
         } else {
           const snippet = (res.content ?? '').slice(0, 1500);
           const note = res.truncated || (res.content?.length ?? 0) > 1500 ? '\n...(truncated)' : '';
