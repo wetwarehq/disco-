@@ -1,4 +1,5 @@
 import type { Fetch } from '../context/github.js';
+import { applyFilePatch, parseUnifiedDiff } from './unified-diff.js';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const USER_AGENT = 'wetware-disco';
@@ -107,6 +108,12 @@ export interface GitHubSearchResult {
   title: string;
   url: string;
   subtitle?: string;
+}
+
+export interface GitHubApplyPatchResult {
+  sha: string;
+  url: string;
+  files: { path: string; kind: 'modify' | 'add' | 'delete' }[];
 }
 
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
@@ -481,6 +488,171 @@ export class GitHubClient {
       commitSha: res.commit?.sha ?? '',
       url: res.commit?.html_url ?? `https://github.com/${full}`,
     };
+  }
+
+  async markReady(repo: string, number: number): Promise<GitHubPrSummary> {
+    const full = this.requireRepo(repo);
+    const pull = await this.request<Record<string, unknown>>('GET', `/repos/${full}/pulls/${number}`);
+    if (!pull.draft) return this.getPr(full, number);
+    const nodeId = typeof pull.node_id === 'string' ? pull.node_id : '';
+    if (!nodeId) throw new GitHubApiError(422, `Pull request #${number} has no node_id`);
+    const response = await this.request<{ errors?: { message?: string }[] }>('POST', '/graphql', {
+      body: {
+        query:
+          'mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { number isDraft } } }',
+        variables: { id: nodeId },
+      },
+    });
+    if (Array.isArray(response?.errors) && response.errors.length > 0) {
+      const messages = response.errors
+        .map((error) => (typeof error?.message === 'string' ? error.message : 'Unknown GraphQL error'))
+        .join('; ');
+      throw new GitHubApiError(422, messages);
+    }
+    return this.getPr(full, number);
+  }
+
+  async applyPatch(
+    repo: string,
+    branch: string,
+    patch: string,
+    message: string,
+  ): Promise<GitHubApplyPatchResult> {
+    const full = this.requireRepo(repo);
+    const cleanBranch = normalizeGitHubRef(branch);
+    if (!cleanBranch || /^[a-f\d]{40}$/i.test(cleanBranch)) {
+      throw new GitHubApiError(400, 'Invalid branch: expected a branch name, not a commit SHA');
+    }
+    if (typeof message !== 'string' || !message.trim()) {
+      throw new GitHubApiError(400, 'Commit message is required');
+    }
+    if (patch.length > 1_000_000) throw new GitHubApiError(400, 'Patch exceeds 1,000,000 characters');
+
+    let filePatches: ReturnType<typeof parseUnifiedDiff>;
+    try {
+      filePatches = parseUnifiedDiff(patch);
+    } catch (error) {
+      throw new GitHubApiError(422, error instanceof Error ? error.message : 'Invalid unified diff');
+    }
+    if (filePatches.length > 20) throw new GitHubApiError(400, 'Patch may contain at most 20 files');
+    for (const filePatch of filePatches) {
+      const normalized = normalizeGitHubPath(filePatch.path);
+      if (!normalized) throw new GitHubApiError(400, `Invalid file path: ${filePatch.path}`);
+      filePatch.path = normalized;
+    }
+
+    const refData = await this.request<{ object?: { sha?: string } }>(
+      'GET',
+      `/repos/${full}/git/ref/heads/${encodePathSegments(cleanBranch)}`,
+    );
+    const head = refData.object?.sha;
+    if (!head) throw new GitHubApiError(404, `Branch not found: ${cleanBranch}`);
+    const commit = await this.request<{ tree?: { sha?: string } }>(
+      'GET',
+      `/repos/${full}/git/commits/${encodeURIComponent(head)}`,
+    );
+    const baseTree = commit.tree?.sha;
+    if (!baseTree) throw new GitHubApiError(422, 'Branch head has no tree');
+
+    const prepared: {
+      path: string;
+      kind: 'modify' | 'add' | 'delete';
+      mode: '100644' | '100755';
+      content: string | null;
+    }[] = [];
+    for (const filePatch of filePatches) {
+      const existing = await this.findTreeEntry(full, baseTree, filePatch.path);
+      if (filePatch.kind === 'add' && existing) {
+        throw new GitHubApiError(422, `file already exists: ${filePatch.path}`);
+      }
+      if (filePatch.kind !== 'add' && !existing) {
+        throw new GitHubApiError(404, `File not found: ${filePatch.path}`);
+      }
+      if (existing?.mode === '120000') {
+        throw new GitHubApiError(422, `symlinks are not supported: ${filePatch.path}`);
+      }
+      if (existing?.mode === '160000' || existing?.type === 'commit') {
+        throw new GitHubApiError(422, `submodules are not supported: ${filePatch.path}`);
+      }
+      let original: string | null = null;
+      if (filePatch.kind !== 'add') {
+        try {
+          original = await this.requestRawText(
+            `/repos/${full}/contents/${encodePathSegments(filePatch.path)}`,
+            { ref: head },
+          );
+        } catch (error) {
+          if (error instanceof GitHubApiError && error.status === 404) {
+            throw new GitHubApiError(404, `File not found: ${filePatch.path}`);
+          }
+          throw error;
+        }
+      }
+      let content: string | null;
+      try {
+        content = applyFilePatch(original, filePatch);
+      } catch (error) {
+        throw new GitHubApiError(422, error instanceof Error ? error.message : `Patch does not apply: ${filePatch.path}`);
+      }
+      prepared.push({
+        path: filePatch.path,
+        kind: filePatch.kind,
+        mode: existing?.mode === '100755' ? '100755' : '100644',
+        content,
+      });
+    }
+
+    const entries = [];
+    for (const file of prepared) {
+      if (file.kind === 'delete') {
+        entries.push({ path: file.path, mode: file.mode, type: 'blob', sha: null });
+      } else {
+        const blob = await this.request<{ sha?: string }>('POST', `/repos/${full}/git/blobs`, {
+          body: { content: file.content ?? '', encoding: 'utf-8' },
+        });
+        if (!blob.sha) throw new GitHubApiError(422, `GitHub did not return a blob SHA for ${file.path}`);
+        entries.push({ path: file.path, mode: file.mode, type: 'blob', sha: blob.sha });
+      }
+    }
+    const tree = await this.request<{ sha?: string }>('POST', `/repos/${full}/git/trees`, {
+      body: { base_tree: baseTree, tree: entries },
+    });
+    if (!tree.sha) throw new GitHubApiError(422, 'GitHub did not return a tree SHA');
+    const newCommit = await this.request<{ sha?: string; html_url?: string }>('POST', `/repos/${full}/git/commits`, {
+      body: { message: message.trim(), tree: tree.sha, parents: [head] },
+    });
+    if (!newCommit.sha) throw new GitHubApiError(422, 'GitHub did not return a commit SHA');
+    await this.request('PATCH', `/repos/${full}/git/refs/heads/${encodePathSegments(cleanBranch)}`, {
+      body: { sha: newCommit.sha, force: false },
+    });
+    return {
+      sha: newCommit.sha,
+      url: newCommit.html_url ?? `https://github.com/${full}/commit/${newCommit.sha}`,
+      files: prepared.map(({ path, kind }) => ({ path, kind })),
+    };
+  }
+
+  private async findTreeEntry(
+    repo: string,
+    rootTree: string,
+    path: string,
+  ): Promise<{ mode: string; type: string } | null> {
+    const segments = path.split('/');
+    let treeSha = rootTree;
+    for (let index = 0; index < segments.length; index += 1) {
+      const tree = await this.request<{ tree?: { path?: string; mode?: string; type?: string; sha?: string }[] }>(
+        'GET',
+        `/repos/${repo}/git/trees/${encodeURIComponent(treeSha)}`,
+      );
+      const entry = tree.tree?.find((item) => item.path === segments[index]);
+      if (!entry) return null;
+      if (index === segments.length - 1) {
+        return { mode: entry.mode ?? '', type: entry.type ?? '' };
+      }
+      if (entry.type !== 'tree' || !entry.sha) return null;
+      treeSha = entry.sha;
+    }
+    return null;
   }
 
   async listBranches(repo: string, limit = 15): Promise<GitHubBranchSummary[]> {

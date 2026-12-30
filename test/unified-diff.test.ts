@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import { applyFilePatch, parseUnifiedDiff } from '../src/tools/unified-diff.js';
+
+describe('unified diff', () => {
+  it('applies a modification with context', () => {
+    const [file] = parseUnifiedDiff(
+      '--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,3 @@\n one\n-old\n+new\n three',
+    );
+    expect(applyFilePatch('one\nold\nthree\n', file!)).toBe('one\nnew\nthree\n');
+  });
+
+  it('finds the nearest exact match when the stated position is wrong', () => {
+    const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -5 +5 @@\n-old\n+new');
+    expect(applyFilePatch('old\nkeep\n', file!)).toBe('new\nkeep\n');
+  });
+
+  it('applies two hunks with a cumulative offset', () => {
+    const [file] = parseUnifiedDiff(
+      '--- a/file.txt\n+++ b/file.txt\n@@ -1 +1,2 @@\n one\n+added\n@@ -3 +4 @@\n-three\n+last',
+    );
+    expect(applyFilePatch('one\ntwo\nthree\n', file!)).toBe('one\nadded\ntwo\nlast\n');
+  });
+
+  it('adds and deletes files', () => {
+    const [added] = parseUnifiedDiff('--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+new');
+    expect(added?.kind).toBe('add');
+    expect(applyFilePatch(null, added!)).toBe('new\n');
+
+    const [deleted] = parseUnifiedDiff('--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old');
+    expect(deleted?.kind).toBe('delete');
+    expect(applyFilePatch('old', deleted!)).toBeNull();
+  });
+
+  it('preserves CRLF line endings', () => {
+    const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n one\n-old\n+new');
+    expect(applyFilePatch('one\r\nold\r\n', file!)).toBe('one\r\nnew\r\n');
+  });
+
+  it('uses no-newline markers to adjust trailing newline state', () => {
+    const [addsNewline] = parseUnifiedDiff(
+      '--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new',
+    );
+    expect(applyFilePatch('old', addsNewline!)).toBe('new\n');
+
+    const [removesNewline] = parseUnifiedDiff(
+      '--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file',
+    );
+    expect(applyFilePatch('old\n', removesNewline!)).toBe('new');
+  });
+
+  it('rejects mismatched context', () => {
+    const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-expected\n+new');
+    expect(() => applyFilePatch('actual\n', file!)).toThrow('hunk 1 of file.txt does not apply');
+  });
+
+  it('rejects renames, binary patches, and line-count mismatches', () => {
+    expect(() => parseUnifiedDiff('diff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b')).toThrow(
+      'renames and copies are not supported',
+    );
+    expect(() => parseUnifiedDiff('GIT binary patch')).toThrow('binary patches are not supported');
+    expect(() => parseUnifiedDiff('--- a/file\n+++ b/file\n@@ -1,2 +1,1 @@\n-old\n+new')).toThrow(
+      'hunk line counts do not match the header',
+    );
+    expect(() => parseUnifiedDiff('diff --git a/file b/file\nold mode 100644\nnew mode 100755')).toThrow(
+      'mode-change-only patches are not supported',
+    );
+  });
+});
