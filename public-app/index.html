@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Secret portal</title>
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+  <main>
+    <header>
+      <p class="mark">Lattice portal</p>
+      <h1>Secret handling</h1>
+      <p class="lede">This is not a Discord login and not a wallet prompt. Type a machine credential if you want a digest handle. The field is cleared after sealing and is not sent to chat, to a model, or to a server. A digest can still confirm a guess, so do not seal a human password and paste the handle into chat.</p>
+    </header>
+
+    <section class="panel" aria-labelledby="seal-heading">
+      <h2 id="seal-heading">Seal</h2>
+      <label for="label">Lattice key</label>
+      <input id="label" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" maxlength="64" placeholder="auth/provider">
+      <label for="steward">Steward</label>
+      <input id="steward" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="32" value="steward">
+      <div class="secret-row">
+        <label for="secret">Secret</label>
+        <button type="button" id="toggle" aria-pressed="false">Show</button>
+      </div>
+      <input id="secret" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="4096" placeholder="Stays in this frame" enterkeyhint="done">
+      <button type="button" id="seal" disabled>Seal handle</button>
+      <button type="button" id="forget" class="ghost">Forget session</button>
+      <p id="status" role="status" aria-live="polite">Checking WebCrypto.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="lattice-heading">
+      <div class="section-head">
+        <h2 id="lattice-heading">Antichain</h2>
+        <span id="count" class="count">0</span>
+      </div>
+      <p class="rule">Same key and same digest: clocks join. Same key and a different digest: TOP, and the sealed value is dropped. Different keys sit side by side.</p>
+      <div id="list"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="vault-heading">
+      <h2 id="vault-heading">Session vault</h2>
+      <p id="vault">Worker vault empty. Nothing is uploaded.</p>
+      <p id="crypto" class="dim">Checking WebCrypto.</p>
+      <p class="dim">AES-GCM ciphertext and the signing key stay in the worker. Leaving the activity drops them. The digest is SHA-256 because WebCrypto has no BLAKE3. There is no host upload from this frame.</p>
+    </section>
+  </main>
+  <script src="./lattice.js"></script>
+  <script src="./seal.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
