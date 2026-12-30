@@ -72,10 +72,27 @@ describe('unified diff', () => {
     expect(applyFilePatch('a\r\nb\r\n', file!)).toBe('a\r\nB\r\n');
   });
 
-  it('preserves CRLF written in a new-file diff', () => {
+  it('normalizes a CRLF-transported patch when editing an LF file', () => {
+    const [file] = parseUnifiedDiff(
+      '--- a/file.txt\r\n+++ b/file.txt\r\n@@ -1,2 +1,2 @@\r\n a\r\n-b\r\n+B\r\n',
+    );
+    expect(file?.crlf).toBe(true);
+    expect(applyFilePatch('a\nb\n', file!)).toBe('a\nB\n');
+  });
+
+  it('keeps content CRLF in a normal LF-transported git diff', () => {
+    const [file] = parseUnifiedDiff(
+      'diff --git a/file.txt b/file.txt\nindex 1234567..abcdef0 100644\n--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n one\r\n-old\r\n+new\r\n',
+    );
+    expect(file?.crlf).toBeUndefined();
+    expect(applyFilePatch('one\r\nold\r\n', file!)).toBe('one\r\nnew\r\n');
+  });
+
+  it('preserves CRLF written in a new-file CRLF-transported diff', () => {
     const [file] = parseUnifiedDiff(
       '--- /dev/null\r\n+++ b/new.txt\r\n@@ -0,0 +1,2 @@\r\n+first\r\n+second\r\n',
     );
+    expect(file?.crlf).toBe(true);
     expect(applyFilePatch(null, file!)).toBe('first\r\nsecond\r\n');
   });
 

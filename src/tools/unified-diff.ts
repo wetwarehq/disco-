@@ -19,6 +19,7 @@ export interface FilePatch {
   hunks: Hunk[];
   newMode?: '100644' | '100755';
   oldMode?: string;
+  crlf?: boolean;
 }
 
 function parsePath(value: string, prefix: 'a/' | 'b/'): string | null {
@@ -33,6 +34,9 @@ function withoutTrailingCarriageReturn(line: string): string {
 
 export function parseUnifiedDiff(patch: string): FilePatch[] {
   const lines = patch.split('\n');
+  const newlineTerminatedLines = lines.length - 1;
+  const crlfLines = lines.slice(0, newlineTerminatedLines).filter((line) => line.endsWith('\r')).length;
+  const patchCrlf = newlineTerminatedLines > 0 && crlfLines * 2 >= newlineTerminatedLines;
   const files: FilePatch[] = [];
   const seen = new Set<string>();
   let i = 0;
@@ -175,7 +179,8 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
         if (op !== ' ' && op !== '-' && op !== '+') {
           throw new Error('hunk line counts do not match the header');
         }
-        hunk.lines.push({ op, text: content.slice(1) });
+        const text = content.slice(1);
+        hunk.lines.push({ op, text: patchCrlf ? withoutTrailingCarriageReturn(text) : text });
         if (op !== '+') oldCount += 1;
         if (op !== '-') newCount += 1;
         if (oldCount > hunk.oldLines || newCount > hunk.newLines) {
@@ -197,6 +202,7 @@ export function parseUnifiedDiff(patch: string): FilePatch[] {
       hunks,
       ...(pendingNewMode ? { newMode: pendingNewMode } : {}),
       ...(pendingOldMode ? { oldMode: pendingOldMode } : {}),
+      ...(patchCrlf ? { crlf: true } : {}),
     });
     pendingNewMode = undefined;
     pendingOldMode = undefined;
@@ -277,8 +283,11 @@ export function applyFilePatch(original: string | null, fp: FilePatch): string |
       } else if (line.op === '-') {
         oldOffset += 1;
       } else {
+        const addCarriageReturn =
+          !line.text.endsWith('\r') &&
+          ((original !== null && crlfDominant) || (original === null && fp.crlf === true));
         newBlock.push(
-          original !== null && crlfDominant && !line.text.endsWith('\r') ? `${line.text}\r` : line.text,
+          addCarriageReturn ? `${line.text}\r` : line.text,
         );
       }
     }
