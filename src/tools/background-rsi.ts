@@ -476,6 +476,13 @@ export class BackgroundRsiService {
       this.deps.log?.('background RSI lattice gate blocked action', { repo, ...gate });
       return;
     }
+    if (gate.allowed && completeness === 'truncated') {
+      this.deps.log?.('background RSI acting on incomplete analysis', {
+        repo,
+        support: snapshot.stats.files,
+        loss: snapshot.loss.loss,
+      });
+    }
     const outcomes = this.recentOutcomeScore(repo);
     if (gate.allowed && outcomes.score < -1) {
       this.decisions.set(repo, 'blocked');
@@ -606,6 +613,7 @@ export class BackgroundRsiService {
     return {
       enabled: this.enabled,
       autoApply: this.autoApply,
+      allowIncomplete: this.allowIncomplete,
       phase: this.decisions.get(repo) ?? 'idle',
       velocity: { ...velocity, window: this.velocityWindowTicks },
       lastSnapshot,
