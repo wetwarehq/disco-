@@ -329,6 +329,7 @@ export async function writeSealedRecord(
   config: OpenBaoConfig,
   name: string,
   record: SealedRecord,
+  options: { createOnly?: boolean } = {},
 ): Promise<{ version?: number; created: boolean }> {
   if (!SECRET_NAME.test(name)) throw new Error(`invalid secret name "${name}"`);
   if (!validRecord(record)) throw new Error(`invalid sealed record for ${name}`);
@@ -338,10 +339,19 @@ export async function writeSealedRecord(
   const response = await fetcher(kvDataUrl(config, name), {
     method: 'POST',
     headers: { ...baseHeaders(config, token), 'content-type': 'application/json' },
-    body: JSON.stringify({ data: { v: 1, record } satisfies SecretPayload }),
+    body: JSON.stringify({
+      ...(options.createOnly ? { options: { cas: 0 } } : {}),
+      data: { v: 1, record } satisfies SecretPayload,
+    }),
   });
   const body = await parseJsonBody<OpenBaoResponse<{ version?: number }>>(response);
-  if (!response.ok) throw new Error(formatBaoError(response.status, body, `write ${name}`));
+  if (!response.ok) {
+    const error = new Error(formatBaoError(response.status, body, `write ${name}`));
+    if (response.status === 400 && body?.errors?.some((item) => /check-and-set/i.test(item))) {
+      Object.assign(error, { code: 'exists' });
+    }
+    throw error;
+  }
   return {
     ...(typeof body?.data?.version === 'number' ? { version: body.data.version } : {}),
     created: previousVersion === undefined,

@@ -110,7 +110,16 @@ export async function handleSecretsRequest(
     sendJson(res, 409, { error: 'exists; pass overwrite: true' });
     return;
   }
-  const result = await writeSealedRecord(deps.openbao, name, record);
+  let result: Awaited<ReturnType<typeof writeSealedRecord>>;
+  try {
+    result = await writeSealedRecord(deps.openbao, name, record, { createOnly: !overwrite });
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'exists') {
+      sendJson(res, 409, { error: 'exists; pass overwrite: true' });
+      return;
+    }
+    throw error;
+  }
   deps.log?.('secret stored', { name, created: result.created });
   sendJson(res, result.created ? 201 : 200, {
     ok: true,

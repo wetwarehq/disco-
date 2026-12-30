@@ -42,6 +42,7 @@ function createHarness() {
   writeFileSync(privateKeyPath, keys.privateKey, { mode: 0o400 });
   const records = new Map<string, { record: SealedRecord; version: number }>();
   const writes: { name: string; body: Record<string, unknown> }[] = [];
+  const casConflicts = new Set<string>();
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const method = init?.method ?? 'GET';
@@ -67,12 +68,17 @@ function createHarness() {
         });
       }
       if (method === 'POST') {
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const body = JSON.parse(String(init?.body)) as {
+          options?: { cas?: number };
+          data: { record: SealedRecord };
+        };
         writes.push({ name, body });
+        if (body.options?.cas === 0 && casConflicts.has(name)) {
+          return Response.json({ errors: ['check-and-set parameter did not match the current version'] }, { status: 400 });
+        }
         const current = records.get(name);
-        const payload = body.data as { record: SealedRecord };
         const version = (current?.version ?? 0) + 1;
-        records.set(name, { record: payload.record, version });
+        records.set(name, { record: body.data.record, version });
         return Response.json({ data: { version } });
       }
     }
@@ -86,7 +92,7 @@ function createHarness() {
     secretId: 'secret-id',
     fetchImpl,
   };
-  return { keys, privateKeyPath, records, writes, openbao };
+  return { keys, privateKeyPath, records, writes, casConflicts, openbao };
 }
 
 async function listenWithSecrets(harness: ReturnType<typeof createHarness>, log?: (msg: string, extra: object) => void) {
@@ -210,8 +216,25 @@ describe('sealed secrets HTTP API', () => {
       created: true,
       restartRequired: true,
     });
-    expect(harness.writes.at(-1)?.body).toEqual({ data: { v: 1, record: createdRecord } });
+    expect(harness.writes.at(-1)?.body).toEqual({
+      options: { cas: 0 },
+      data: { v: 1, record: createdRecord },
+    });
     expect(log).toHaveBeenLastCalledWith('secret stored', { name: 'NEW_SECRET', created: true });
+  });
+
+  it('maps an OpenBao create-only CAS conflict to 409', async () => {
+    const harness = createHarness();
+    harness.casConflicts.add('CAS_RACE');
+    const url = await listenWithSecrets(harness);
+    const record = seal(harness.keys.publicKey, 'CAS_RACE', 'value');
+    const response = await postSecret(url, { name: 'CAS_RACE', record });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'exists; pass overwrite: true' });
+    expect(harness.writes.at(-1)?.body).toEqual({
+      options: { cas: 0 },
+      data: { v: 1, record },
+    });
   });
 
   it('lists only secret names with bearer auth and hides routes without dependencies', async () => {
