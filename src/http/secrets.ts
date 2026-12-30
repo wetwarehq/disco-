@@ -21,6 +21,8 @@ export interface SecretsDeps {
 
 const PROTECTED_NAMES = new Set([
   'HTTP_TOKEN',
+  'HOOK_TOKEN',
+  'APPS_PUBLISH_TOKEN',
   'LEDGER_SIGNING_KEY',
   'GITHUB_WEBHOOK_SECRET',
   'LINEAR_WEBHOOK_SECRET',

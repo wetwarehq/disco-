@@ -150,7 +150,7 @@ describe('sealed secrets HTTP API', () => {
     expect(await plaintext.json()).toEqual({
       error: 'send a sealed record; seal client-side with GET /api/secrets/pubkey',
     });
-    for (const name of ['HTTP_TOKEN', 'DISCORD_TOKEN_DISCO']) {
+    for (const name of ['HTTP_TOKEN', 'HOOK_TOKEN', 'DISCORD_TOKEN_DISCO']) {
       const response = await postSecret(url, { name, record: seal(harness.keys.publicKey, name, 'value') });
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'protected secret' });
