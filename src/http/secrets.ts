@@ -1,0 +1,120 @@
+import { readFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { open, type SealedRecord } from '../keystore/seal.js';
+import {
+  listOpenBaoSecrets,
+  readOpenBaoPublicKey,
+  secretExists,
+  writeSealedRecord,
+  type OpenBaoConfig,
+} from '../keystore/openbao.js';
+import { SECRET_NAME, validRecord } from '../keystore/store.js';
+import { fingerprint } from '../keystore/master.js';
+import { authorized, HttpError, MAX_BODY, readJson, sendJson } from './shared.js';
+
+export interface SecretsDeps {
+  token: string;
+  openbao: OpenBaoConfig;
+  privateKeyPath: string;
+  log?: (msg: string, extra: object) => void;
+}
+
+const PROTECTED_NAMES = new Set([
+  'HTTP_TOKEN',
+  'LEDGER_SIGNING_KEY',
+  'GITHUB_WEBHOOK_SECRET',
+  'LINEAR_WEBHOOK_SECRET',
+  'LUMA_WEBHOOK_SECRET',
+  'BORE_SECRET',
+]);
+const PROTECTED_PREFIXES = ['DISCORD_TOKEN', 'DISCO_WALLET_', 'OPENBAO_', 'KEYSTORE_'];
+
+function protectedName(name: string): boolean {
+  return PROTECTED_NAMES.has(name) || PROTECTED_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+export async function handleSecretsRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  deps: SecretsDeps | undefined,
+): Promise<void> {
+  if (!deps) {
+    sendJson(res, 404, { error: 'not found' });
+    return;
+  }
+  if (pathname === '/api/secrets/pubkey') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'method not allowed' });
+      return;
+    }
+    const publicKey = await readOpenBaoPublicKey(deps.openbao);
+    sendJson(res, 200, { publicKey, kem: publicKey.kem, fingerprint: fingerprint(publicKey) });
+    return;
+  }
+  if (pathname !== '/api/secrets') {
+    sendJson(res, 404, { error: 'not found' });
+    return;
+  }
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'method not allowed' });
+    return;
+  }
+  if (!authorized(req, deps.token)) {
+    sendJson(res, 401, { error: 'unauthorized' });
+    return;
+  }
+  if (req.method === 'GET') {
+    sendJson(res, 200, { names: await listOpenBaoSecrets(deps.openbao) });
+    return;
+  }
+
+  const body = await readJson(req, MAX_BODY);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, 'invalid body');
+  }
+  const input = body as Record<string, unknown>;
+  if ('value' in input || 'plaintext' in input) {
+    sendJson(res, 400, { error: 'send a sealed record; seal client-side with GET /api/secrets/pubkey' });
+    return;
+  }
+  const name = input.name;
+  const record = input.record;
+  if (typeof name !== 'string' || !SECRET_NAME.test(name) || !validRecord(record)) {
+    sendJson(res, 400, { error: 'invalid name or sealed record' });
+    return;
+  }
+  if (protectedName(name)) {
+    sendJson(res, 403, { error: 'protected secret' });
+    return;
+  }
+  if (input.overwrite !== undefined && typeof input.overwrite !== 'boolean') {
+    sendJson(res, 400, { error: 'overwrite must be a boolean' });
+    return;
+  }
+  const publicKey = await readOpenBaoPublicKey(deps.openbao);
+  if (record.kem !== publicKey.kem) {
+    sendJson(res, 400, { error: 'record KEM does not match store public key' });
+    return;
+  }
+  try {
+    open(readFileSync(deps.privateKeyPath, 'utf8'), name, record as SealedRecord);
+  } catch {
+    sendJson(res, 400, { error: 'record does not open for this name' });
+    return;
+  }
+  const overwrite = input.overwrite === true;
+  if (!overwrite && (await secretExists(deps.openbao, name))) {
+    sendJson(res, 409, { error: 'exists; pass overwrite: true' });
+    return;
+  }
+  const result = await writeSealedRecord(deps.openbao, name, record);
+  deps.log?.('secret stored', { name, created: result.created });
+  sendJson(res, result.created ? 201 : 200, {
+    ok: true,
+    name,
+    version: result.version,
+    created: result.created,
+    restartRequired: true,
+  });
+}

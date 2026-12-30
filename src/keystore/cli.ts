@@ -17,6 +17,7 @@ import { createEmptyStore, keystorePath, openStore, privateKeyPath, readStore, s
 interface CliIo {
   env?: NodeJS.ProcessEnv;
   openbao?: OpenBaoConfig;
+  fetchImpl?: typeof fetch;
   readStdin?: () => string;
   stdout?: (text: string) => void;
   write?: (text: string) => void;
@@ -28,20 +29,21 @@ interface ParsedArgs {
 }
 
 const USAGE = [
-  'usage: keystore <init|import|set|list|check|migrate|master-init|master-pub|seal|unseal>',
+  'usage: keystore <init|import|set|push|list|check|migrate|master-init|master-pub|seal|unseal>',
   '  init --key P [--store P] [--kem X25519MLKEM1024|X25519MLKEM768]',
   '  migrate --key P [--store P] [--new-key P]',
   '  master-init [--key P] [--pub P]',
   '  master-pub [--key P]',
   '  seal NAME [--pub P | --key P] [--from-store --store-key P]',
   '  unseal [--key P] [--into-store]',
+  '  push NAME --url BASE [--overwrite]',
 ].join('\n');
 
 function parseArgs(args: string[]): ParsedArgs {
   const positional: string[] = [];
   const options: Record<string, string> = {};
-  const valueOptions = new Set(['--store', '--key', '--pub', '--store-key', '--kem', '--new-key']);
-  const flagOptions = new Set(['--from-store', '--into-store']);
+  const valueOptions = new Set(['--store', '--key', '--pub', '--store-key', '--kem', '--new-key', '--url']);
+  const flagOptions = new Set(['--from-store', '--into-store', '--overwrite']);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (valueOptions.has(arg)) {
@@ -312,6 +314,66 @@ export async function runCliAsync(args: string[], io: CliIo = {}): Promise<void>
   const [command, ...rest] = args;
   if (!command) throw new Error(USAGE);
   const env = io.env ?? process.env;
+  if (command === 'push') {
+    const { positional, options } = parseArgs(rest);
+    const [name, ...extra] = positional;
+    if (!name || extra.length > 0 || !SECRET_NAME.test(name)) throw new Error('push requires one valid secret name');
+    const base = requireOption(options, '--url');
+    let url: URL;
+    try {
+      url = new URL(base);
+    } catch {
+      throw new Error('invalid --url base');
+    }
+    if (
+      (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      throw new Error('invalid --url base');
+    }
+    const token = env.DISCO_HOOK_TOKEN || env.HTTP_TOKEN;
+    if (!token) throw new Error('push requires DISCO_HOOK_TOKEN or HTTP_TOKEN');
+    const value = (io.readStdin ?? (() => readFileSync(0, 'utf8')))().replace(/[\r\n]+$/, '');
+    const fetcher = io.fetchImpl ?? fetch;
+    const apiBase = url.toString().replace(/\/+$/, '');
+    const publicKeyResponse = await fetcher(`${apiBase}/api/secrets/pubkey`, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+    });
+    if (!publicKeyResponse.ok) throw new Error(`could not fetch store public key (HTTP ${publicKeyResponse.status})`);
+    const publicKeyBody = (await publicKeyResponse.json()) as { publicKey?: PublicKeyJson };
+    if (!publicKeyBody.publicKey) throw new Error('invalid store public key response');
+    const record = seal(publicKeyBody.publicKey, name, value);
+    const response = await fetcher(`${apiBase}/api/secrets`, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        name,
+        record,
+        ...(options['--overwrite'] !== undefined ? { overwrite: true } : {}),
+      }),
+      redirect: 'error',
+    });
+    let responseBody: unknown;
+    try {
+      responseBody = await response.json();
+    } catch {
+      responseBody = {};
+    }
+    if (!response.ok) {
+      throw new Error(`secret push failed (HTTP ${response.status}): ${JSON.stringify(responseBody)}`);
+    }
+    output(`${name}\n${JSON.stringify(responseBody)}`, io);
+    return;
+  }
   const baoConfig = io.openbao ?? openBaoConfigFromEnv(env);
   if (!baoConfig) {
     if (command === 'migrate') throw new Error('migrate requires OPENBAO_ADDR to be set');

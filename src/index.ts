@@ -38,7 +38,8 @@ import { resolveFeeds, UpdateLoopService } from './updates/index.js';
 import { UpdatesStore } from './updates/store.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
-import { applyKeystore } from './keystore/store.js';
+import { applyKeystore, privateKeyPath } from './keystore/store.js';
+import { openBaoConfigFromEnv } from './keystore/openbao.js';
 import { Queue, type Job } from './queue/queue.js';
 import { parseDelegations } from './router/delegate.js';
 import { route, type Route } from './router/rules.js';
@@ -1236,6 +1237,12 @@ const lumaWebhook =
       }
     : undefined;
 if (rt.httpToken || rt.hookToken || rt.appsToken) {
+  const secretsOpenBao = rt.httpToken ? openBaoConfigFromEnv() : undefined;
+  const secretsPrivateKeyPath = rt.httpToken ? privateKeyPath(process.env) : undefined;
+  const secrets =
+    rt.httpToken && secretsOpenBao && secretsPrivateKeyPath
+      ? { token: rt.httpToken, openbao: secretsOpenBao, privateKeyPath: secretsPrivateKeyPath, log }
+      : undefined;
   httpServer = createHttpServer({
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
@@ -1275,6 +1282,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
           },
         }
       : {}),
+    ...(secrets ? { secrets } : {}),
     hook: {
       token: rt.hookToken,
       research: researchRunner,
