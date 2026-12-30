@@ -141,6 +141,7 @@ export async function runAgentLoop(loop: AgentLoop): Promise<AgentLoopResult> {
     try {
       data = await response.json();
     } catch {
+      if (signal.aborted) throw new Error('OpenRouter request timed out');
       throw new Error('OpenRouter returned invalid JSON');
     }
     if (!isRecord(data)) throw new Error('OpenRouter returned invalid JSON');

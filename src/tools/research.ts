@@ -339,6 +339,7 @@ export async function research(
     console.error('research agent failed, falling back', { error: message });
   }
 
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const response = await fetchFn(OPENROUTER_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${deps.apiKey}` },
@@ -350,13 +351,14 @@ export async function research(
       ],
       plugins: [{ id: 'web', max_results: 8 }],
     }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   });
   if (!response.ok) throw new Error(`OpenRouter ${response.status}`);
   let data: ChatResponse;
   try {
     data = (await response.json()) as ChatResponse;
   } catch {
+    if (signal.aborted) throw new Error('OpenRouter request timed out');
     throw new Error('OpenRouter returned invalid JSON');
   }
   const content = data?.choices?.[0]?.message?.content;

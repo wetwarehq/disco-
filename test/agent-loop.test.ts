@@ -184,6 +184,30 @@ describe('runAgentLoop', () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it('reports a timeout when the response body aborts during JSON parsing', async () => {
+    const fetchFn = ((_input: string | URL | Request, init?: RequestInit) => {
+      const signal = init?.signal as AbortSignal;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const abort = () => {
+            const error = new Error('response body aborted');
+            error.name = 'AbortError';
+            controller.error(error);
+          };
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
+        },
+      });
+      return Promise.resolve(
+        new Response(body, { headers: { 'content-type': 'application/json' } }),
+      );
+    }) as typeof fetch;
+
+    await expect(runAgentLoop(baseLoop(fetchFn, { timeoutMs: 5 }))).rejects.toThrow(
+      'OpenRouter request timed out',
+    );
+  });
+
   it('does not start another tool after the loop deadline expires', async () => {
     let signal: AbortSignal | undefined;
     let releaseFirst: (value: string) => void = () => {};
