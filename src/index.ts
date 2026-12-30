@@ -20,6 +20,7 @@ import {
   formatDiscordTurnContext,
   parseDiscordDirectives,
 } from './discord/discord-directives.js';
+import { compactReply, overflowsDiscord, replyPage } from './discord/compact.js';
 import { createReplySummarizer } from './discord/reply-chain.js';
 import {
   stepForTask,
@@ -486,6 +487,20 @@ const publishVideo = rt.appsToken
         rmSync(appDir, { recursive: true, force: true });
       }
   }
+  : null;
+const publishReply = rt.appsToken
+  ? async (text: string) => {
+      const appDir = join(rt.dataDir, 'tmp', `reply-${randomUUID()}`);
+      mkdirSync(appDir, { recursive: true });
+      try {
+        writeFileSync(join(appDir, 'index.html'), replyPage(text));
+        const hash = appHash(appDir);
+        if (!hash) throw new Error('reply app is missing index.html');
+        return await publishApp(rt, 'disco-reply', appDir, hash);
+      } finally {
+        rmSync(appDir, { recursive: true, force: true });
+      }
+    }
   : null;
 /** Clips go up one by one because a set can exceed the per-app size limit; the page plays them by path. */
 const publishVideos = publishVideo
@@ -1154,7 +1169,16 @@ async function run(job: Job): Promise<void> {
     ]
       .filter(Boolean)
       .join('\n\n');
-    const text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
+    let text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
+    let replyApp: { id: string; url: string } | null = null;
+    if (publishReply && !e.ephemeral && !e.voice && e.userId !== 'http' && overflowsDiscord(text)) {
+      try {
+        replyApp = await publishReply(text);
+        text = compactReply(text, replyApp.url);
+      } catch (error) {
+        log('reply compaction failed', { bot: e.bot, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
     queue.setResponse(job.rowid, text);
     clearInterval(typing);
     if (e.voice && visible) void bot.say(e.channelId, visible, e.ephemeral);
@@ -1278,6 +1302,13 @@ async function run(job: Job): Promise<void> {
             error: error instanceof Error ? error.message : String(error),
           });
         }
+      }
+    }
+    if (replyApp) {
+      try {
+        await bot.sendLaunch(e.threadId ?? e.channelId, replyApp, 'Open the full reply:');
+      } catch (error) {
+        log('reply launch failed', { bot: e.bot, error: error instanceof Error ? error.message : String(error) });
       }
     }
   } catch (err) {
