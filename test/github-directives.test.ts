@@ -375,20 +375,47 @@ describe('GitHubClient', () => {
     });
   });
 
-  it('listIssues filters out pull requests', async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(
+  it('listIssues filters out pull requests and paginates past PR-heavy pages', async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      const page = Number(url.searchParams.get('page') ?? '1');
+      if (page === 1) {
+        return new Response(
+          JSON.stringify(
+            Array.from({ length: 100 }, (_, i) => ({
+              number: i + 10,
+              title: `PR ${i}`,
+              state: 'open',
+              user: { login: 'b' },
+              labels: [],
+              assignees: [],
+              pull_request: { url: '...' },
+              html_url: `https://github.com/wetwarehq/disco-/pull/${i + 10}`,
+            })),
+          ),
+          { status: 200 },
+        );
+      }
+      return new Response(
         JSON.stringify([
-          { number: 1, title: 'Real issue', state: 'open', user: { login: 'a' }, labels: [], assignees: [], html_url: 'https://github.com/wetwarehq/disco-/issues/1' },
-          { number: 2, title: 'Actually a PR', state: 'open', user: { login: 'b' }, labels: [], assignees: [], pull_request: { url: '...' }, html_url: 'https://github.com/wetwarehq/disco-/pull/2' },
+          {
+            number: 1,
+            title: 'Real issue',
+            state: 'open',
+            user: { login: 'a' },
+            labels: [],
+            assignees: [],
+            html_url: 'https://github.com/wetwarehq/disco-/issues/1',
+          },
         ]),
         { status: 200 },
-      ),
-    );
+      );
+    });
     const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
-    const issues = await client.listIssues('wetwarehq/disco-');
+    const issues = await client.listIssues('wetwarehq/disco-', { limit: 5 });
     expect(issues).toHaveLength(1);
     expect(issues[0]!.number).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('createBranch resolves default branch SHA and posts git ref', async () => {

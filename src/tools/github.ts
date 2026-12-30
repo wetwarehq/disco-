@@ -515,17 +515,26 @@ export class GitHubClient {
   ): Promise<GitHubIssueSummary[]> {
     const full = this.requireRepo(repo);
     const limit = Math.max(1, Math.min(20, Math.floor(options.limit ?? 10)));
-    const items = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues`, {
-      query: {
-        state: options.state ?? 'open',
-        ...(options.labels?.length ? { labels: options.labels.join(',') } : {}),
-        per_page: Math.min(100, limit * 2),
-      },
-    });
-    return items
-      .filter((item) => !item.pull_request)
-      .slice(0, limit)
-      .map((item) => this.mapIssue(item));
+    const perPage = 100;
+    const maxPages = 5;
+    const issues: GitHubIssueSummary[] = [];
+    for (let page = 1; page <= maxPages && issues.length < limit; page += 1) {
+      const items = await this.request<Record<string, unknown>[]>('GET', `/repos/${full}/issues`, {
+        query: {
+          state: options.state ?? 'open',
+          ...(options.labels?.length ? { labels: options.labels.join(',') } : {}),
+          per_page: perPage,
+          page,
+        },
+      });
+      for (const item of items) {
+        if (item.pull_request) continue;
+        issues.push(this.mapIssue(item));
+        if (issues.length >= limit) break;
+      }
+      if (items.length < perPage) break;
+    }
+    return issues;
   }
 
   async getIssue(
