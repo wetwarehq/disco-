@@ -1171,8 +1171,17 @@ async function run(job: Job): Promise<void> {
       .join('\n\n');
     let text = !e.ephemeral && result.app ? `${visible}\n\nApp: ${result.app.url}` : visible;
     let replyApp: { id: string; url: string } | null = null;
-    if (publishReply && !e.ephemeral && !e.voice && e.userId !== 'http' && overflowsDiscord(text)) {
+    if (
+      publishReply &&
+      e.guildId &&
+      !e.ephemeral &&
+      !e.voice &&
+      !e.privateThread &&
+      e.userId !== 'http' &&
+      overflowsDiscord(text)
+    ) {
       try {
+        if (!(await bot.isPublicChannel(e.guildId, e.threadId ?? e.channelId))) throw new Error('channel is not public');
         replyApp = await publishReply(text);
         text = compactReply(text, replyApp.url);
       } catch (error) {

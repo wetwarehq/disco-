@@ -1934,7 +1934,7 @@ export class BotClient implements DiscordBridge {
       const joined = await channel.members.fetch({ member: userId }).then(() => true, () => false);
       if (!joined) return false;
     }
-    return permissions?.has(bit) === true;
+    return permissions?.has(PermissionFlagsBits.ViewChannel) === true && permissions.has(bit);
   }
 
   async channelManagePermission(guildId: string, channelId: string): Promise<DiscordPermission> {
