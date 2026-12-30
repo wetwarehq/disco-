@@ -139,10 +139,10 @@ export function normalizeGitHubRepo(input: string): string | null {
 }
 
 export function normalizeGitHubPath(input: string): string | null {
-  const trimmed = input.trim().replace(/^\/+|\/+$/g, '');
-  if (trimmed.includes('\0') || trimmed.includes('\\')) return null;
-  if (!trimmed) return '';
-  const segments = trimmed.split('/');
+  const cleaned = input.replace(/^\/+|\/+$/g, '');
+  if (/[\x00-\x1f\x7f]/.test(cleaned) || cleaned.includes('\\')) return null;
+  if (!cleaned) return '';
+  const segments = cleaned.split('/');
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..') return null;
   }

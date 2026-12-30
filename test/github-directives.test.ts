@@ -218,6 +218,7 @@ describe('github helpers', () => {
 
   it('validates paths, refs, and issue/PR numbers', () => {
     expect(normalizeGitHubPath('/src/index.ts/')).toBe('src/index.ts');
+    expect(normalizeGitHubPath('notes.txt ')).toBe('notes.txt ');
     expect(normalizeGitHubPath('')).toBe('');
     expect(normalizeGitHubPath('../etc/passwd')).toBeNull();
     expect(normalizeGitHubRef('refs/heads/feat/github-rw')).toBe('feat/github-rw');

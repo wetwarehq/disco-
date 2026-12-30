@@ -135,8 +135,7 @@ function parseSingleDirective(raw: unknown): GitHubDirective | null {
 
   if (op === 'write-file' || op === 'write' || op === 'put-file' || op === 'update-file' || op === 'create-file') {
     const repo = resolveRepo(raw);
-    const rawPath = asNonEmptyString(raw.path);
-    const path = rawPath ? normalizeGitHubPath(rawPath) : null;
+    const path = typeof raw.path === 'string' ? normalizeGitHubPath(raw.path) : null;
     const content = typeof raw.content === 'string' ? raw.content : undefined;
     const message = asNonEmptyString(raw.message ?? raw.commitMessage);
     if (!repo || !path || content === undefined || !message) return null;
@@ -157,8 +156,7 @@ function parseSingleDirective(raw: unknown): GitHubDirective | null {
 
   if (op === 'delete-file' || op === 'rm') {
     const repo = resolveRepo(raw);
-    const rawPath = asNonEmptyString(raw.path);
-    const path = rawPath ? normalizeGitHubPath(rawPath) : null;
+    const path = typeof raw.path === 'string' ? normalizeGitHubPath(raw.path) : null;
     const message = asNonEmptyString(raw.message ?? raw.commitMessage);
     if (!repo || !path || !message) return null;
     const rawBranch = asNonEmptyString(raw.branch ?? raw.ref);
