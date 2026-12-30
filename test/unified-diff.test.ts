@@ -19,6 +19,14 @@ describe('unified diff', () => {
     expect(applyFilePatch('old\nkeep\n', file!)).toBe('new\nkeep\n');
   });
 
+  it('uses zero-context hunk positions for middle and top insertions', () => {
+    const [middle] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -2,0 +3,1 @@\n+X');
+    expect(applyFilePatch('a\nb\nc\n', middle!)).toBe('a\nb\nX\nc\n');
+
+    const [top] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -0,0 +1,1 @@\n+X');
+    expect(applyFilePatch('a\nb\n', top!)).toBe('X\na\nb\n');
+  });
+
   it('applies two hunks with a cumulative offset', () => {
     const [file] = parseUnifiedDiff(
       '--- a/file.txt\n+++ b/file.txt\n@@ -1 +1,2 @@\n one\n+added\n@@ -3 +4 @@\n-three\n+last',

@@ -207,11 +207,11 @@ export function applyFilePatch(original: string | null, fp: FilePatch): string |
     if (fp.kind === 'delete' && (fp.hunks.length !== 1 || oldBlock.length !== source.length)) {
       throw new Error(`hunk ${index + 1} of ${fp.path} does not apply`);
     }
-    const stated = Math.max(0, hunk.oldStart === 0 ? 0 : hunk.oldStart - 1 + delta);
+    const stated = Math.max(0, hunk.oldLines === 0 ? hunk.oldStart + delta : hunk.oldStart - 1 + delta);
     let position = -1;
-    if (stated >= previousEnd && matchesAt(result, oldBlock, stated)) {
+    if (stated >= previousEnd && stated <= result.length && matchesAt(result, oldBlock, stated)) {
       position = stated;
-    } else {
+    } else if (oldBlock.length > 0) {
       for (let distance = 1; distance <= Math.max(stated, result.length - stated) + 1; distance += 1) {
         const before = stated - distance;
         const after = stated + distance;
