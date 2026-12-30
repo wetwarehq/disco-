@@ -371,6 +371,7 @@ describe('MLIR prettify and fleet config', () => {
           repos: ['org/repo'],
           intervalMinutes: 60,
           autoApply: true,
+          allowIncomplete: false,
           lossThreshold: 0.25,
           maxRefinementRounds: 4,
           velocityWindowTicks: 6,
@@ -387,6 +388,7 @@ describe('MLIR prettify and fleet config', () => {
     });
     expect(parsed.integrations?.improve?.defaultRepo).toBe('wetwarehq/disco-');
     expect(parsed.integrations?.improve?.maxRefinementRounds).toBe(4);
+    expect(parsed.integrations?.improve?.allowIncomplete).toBe(false);
     expect(parsed.integrations?.recurse).toEqual({ enabled: true, source: 'agora' });
 
     expect(() =>
@@ -401,6 +403,7 @@ describe('MLIR prettify and fleet config', () => {
     const invalidIntegrations = [
       { improve: { repos: ['not a repo'] } },
       { improve: { lossThreshold: 1.1 } },
+      { improve: { allowIncomplete: 'yes' } },
       { improve: { intervalMinutes: 0 } },
       { improve: { intervalMinutes: 35_792 } },
       { improve: { cooldownMinutes: -1 } },

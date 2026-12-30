@@ -104,6 +104,7 @@ export interface ImproveIntegrationConfig {
   repos?: string[];
   intervalMinutes?: number;
   autoApply?: boolean;
+  allowIncomplete?: boolean;
   lossThreshold?: number;
   maxRefinementRounds?: number;
   velocityWindowTicks?: number;
@@ -492,6 +493,9 @@ export function parseFleet(raw: unknown): FleetConfig {
   }
   if (improveIntegration?.autoApply !== undefined && typeof improveIntegration.autoApply !== 'boolean') {
     throw new Error('fleet: "integrations.improve.autoApply" must be a boolean');
+  }
+  if (improveIntegration?.allowIncomplete !== undefined && typeof improveIntegration.allowIncomplete !== 'boolean') {
+    throw new Error('fleet: "integrations.improve.allowIncomplete" must be a boolean');
   }
   if (
     improveIntegration?.lossThreshold !== undefined &&
