@@ -1,0 +1,538 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  MAX_GITHUB_DIRECTIVES,
+  executeGitHubDirectives,
+  formatGitHubTurnContext,
+  parseGitHubDirectives,
+} from '../src/tools/github-directives.js';
+import {
+  GitHubApiError,
+  GitHubClient,
+  normalizeGitHubPath,
+  normalizeGitHubRef,
+  normalizeGitHubRepo,
+  resolveGitHubNumber,
+} from '../src/tools/github.js';
+
+function fakeClient(overrides: Record<string, unknown> = {}): GitHubClient {
+  return {
+    getRepo: vi.fn(async (repo: string) => ({
+      fullName: repo,
+      description: 'Discord bot fleet',
+      defaultBranch: 'main',
+      private: true,
+      openIssues: 3,
+      stars: 10,
+      url: `https://github.com/${repo}`,
+    })),
+    listRepos: vi.fn(async () => [
+      {
+        fullName: 'wetwarehq/disco-',
+        description: 'fleet',
+        defaultBranch: 'main',
+        private: true,
+        openIssues: 3,
+        stars: 10,
+        url: 'https://github.com/wetwarehq/disco-',
+      },
+    ]),
+    readFile: vi.fn(async (repo: string, path: string) => ({
+      type: 'file' as const,
+      path,
+      sha: 'abc1234',
+      size: 11,
+      content: 'hello world',
+      truncated: false,
+      url: `https://github.com/${repo}/blob/main/${path}`,
+    })),
+    writeFile: vi.fn(async (repo: string, path: string) => ({
+      path,
+      sha: 'def5678',
+      commitSha: '1234567890abcdef',
+      url: `https://github.com/${repo}/blob/main/${path}`,
+    })),
+    deleteFile: vi.fn(async (repo: string, path: string) => ({
+      path,
+      commitSha: 'fedcba0987654321',
+      url: `https://github.com/${repo}/commit/fedcba0`,
+    })),
+    listBranches: vi.fn(async () => [{ name: 'main', sha: '1234567', protected: true }]),
+    createBranch: vi.fn(async (repo: string, branch: string) => ({
+      branch,
+      sha: '1234567890abcdef',
+      url: `https://github.com/${repo}/tree/${branch}`,
+    })),
+    listCommits: vi.fn(async (repo: string) => [
+      {
+        sha: '1234567',
+        message: 'feat: init',
+        author: 'wetwarehq',
+        url: `https://github.com/${repo}/commit/1234567`,
+      },
+    ]),
+    listIssues: vi.fn(async (repo: string) => [
+      {
+        number: 1,
+        title: 'First issue',
+        state: 'open',
+        author: 'wetwarehq',
+        labels: [],
+        assignees: [],
+        body: '',
+        comments: 0,
+        url: `https://github.com/${repo}/issues/1`,
+      },
+    ]),
+    getIssue: vi.fn(async (repo: string, number: number) => ({
+      issue: {
+        number,
+        title: 'Bug report',
+        state: 'open',
+        author: 'wetwarehq',
+        labels: ['bug'],
+        assignees: [],
+        body: 'Something broke',
+        comments: 1,
+        url: `https://github.com/${repo}/issues/${number}`,
+      },
+      comments: [
+        {
+          id: 10,
+          author: 'alice',
+          body: 'Confirmed',
+          url: `https://github.com/${repo}/issues/${number}#issuecomment-10`,
+        },
+      ],
+    })),
+    createIssue: vi.fn(async (repo: string, input: { title: string }) => ({
+      number: 42,
+      title: input.title,
+      state: 'open',
+      author: 'wetwarehq',
+      labels: [],
+      assignees: [],
+      body: '',
+      comments: 0,
+      url: `https://github.com/${repo}/issues/42`,
+    })),
+    updateIssue: vi.fn(async (repo: string, number: number, changes: { state?: string; title?: string }) => ({
+      number,
+      title: changes.title ?? 'Bug report',
+      state: changes.state ?? 'closed',
+      author: 'wetwarehq',
+      labels: [],
+      assignees: [],
+      body: '',
+      comments: 0,
+      url: `https://github.com/${repo}/issues/${number}`,
+    })),
+    comment: vi.fn(async (repo: string, number: number) => ({
+      id: 99,
+      author: 'wetwarehq',
+      body: 'LGTM',
+      url: `https://github.com/${repo}/issues/${number}#issuecomment-99`,
+    })),
+    listPrs: vi.fn(async (repo: string) => [
+      {
+        number: 106,
+        title: 'feat(x): read-write',
+        state: 'open',
+        draft: false,
+        merged: false,
+        author: 'wetwarehq',
+        head: 'feat-x',
+        base: 'main',
+        body: '',
+        url: `https://github.com/${repo}/pull/106`,
+      },
+    ]),
+    getPr: vi.fn(async (repo: string, number: number) => ({
+      number,
+      title: 'feat(x): read-write',
+      state: 'open',
+      draft: false,
+      merged: false,
+      author: 'wetwarehq',
+      head: 'feat-x',
+      base: 'main',
+      body: 'Details',
+      additions: 100,
+      deletions: 5,
+      changedFiles: 4,
+      url: `https://github.com/${repo}/pull/${number}`,
+    })),
+    createPr: vi.fn(async (repo: string, input: { title: string; head: string; base?: string }) => ({
+      number: 108,
+      title: input.title,
+      state: 'open',
+      draft: false,
+      merged: false,
+      author: 'wetwarehq',
+      head: input.head,
+      base: input.base ?? 'main',
+      body: '',
+      url: `https://github.com/${repo}/pull/108`,
+    })),
+    updatePr: vi.fn(async (repo: string, number: number, changes: { state?: string; title?: string }) => ({
+      number,
+      title: changes.title ?? 'PR title',
+      state: changes.state ?? 'closed',
+      draft: false,
+      merged: false,
+      author: 'wetwarehq',
+      head: 'feat',
+      base: 'main',
+      body: '',
+      url: `https://github.com/${repo}/pull/${number}`,
+    })),
+    reviewPr: vi.fn(async (repo: string, number: number, input: { event: string }) => ({
+      id: 77,
+      state: input.event === 'APPROVE' ? 'APPROVED' : input.event,
+      url: `https://github.com/${repo}/pull/${number}#pullrequestreview-77`,
+    })),
+    mergePr: vi.fn(async () => ({
+      merged: true,
+      sha: 'abcdef1234567890',
+      message: 'Pull Request successfully merged',
+    })),
+    search: vi.fn(async () => [
+      {
+        title: 'wetwarehq/disco-#106 feat(x)',
+        url: 'https://github.com/wetwarehq/disco-/pull/106',
+        subtitle: 'closed',
+      },
+    ]),
+    ...overrides,
+  } as unknown as GitHubClient;
+}
+
+describe('github helpers', () => {
+  it('normalizes repos from owner/name and github.com URLs and rejects invalid values', () => {
+    expect(normalizeGitHubRepo('wetwarehq/disco-')).toBe('wetwarehq/disco-');
+    expect(normalizeGitHubRepo('https://github.com/wetwarehq/disco-.git')).toBe('wetwarehq/disco-');
+    expect(normalizeGitHubRepo('https://github.com/wetwareorg/helix/pull/42')).toBe('wetwareorg/helix');
+    expect(normalizeGitHubRepo('https://evil.com/wetwarehq/disco-')).toBeNull();
+    expect(normalizeGitHubRepo('../escape/repo')).toBeNull();
+    expect(normalizeGitHubRepo('only-one-part')).toBeNull();
+  });
+
+  it('validates paths, refs, and issue/PR numbers', () => {
+    expect(normalizeGitHubPath('/src/index.ts/')).toBe('src/index.ts');
+    expect(normalizeGitHubPath('notes.txt ')).toBe('notes.txt ');
+    expect(normalizeGitHubPath('')).toBe('');
+    expect(normalizeGitHubPath('../etc/passwd')).toBeNull();
+    expect(normalizeGitHubRef('refs/heads/feat/github-rw')).toBe('feat/github-rw');
+    expect(normalizeGitHubRef('bad..ref')).toBeNull();
+    expect(resolveGitHubNumber(42)).toBe(42);
+    expect(resolveGitHubNumber('#106')).toBe(106);
+    expect(resolveGitHubNumber('https://github.com/wetwarehq/disco-/pull/107')).toBe(107);
+    expect(resolveGitHubNumber('https://github.com/wetwarehq/disco-/issues/12')).toBe(12);
+    expect(resolveGitHubNumber('not-a-number')).toBeNull();
+  });
+});
+
+describe('formatGitHubTurnContext', () => {
+  it('describes full read-write GitHub directives and lists configured repos', () => {
+    const ctx = formatGitHubTurnContext(['wetwarehq/disco-', 'wetwareorg/helix']);
+    expect(ctx).toContain('# GitHub (full read-write)');
+    expect(ctx).toContain('```github');
+    expect(ctx).toContain('wetwarehq/disco-, wetwareorg/helix');
+    expect(ctx).toContain('never say you do not have GitHub read or write access');
+  });
+});
+
+describe('parseGitHubDirectives', () => {
+  it('returns text untouched when no github block is present', () => {
+    const input = 'Regular Discord message.';
+    expect(parseGitHubDirectives(input)).toEqual({ visible: input, directives: [], malformed: 0 });
+  });
+
+  it('parses fenced github JSON blocks, strips them, and ignores blocks inside outer fences', () => {
+    const reply = [
+      'Working on it.',
+      '',
+      '````markdown',
+      '```github',
+      '{"op":"create-issue","repo":"wetwarehq/disco-","title":"ignored example"}',
+      '```',
+      '````',
+      '',
+      '```github',
+      JSON.stringify({
+        ops: [
+          { op: 'create-issue', repo: 'wetwarehq/disco-', title: 'Enable RW', body: 'Details' },
+          { op: 'comment', url: 'https://github.com/wetwarehq/disco-/pull/106', body: 'Ship it' },
+          { op: 'review-pr', repo: 'wetwarehq/disco-', number: 106, event: 'APPROVE' },
+          { op: 'merge-pr', repo: 'wetwarehq/disco-', number: 106, method: 'squash' },
+          { op: 'search', kind: 'code', query: 'formatXTurnContext repo:wetwarehq/disco-' },
+        ],
+      }),
+      '```',
+    ].join('\n');
+
+    const parsed = parseGitHubDirectives(reply);
+    expect(parsed.malformed).toBe(0);
+    expect(parsed.visible).toContain('Working on it.');
+    expect(parsed.visible).toContain('ignored example');
+    expect(parsed.directives).toEqual([
+      { op: 'create-issue', repo: 'wetwarehq/disco-', title: 'Enable RW', body: 'Details' },
+      { op: 'comment', repo: 'wetwarehq/disco-', number: 106, body: 'Ship it' },
+      { op: 'review-pr', repo: 'wetwarehq/disco-', number: 106, event: 'APPROVE' },
+      { op: 'merge-pr', repo: 'wetwarehq/disco-', number: 106, method: 'squash' },
+      { op: 'search', kind: 'code', query: 'formatXTurnContext repo:wetwarehq/disco-' },
+    ]);
+  });
+
+  it('caps at MAX_GITHUB_DIRECTIVES and counts malformed items', () => {
+    const items = Array.from({ length: MAX_GITHUB_DIRECTIVES + 2 }, (_, idx) => ({
+      op: 'create-issue',
+      repo: 'wetwarehq/disco-',
+      title: `Issue ${idx}`,
+    }));
+    const parsed = parseGitHubDirectives(
+      `Done\n\n\`\`\`github\n${JSON.stringify(items)}\n\`\`\`\n\n\`\`\`github\nnot-json\n\`\`\``,
+    );
+    expect(parsed.directives).toHaveLength(MAX_GITHUB_DIRECTIVES);
+    expect(parsed.malformed).toBe(1);
+  });
+
+  it('requires a body for REQUEST_CHANGES and COMMENT reviews', () => {
+    const parsed = parseGitHubDirectives(
+      '```github\n{"op":"review-pr","repo":"wetwarehq/disco-","number":106,"event":"REQUEST_CHANGES"}\n```',
+    );
+    expect(parsed.directives).toEqual([]);
+    expect(parsed.malformed).toBe(1);
+  });
+});
+
+describe('executeGitHubDirectives', () => {
+  it('executes read/write directives and surfaces GitHubApiError', async () => {
+    const client = fakeClient({
+      mergePr: vi.fn(async () => {
+        throw new GitHubApiError(405, 'Pull Request is not mergeable');
+      }),
+    });
+
+    const outputs = await executeGitHubDirectives(client, [
+      { op: 'create-issue', repo: 'wetwarehq/disco-', title: 'Add GitHub RW' },
+      { op: 'write-file', repo: 'wetwarehq/disco-', path: 'notes.txt', content: 'hi', message: 'add notes' },
+      { op: 'create-branch', repo: 'wetwarehq/disco-', branch: 'feat/test' },
+      { op: 'review-pr', repo: 'wetwarehq/disco-', number: 106, event: 'APPROVE' },
+      { op: 'merge-pr', repo: 'wetwarehq/disco-', number: 106 },
+    ]);
+
+    expect(outputs).toEqual([
+      'Created **wetwarehq/disco-#42**: Add GitHub RW (<https://github.com/wetwarehq/disco-/issues/42>)',
+      'Committed `notes.txt` on **wetwarehq/disco-** (`1234567`): <https://github.com/wetwarehq/disco-/blob/main/notes.txt>',
+      'Created branch `feat/test` on **wetwarehq/disco-** at `1234567`: <https://github.com/wetwarehq/disco-/tree/feat/test>',
+      'Submitted review (APPROVED) on **wetwarehq/disco-#106**: <https://github.com/wetwarehq/disco-/pull/106#pullrequestreview-77>',
+      'GitHub error: Pull Request is not mergeable',
+    ]);
+  });
+});
+
+describe('GitHubClient', () => {
+  it('writeFile auto-fetches existing sha before PUT and encodes content as base64', async () => {
+    const calls: { url: string; method: string; body?: string }[] = [];
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+      if (method === 'GET' && url.includes('/contents/README.md')) {
+        return new Response(JSON.stringify({ sha: 'oldsha123' }), { status: 200 });
+      }
+      if (method === 'PUT' && url.includes('/contents/README.md')) {
+        return new Response(
+          JSON.stringify({
+            content: { path: 'README.md', sha: 'newsha456', html_url: 'https://github.com/wetwarehq/disco-/blob/main/README.md' },
+            commit: { sha: 'commit789' },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const res = await client.writeFile('wetwarehq/disco-', 'README.md', {
+      content: 'hello',
+      message: 'docs: update',
+      branch: 'main',
+    });
+
+    expect(res).toEqual({
+      path: 'README.md',
+      sha: 'newsha456',
+      commitSha: 'commit789',
+      url: 'https://github.com/wetwarehq/disco-/blob/main/README.md',
+    });
+    expect(calls).toHaveLength(2);
+    expect(JSON.parse(calls[1]!.body!)).toEqual({
+      message: 'docs: update',
+      content: Buffer.from('hello', 'utf8').toString('base64'),
+      branch: 'main',
+      sha: 'oldsha123',
+    });
+  });
+
+  it('listIssues filters out pull requests and paginates past PR-heavy pages', async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      const page = Number(url.searchParams.get('page') ?? '1');
+      if (page === 1) {
+        return new Response(
+          JSON.stringify(
+            Array.from({ length: 100 }, (_, i) => ({
+              number: i + 10,
+              title: `PR ${i}`,
+              state: 'open',
+              user: { login: 'b' },
+              labels: [],
+              assignees: [],
+              pull_request: { url: '...' },
+              html_url: `https://github.com/wetwarehq/disco-/pull/${i + 10}`,
+            })),
+          ),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            number: 1,
+            title: 'Real issue',
+            state: 'open',
+            user: { login: 'a' },
+            labels: [],
+            assignees: [],
+            html_url: 'https://github.com/wetwarehq/disco-/issues/1',
+          },
+        ]),
+        { status: 200 },
+      );
+    });
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const issues = await client.listIssues('wetwarehq/disco-', { limit: 5 });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]!.number).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('createBranch resolves default branch SHA and posts git ref', async () => {
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://api.github.com/repos/wetwarehq/disco-') {
+        return new Response(JSON.stringify({ full_name: 'wetwarehq/disco-', default_branch: 'main' }), { status: 200 });
+      }
+      if (url === 'https://api.github.com/repos/wetwarehq/disco-/git/ref/heads/main') {
+        return new Response(JSON.stringify({ object: { sha: 'abc1234567890' } }), { status: 200 });
+      }
+      if (url === 'https://api.github.com/repos/wetwarehq/disco-/git/refs' && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body))).toEqual({ ref: 'refs/heads/feat/new', sha: 'abc1234567890' });
+        return new Response(JSON.stringify({ ref: 'refs/heads/feat/new' }), { status: 201 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const res = await client.createBranch('wetwarehq/disco-', 'feat/new');
+    expect(res).toEqual({
+      branch: 'feat/new',
+      sha: 'abc1234567890',
+      url: 'https://github.com/wetwarehq/disco-/tree/feat%2Fnew',
+    });
+  });
+
+  it('readFile fetches raw text when GitHub returns encoding=none for large files', async () => {
+    const fetchMock = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+      const accept = (init?.headers as Record<string, string>)?.accept;
+      if (accept === 'application/vnd.github.raw+json') {
+        return new Response('large-file-preview-content', { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          type: 'file',
+          path: 'big.txt',
+          sha: 'bigsha',
+          size: 2_000_000,
+          encoding: 'none',
+          content: '',
+          html_url: 'https://github.com/wetwarehq/disco-/blob/main/big.txt',
+        }),
+        { status: 200 },
+      );
+    });
+
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const res = await client.readFile('wetwarehq/disco-', 'big.txt');
+    expect(res.type).toBe('file');
+    expect(res.content).toBe('large-file-preview-content');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('getIssue fetches the latest comments page on issues with many comments', async () => {
+    const pages: number[] = [];
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/repos/wetwarehq/disco-/issues/42') {
+        return new Response(
+          JSON.stringify({
+            number: 42,
+            title: 'Long thread',
+            state: 'open',
+            comments: 31,
+            user: { login: 'wetwarehq' },
+            labels: [],
+            assignees: [],
+            html_url: 'https://github.com/wetwarehq/disco-/issues/42',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === '/repos/wetwarehq/disco-/issues/42/comments') {
+        const page = Number(url.searchParams.get('page') ?? '1');
+        pages.push(page);
+        if (page === 2) {
+          return new Response(
+            JSON.stringify([{ id: 31, user: { login: 'latest' }, body: 'Newest comment', html_url: 'https://github.com/c/31' }]),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify([{ id: 30, user: { login: 'prev' }, body: 'Previous comment', html_url: 'https://github.com/c/30' }]),
+          { status: 200 },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const res = await client.getIssue('wetwarehq/disco-', 42);
+    expect(pages).toEqual([2, 1]);
+    expect(res.comments.map((c) => c.id)).toEqual([30, 31]);
+  });
+
+  it('readFile marks directory listings as truncated when more than 50 entries exist', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify(
+          Array.from({ length: 55 }, (_, i) => ({
+            name: `file-${i}.ts`,
+            path: `src/file-${i}.ts`,
+            type: 'file',
+          })),
+        ),
+        { status: 200 },
+      ),
+    );
+    const client = new GitHubClient('ghp_test', fetchMock as unknown as typeof fetch);
+    const res = await client.readFile('wetwarehq/disco-', 'src');
+    expect(res.type).toBe('dir');
+    expect(res.entries).toHaveLength(50);
+    expect(res.totalEntries).toBe(55);
+    expect(res.truncated).toBe(true);
+
+    const outputs = await executeGitHubDirectives(client, [{ op: 'read-file', repo: 'wetwarehq/disco-', path: 'src' }]);
+    expect(outputs[0]).toContain('...(5 more entries)');
+  });
+});
