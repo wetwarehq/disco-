@@ -52,6 +52,8 @@ export type GitHubDirective =
       commitTitle?: string;
       commitMessage?: string;
     }
+  | { op: 'mark-ready'; repo: string; number: number }
+  | { op: 'apply-patch'; repo: string; ref: string; patch: string; message: string }
   | { op: 'search'; kind: 'issues' | 'code' | 'repos'; query: string; limit?: number };
 
 export const MAX_GITHUB_DIRECTIVES = 5;
@@ -375,6 +377,23 @@ function parseSingleDirective(raw: unknown): GitHubDirective | null {
     return { op: 'review-pr', repo, number, event, ...(body ? { body } : {}) };
   }
 
+  if (op === 'mark-ready' || op === 'ready' || op === 'ready-for-review') {
+    const repo = resolveRepo(raw);
+    const number = resolveNumber(raw);
+    if (!repo || !number) return null;
+    return { op: 'mark-ready', repo, number };
+  }
+
+  if (op === 'apply-patch' || op === 'patch') {
+    const repo = resolveRepo(raw);
+    const rawRef = asNonEmptyString(raw.ref ?? raw.branch);
+    const ref = rawRef ? normalizeGitHubRef(rawRef) : null;
+    const patch = typeof raw.patch === 'string' ? raw.patch : undefined;
+    const message = asNonEmptyString(raw.message ?? raw.commitMessage);
+    if (!repo || !ref || patch === undefined || !message) return null;
+    return { op: 'apply-patch', repo, ref, patch, message };
+  }
+
   if (op === 'merge-pr' || op === 'merge') {
     const repo = resolveRepo(raw);
     const number = resolveNumber(raw);
@@ -439,6 +458,8 @@ export function formatGitHubTurnContext(repos?: string[]): string {
     '- `{"op":"create-pr","repo":"owner/name","title":"...","head":"branch","base":"main","body":"...","draft":false}`',
     '- `{"op":"update-pr","repo":"owner/name","number":106,"title":"...","body":"...","state":"closed","base":"main"}`',
     '- `{"op":"review-pr","repo":"owner/name","number":106,"event":"APPROVE|REQUEST_CHANGES|COMMENT","body":"..."}`',
+    '- `{"op":"mark-ready","repo":"owner/name","number":106}` (draft PRs must be marked ready before `merge-pr`)',
+    '- `{"op":"apply-patch","repo":"owner/name","ref":"branch","patch":"--- a/file\\n+++ b/file\\n@@ ...","message":"Update file"}` (atomic unified diff in a JSON string; use this to edit large files)',
     '- `{"op":"merge-pr","repo":"owner/name","number":106,"method":"squash|merge|rebase"}`',
     '- `{"op":"search","kind":"issues|code|repos","query":"...","limit":10}`',
   ].join('\n');
@@ -674,6 +695,19 @@ export async function executeGitHubDirectives(
           ...(d.body ? { body: d.body } : {}),
         });
         outputs.push(`Submitted review (${r.state}) on **${d.repo}#${d.number}**: <${r.url}>`);
+      } else if (d.op === 'mark-ready') {
+        const previous = await client.getPr(d.repo, d.number);
+        const p = await client.markReady(d.repo, d.number);
+        outputs.push(
+          previous.draft
+            ? `Marked PR #${p.number} ready for review: ${p.url}`
+            : `PR #${p.number} is already ready for review: ${p.url}`,
+        );
+      } else if (d.op === 'apply-patch') {
+        const result = await client.applyPatch(d.repo, d.ref, d.patch, d.message);
+        const kinds: Record<'modify' | 'add' | 'delete', string> = { modify: 'M', add: 'A', delete: 'D' };
+        const files = result.files.map((file) => `${kinds[file.kind]} ${file.path}`).join(', ');
+        outputs.push(`Committed ${result.sha.slice(0, 7)} to ${d.ref} (${files}): ${result.url}`);
       } else if (d.op === 'merge-pr') {
         const m = await client.mergePr(d.repo, d.number, {
           ...(d.method ? { method: d.method } : {}),

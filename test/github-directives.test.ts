@@ -238,6 +238,8 @@ describe('formatGitHubTurnContext', () => {
     expect(ctx).toContain('```github');
     expect(ctx).toContain('wetwarehq/disco-, wetwareorg/helix');
     expect(ctx).toContain('never say you do not have GitHub read or write access');
+    expect(ctx).toContain('draft PRs must be marked ready before `merge-pr`');
+    expect(ctx).toContain('atomic unified diff in a JSON string');
   });
 });
 
@@ -302,6 +304,305 @@ describe('parseGitHubDirectives', () => {
     );
     expect(parsed.directives).toEqual([]);
     expect(parsed.malformed).toBe(1);
+  });
+
+  it('parses mark-ready and apply-patch operations and aliases without trimming patches', () => {
+    const patch = '\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+new\n';
+    const parsed = parseGitHubDirectives([
+      '```github',
+      JSON.stringify([
+        { op: 'mark-ready', repo: 'wetwarehq/disco-', number: 12 },
+        { op: 'ready', repo: 'wetwarehq/disco-', number: 13 },
+        { op: 'ready-for-review', repo: 'wetwarehq/disco-', number: 14 },
+        { op: 'apply-patch', repo: 'wetwarehq/disco-', ref: 'feature', patch, message: 'Patch' },
+        { op: 'patch', repo: 'wetwarehq/disco-', branch: 'fix', patch, message: 'Patch alias' },
+      ]),
+      '```',
+    ].join('\n'));
+    expect(parsed.directives).toEqual([
+      { op: 'mark-ready', repo: 'wetwarehq/disco-', number: 12 },
+      { op: 'mark-ready', repo: 'wetwarehq/disco-', number: 13 },
+      { op: 'mark-ready', repo: 'wetwarehq/disco-', number: 14 },
+      { op: 'apply-patch', repo: 'wetwarehq/disco-', ref: 'feature', patch, message: 'Patch' },
+      { op: 'apply-patch', repo: 'wetwarehq/disco-', ref: 'fix', patch, message: 'Patch alias' },
+    ]);
+  });
+});
+
+describe('GitHubClient markReady', () => {
+  it('marks a draft ready using GraphQL and returns a refreshed PR', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const client = new GitHubClient('token', async (input, init) => {
+      calls.push({ url: String(input), init });
+      const url = String(input);
+      if (url.endsWith('/pulls/42')) {
+        return Response.json({ number: 42, draft: calls.length === 1, node_id: 'PR_node' });
+      }
+      return Response.json({ data: { markPullRequestReadyForReview: { pullRequest: { number: 42, isDraft: false } } } });
+    });
+    const result = await client.markReady('owner/repo', 42);
+    expect(result.draft).toBe(false);
+    expect(calls[1]?.url).toBe('https://api.github.com/graphql');
+    expect(JSON.parse(String(calls[1]?.init?.body))).toMatchObject({ variables: { id: 'PR_node' } });
+    expect(calls).toHaveLength(3);
+  });
+
+  it('does not call GraphQL for a non-draft PR', async () => {
+    const calls: string[] = [];
+    const client = new GitHubClient('token', async (input) => {
+      calls.push(String(input));
+      return Response.json({ number: 42, draft: false, node_id: 'PR_node', title: '', state: 'open' });
+    });
+    const result = await client.markReady('owner/repo', 42);
+    expect(result.draft).toBe(false);
+    expect(calls).toHaveLength(2);
+    expect(calls.every((url) => !url.endsWith('/graphql'))).toBe(true);
+  });
+
+  it('throws GitHubApiError for GraphQL errors in a successful response', async () => {
+    const client = new GitHubClient('token', async (input) =>
+      String(input).endsWith('/pulls/42')
+        ? Response.json({ number: 42, draft: true, node_id: 'PR_node' })
+        : Response.json({ errors: [{ message: 'not allowed' }, { message: 'try later' }] }),
+    );
+    await expect(client.markReady('owner/repo', 42)).rejects.toMatchObject({
+      name: 'GitHubApiError',
+      status: 422,
+      message: 'not allowed; try later',
+    });
+  });
+});
+
+describe('GitHubClient applyPatch', () => {
+  const patch = [
+    '--- a/file.txt',
+    '+++ b/file.txt',
+    '@@ -1 +1 @@',
+    '-old',
+    '+updated',
+    '--- a/gone.txt',
+    '+++ /dev/null',
+    '@@ -1 +0,0 @@',
+    '-gone',
+    '--- /dev/null',
+    '+++ b/new.txt',
+    '@@ -0,0 +1 @@',
+    '+new',
+  ].join('\n');
+
+  it('builds blobs, a base tree, commit and non-forced ref update in order', async () => {
+    const calls: { url: string; method: string; body?: Record<string, unknown> }[] = [];
+    const client = new GitHubClient('token', async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+      calls.push({ url, method, body });
+      if (url.includes('/git/ref/heads/feature')) return Response.json({ object: { sha: 'headsha' } });
+      if (url.includes('/git/commits/headsha')) return Response.json({ tree: { sha: 'basetree' } });
+      if (url.includes('/git/trees/basetree')) {
+        return Response.json({
+          tree: [
+            { path: 'file.txt', mode: '100755', type: 'blob' },
+            { path: 'gone.txt', mode: '100644', type: 'blob' },
+          ],
+        });
+      }
+      if (url.includes('/contents/file.txt')) return new Response('old\n');
+      if (url.includes('/contents/gone.txt')) return new Response('gone');
+      if (url.endsWith('/git/blobs')) return Response.json({ sha: `blob${calls.length}` });
+      if (url.endsWith('/git/trees')) return Response.json({ sha: 'newtree' });
+      if (url.endsWith('/git/commits')) return Response.json({ sha: 'newcommit', html_url: 'https://github.com/o/r/commit/newcommit' });
+      if (url.endsWith('/git/refs/heads/feature')) return Response.json({ ref: 'refs/heads/feature' });
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    const result = await client.applyPatch('owner/repo', 'feature', patch, 'Apply patch');
+    expect(result.files).toEqual([
+      { path: 'file.txt', kind: 'modify' },
+      { path: 'gone.txt', kind: 'delete' },
+      { path: 'new.txt', kind: 'add' },
+    ]);
+    const rawRequest = calls.find((call) => call.url.includes('/contents/file.txt'));
+    expect(new URL(rawRequest!.url).searchParams.get('ref')).toBe('headsha');
+    const treeWrite = calls.find((call) => call.method === 'POST' && call.url.endsWith('/git/trees'))!;
+    expect(treeWrite.body).toMatchObject({ base_tree: 'basetree' });
+    expect(treeWrite.body?.tree).toContainEqual({ path: 'gone.txt', mode: '100644', type: 'blob', sha: null });
+    expect(treeWrite.body?.tree).toContainEqual({ path: 'file.txt', mode: '100755', type: 'blob', sha: expect.any(String) });
+    const commit = calls.find((call) => call.method === 'POST' && call.url.endsWith('/git/commits'))!;
+    expect(commit.body).toMatchObject({ parents: ['headsha'], tree: 'newtree', message: 'Apply patch' });
+    expect(calls.at(-1)).toMatchObject({
+      method: 'PATCH',
+      body: { sha: 'newcommit', force: false },
+    });
+    expect(calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
+      'GET /repos/owner/repo/git/ref/heads/feature',
+      'GET /repos/owner/repo/git/commits/headsha',
+      'GET /repos/owner/repo/git/trees/basetree',
+      'GET /repos/owner/repo/contents/file.txt',
+      'GET /repos/owner/repo/git/trees/basetree',
+      'GET /repos/owner/repo/contents/gone.txt',
+      'GET /repos/owner/repo/git/trees/basetree',
+      'POST /repos/owner/repo/git/blobs',
+      'POST /repos/owner/repo/git/blobs',
+      'POST /repos/owner/repo/git/trees',
+      'POST /repos/owner/repo/git/commits',
+      'PATCH /repos/owner/repo/git/refs/heads/feature',
+    ]);
+  });
+
+  it('does not make write calls when a hunk fails', async () => {
+    const calls: { url: string; method: string }[] = [];
+    const client = new GitHubClient('token', async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method });
+      if (url.includes('/git/ref/heads/feature')) return Response.json({ object: { sha: 'headsha' } });
+      if (url.includes('/git/commits/headsha')) return Response.json({ tree: { sha: 'basetree' } });
+      if (url.includes('/git/trees/basetree')) return Response.json({ tree: [{ path: 'file.txt', mode: '100644', type: 'blob' }] });
+      if (url.includes('/contents/file.txt')) return new Response('different\n');
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    await expect(
+      client.applyPatch(
+        'owner/repo',
+        'feature',
+        '--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+new',
+        'Fail',
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+    expect(calls.some((call) => call.method === 'POST' || call.method === 'PATCH')).toBe(false);
+  });
+
+  it('rejects traversal paths and symlinks', async () => {
+    const client = new GitHubClient('token', async (input) => {
+      const url = String(input);
+      if (url.includes('/git/ref/heads/feature')) return Response.json({ object: { sha: 'headsha' } });
+      if (url.includes('/git/commits/headsha')) return Response.json({ tree: { sha: 'basetree' } });
+      return Response.json({ tree: [{ path: 'link', mode: '120000', type: 'blob' }] });
+    });
+    await expect(client.applyPatch('owner/repo', 'feature', '--- a/../x\n+++ b/../x\n@@ -1 +1 @@\n-a\n+b', 'Patch')).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(
+      client.applyPatch('owner/repo', 'feature', '--- a/link\n+++ b/link\n@@ -1 +1 @@\n-a\n+b', 'Patch'),
+    ).rejects.toMatchObject({ status: 422, message: 'symlinks are not supported: link' });
+  });
+
+  it('commits executable file mode metadata and rejects symlink mode metadata', async () => {
+    const calls: { method: string; url: string; body?: Record<string, unknown> }[] = [];
+    const client = new GitHubClient('token', async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+      calls.push({ method, url, body });
+      if (url.includes('/git/ref/heads/feature')) return Response.json({ object: { sha: 'headsha' } });
+      if (url.includes('/git/commits/headsha')) return Response.json({ tree: { sha: 'basetree' } });
+      if (url.includes('/git/trees/basetree')) return Response.json({ tree: [] });
+      if (url.endsWith('/git/blobs')) return Response.json({ sha: 'newblob' });
+      if (url.endsWith('/git/trees')) return Response.json({ sha: 'newtree' });
+      if (url.endsWith('/git/commits')) return Response.json({ sha: 'newcommit', html_url: 'https://github.com/o/r/commit/newcommit' });
+      if (url.endsWith('/git/refs/heads/feature')) return Response.json({ ref: 'refs/heads/feature' });
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    await client.applyPatch(
+      'owner/repo',
+      'feature',
+      'diff --git a/run.sh b/run.sh\nnew file mode 100755\n--- /dev/null\n+++ b/run.sh\n@@ -0,0 +1 @@\n+echo run',
+      'Add executable',
+    );
+    const treeWrite = calls.find((call) => call.method === 'POST' && call.url.endsWith('/git/trees'))!;
+    expect(treeWrite.body?.tree).toContainEqual({
+      path: 'run.sh',
+      mode: '100755',
+      type: 'blob',
+      sha: 'newblob',
+    });
+    await expect(
+      client.applyPatch(
+        'owner/repo',
+        'feature',
+        'diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+target',
+        'Add symlink',
+      ),
+    ).rejects.toMatchObject({ status: 422, message: 'unsupported file mode' });
+  });
+
+  it('preserves a UTF-8 BOM when applying a patch', async () => {
+    const calls: { method: string; url: string; body?: Record<string, unknown> }[] = [];
+    const client = new GitHubClient('token', async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+      calls.push({ method, url, body });
+      if (url.includes('/git/ref/heads/feature')) return Response.json({ object: { sha: 'headsha' } });
+      if (url.includes('/git/commits/headsha')) return Response.json({ tree: { sha: 'basetree' } });
+      if (url.includes('/git/trees/basetree')) return Response.json({ tree: [{ path: 'file.txt', mode: '100644', type: 'blob' }] });
+      if (url.includes('/contents/file.txt')) return new Response('\uFEFFa\nb\n');
+      if (url.endsWith('/git/blobs')) return Response.json({ sha: 'newblob' });
+      if (url.endsWith('/git/trees')) return Response.json({ sha: 'newtree' });
+      if (url.endsWith('/git/commits')) return Response.json({ sha: 'newcommit', html_url: 'https://github.com/o/r/commit/newcommit' });
+      if (url.endsWith('/git/refs/heads/feature')) return Response.json({ ref: 'refs/heads/feature' });
+      throw new Error(`Unexpected request ${method} ${url}`);
+    });
+    await client.applyPatch(
+      'owner/repo',
+      'feature',
+      '--- a/file.txt\n+++ b/file.txt\n@@ -2 +2 @@\n-b\n+B',
+      'Edit line two',
+    );
+    const blobWrite = calls.find((call) => call.method === 'POST' && call.url.endsWith('/git/blobs'))!;
+    expect(blobWrite.body?.content).toBe('\uFEFFa\nB\n');
+  });
+});
+
+describe('executeGitHubDirectives new operations', () => {
+  it('formats mark-ready and apply-patch results', async () => {
+    const client = fakeClient({
+      getPr: vi.fn(async (_repo: string, number: number) => ({
+        number,
+        draft: true,
+        url: `https://github.com/owner/repo/pull/${number}`,
+      })),
+      markReady: vi.fn(async (_repo: string, number: number) => ({
+        number,
+        draft: false,
+        url: `https://github.com/owner/repo/pull/${number}`,
+      })),
+      applyPatch: vi.fn(async () => ({
+        sha: 'abcdef1234567890',
+        url: 'https://github.com/owner/repo/commit/abcdef1234567890',
+        files: [
+          { path: 'src/file.ts', kind: 'modify' as const },
+          { path: 'new.ts', kind: 'add' as const },
+          { path: 'old.ts', kind: 'delete' as const },
+        ],
+      })),
+    });
+    const outputs = await executeGitHubDirectives(client, [
+      { op: 'mark-ready', repo: 'owner/repo', number: 42 },
+      { op: 'apply-patch', repo: 'owner/repo', ref: 'feature', patch: 'diff', message: 'Patch' },
+    ]);
+    expect(outputs).toEqual([
+      'Marked PR #42 ready for review: https://github.com/owner/repo/pull/42',
+      'Committed abcdef1 to feature (M src/file.ts, A new.ts, D old.ts): https://github.com/owner/repo/commit/abcdef1234567890',
+    ]);
+  });
+
+  it('reports a non-draft PR as already ready', async () => {
+    const client = fakeClient({
+      getPr: vi.fn(async (_repo: string, number: number) => ({
+        number,
+        draft: false,
+        url: `https://github.com/owner/repo/pull/${number}`,
+      })),
+      markReady: vi.fn(async (_repo: string, number: number) => ({
+        number,
+        draft: false,
+        url: `https://github.com/owner/repo/pull/${number}`,
+      })),
+    });
+    await expect(executeGitHubDirectives(client, [{ op: 'mark-ready', repo: 'owner/repo', number: 43 }])).resolves.toEqual([
+      'PR #43 is already ready for review: https://github.com/owner/repo/pull/43',
+    ]);
   });
 });
 

@@ -20,6 +20,7 @@ import { runHttpAsk } from './ask.js';
 import { handleHookRequest, type HookDeps } from './hook.js';
 import { authorized, HttpError, MAX_BODY, readBody, readJson, sendJson, type AnswerResult } from './shared.js';
 import { handleSetupRequest, type SetupDeps } from './setup.js';
+import { handleSecretsRequest, type SecretsDeps } from './secrets.js';
 
 const MAX_WEBHOOK_BODY = 1024 * 1024;
 const MAX_WEBHOOK_DELIVERIES = 1000;
@@ -31,6 +32,7 @@ export interface HttpDeps {
   answer: (e: Envelope, r: Route) => Promise<AnswerResult>;
   parse?: (url: string) => Promise<ParseResult>;
   setup?: SetupDeps;
+  secrets?: SecretsDeps;
   linearWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   githubWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   lumaWebhook?: { secret: string; notify: (content: string) => Promise<void> };
@@ -450,6 +452,10 @@ async function handle(
       return;
     }
     await handleLumaWebhook(req, res, deps.lumaWebhook, lumaDeliveries, lumaDeliveryOrder);
+    return;
+  }
+  if (pathname === '/api/secrets' || pathname === '/api/secrets/pubkey') {
+    await handleSecretsRequest(req, res, pathname, deps.secrets);
     return;
   }
   if (pathname === '/hook') {
