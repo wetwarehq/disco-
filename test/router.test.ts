@@ -151,22 +151,28 @@ describe('route', () => {
     expect(engineering.task).toBe('engineering');
     expect(engineering.model).toBe('openrouter/~x-ai/grok-latest');
 
-    const simulation = route(env({ text: 'make a three.js world' }), fleet, true)!;
+    const simulation = route(env({ text: 'make a three.js world', task: 'simulation' }), fleet, true)!;
     expect(simulation.task).toBe('simulation');
     expect(simulation.model).toBe('openrouter/~openai/gpt-astra-latest');
+
+    expect(route(env({ text: 'make a three.js world' }), fleet, true)?.task).toBe('engineering');
+    expect(route(env({ text: 'simulate a pendulum' }), fleet, true)?.task).toBe('conversation');
 
     const representation = route(env({ text: 'make a photoreal video' }), fleet, true)!;
     expect(representation.task).toBe('representation');
     expect(representation.model).toBe('openrouter/~anthropic/claude-opus-latest');
   });
 
-  it('routes incidental frontend terms in ephemeral messages as conversations', () => {
-    const ephemeralHtml = route(env({ text: 'What is HTML?', ephemeral: true }), fleet, true)!;
-    expect(ephemeralHtml.task).toBe('conversation');
-    expect(ephemeralHtml.model).toBe('openrouter/~google/gemini-helium-latest');
+  it('routes incidental frontend terms in ephemeral messages as conversations while preserving explicit /simulate', () => {
+    const ephemeralVideo = route(env({ text: 'What is a video codec?', ephemeral: true }), fleet, true)!;
+    expect(ephemeralVideo.task).toBe('conversation');
+    expect(ephemeralVideo.model).toBe('openrouter/~google/gemini-helium-latest');
 
-    const regularHtml = route(env({ text: 'What is HTML?' }), fleet, true)!;
-    expect(regularHtml.task).toBe('simulation');
+    const regularVideo = route(env({ text: 'What is a video codec?' }), fleet, true)!;
+    expect(regularVideo.task).toBe('representation');
+
+    const ephemeralSimulate = route(env({ text: 'make a three.js world', task: 'simulation', ephemeral: true }), fleet, true)!;
+    expect(ephemeralSimulate.task).toBe('simulation');
 
     expect(route(env({ text: 'implement a function', ephemeral: true }), fleet, true)?.task).toBe('engineering');
     expect(route(env({ text: 'plan a roadmap', ephemeral: true }), fleet, true)?.task).toBe('planning');
@@ -293,7 +299,7 @@ describe('route', () => {
         representation: 'default-representation',
       },
     });
-    expect(route(env({ text: 'make a three.js world' }), configured, true)?.model).toBe('bot-simulation');
+    expect(route(env({ text: 'make a three.js world', task: 'simulation' }), configured, true)?.model).toBe('bot-simulation');
     expect(route(env({ text: 'make a short anime video intro' }), configured, true)?.model).toBe('default-representation');
   });
 

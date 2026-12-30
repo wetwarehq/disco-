@@ -762,6 +762,73 @@ describe('/ask permissions', () => {
     );
   });
 
+  it('boxes slash /simulate envelopes to the simulation task', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const interaction = {
+      commandName: 'simulate',
+      id: 'sim-1',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: () => true },
+      channel: { isThread: () => false },
+      options: { getString: () => 'double pendulum in WebGL', getAttachment: () => null },
+      reply: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ChatInputCommandInteraction;
+    const handleChatInput = (
+      client as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput.bind(client);
+
+    await handleChatInput(interaction);
+
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        guildId: 'guild-1',
+        channelId: 'channel-1',
+        text: 'double pendulum in WebGL',
+        task: 'simulation',
+      }),
+      true,
+    );
+  });
+
+  it('rejects DM slash /simulate before fetching links or enqueueing', async () => {
+    const onMessage = vi.fn();
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);
+    const parse = vi.fn();
+    (client as unknown as { parse: typeof parse }).parse = parse;
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const interaction = {
+      commandName: 'simulate',
+      id: 'dm-sim-1',
+      guildId: null,
+      channelId: 'dm-channel',
+      user: { id: 'user-1', username: 'alice' },
+      appPermissions: { has: () => true },
+      channel: { isThread: () => false },
+      options: { getString: () => 'simulate https://example.com', getAttachment: () => null },
+      reply,
+    } as unknown as ChatInputCommandInteraction;
+    const handleChatInput = (
+      client as unknown as {
+        handleChatInput: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      }
+    ).handleChatInput.bind(client);
+
+    await handleChatInput(interaction);
+
+    expect(reply).toHaveBeenCalledWith({
+      content: 'Simulations work in servers only.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(parse).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
   it('parses slash /ask URLs before enqueueing and sends a Markdown follow-up', async () => {
     const onMessage = vi.fn();
     client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, onMessage);

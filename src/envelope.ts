@@ -1,4 +1,5 @@
 import type { ReplyChain } from './discord/reply-chain.js';
+import type { Task } from './router/task.js';
 
 export interface Attachment {
   name: string;
@@ -35,6 +36,8 @@ export interface Envelope {
   explore?: boolean;
   /** Shared [agent]ensemble room ID propagated across delegated personas. */
   ensembleRoomId?: string;
+  /** Explicit task override (e.g. /simulate boxes simulation turns). */
+  task?: Task;
   /** Number of bot/persona handoffs that produced this envelope. */
   hops: number;
 }
@@ -51,14 +54,16 @@ export function laneOf(e: Pick<Envelope, 'bot' | 'persona' | 'channelId' | 'thre
 /** A handoff is a new envelope for another bot, never a channel message. */
 export function handoff(e: Envelope, toBot: string, text: string): Envelope | null {
   if (e.ephemeral || e.hops + 1 > MAX_HOPS) return null;
-  return { ...e, id: `${e.id}>${toBot}#${e.hops + 1}`, bot: toBot, text, attachments: [], hops: e.hops + 1 };
+  const { task: _task, ...rest } = e;
+  return { ...rest, id: `${e.id}>${toBot}#${e.hops + 1}`, bot: toBot, text, attachments: [], hops: e.hops + 1 };
 }
 
 /** A delegated job is a separate lane for one specialist persona. */
 export function delegate(e: Envelope, persona: string, text: string, seq: number): Envelope | null {
   if (e.ephemeral || e.persona !== undefined || e.hops + 1 > MAX_HOPS) return null;
+  const { task: _task, ...rest } = e;
   return {
-    ...e,
+    ...rest,
     id: `${e.id}>${persona}#${e.hops + 1}.${seq}`,
     persona,
     text,

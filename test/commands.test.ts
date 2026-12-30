@@ -28,6 +28,7 @@ describe('COMMANDS', () => {
       'emote',
       'news',
       'investigate',
+      'simulate',
     ]);
     const ask = COMMANDS[0]!;
     expect(ask.options).toMatchObject([
@@ -168,7 +169,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(15);
+    expect(registrar.create).toHaveBeenCalledTimes(16);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -178,7 +179,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(15);
+    expect(create).toHaveBeenCalledTimes(16);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -228,7 +229,7 @@ describe('registerCommands', () => {
       ['old-memory'],
       ['old-improve'],
     ]);
-    expect(create).toHaveBeenCalledTimes(15);
+    expect(create).toHaveBeenCalledTimes(16);
   });
 });
 
@@ -309,5 +310,10 @@ describe('slashEnvelope', () => {
     const envelope = slashEnvelope('disco', { ...input, isThread: false, parentId: null });
     expect(envelope.parentChannelId).toBe('t-1');
     expect(envelope.threadId).toBeNull();
+  });
+
+  it('preserves an explicit task override for /simulate', () => {
+    const envelope = slashEnvelope('disco', { ...input, task: 'simulation' });
+    expect(envelope.task).toBe('simulation');
   });
 });
