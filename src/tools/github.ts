@@ -5,7 +5,6 @@ const GITHUB_API_BASE = 'https://api.github.com';
 const USER_AGENT = 'wetware-disco';
 const API_VERSION = '2022-11-28';
 const REQUEST_TIMEOUT_MS = 15_000;
-const MAX_READ_CHARS = 8_000;
 
 export class GitHubApiError extends Error {
   readonly status: number;
@@ -398,14 +397,13 @@ export class GitHubClient {
     } else if (typeof data.content === 'string') {
       content = data.content;
     }
-    const truncated = content.length > MAX_READ_CHARS;
     return {
       type: 'file',
       path: String(data.path ?? cleanPath),
       sha: typeof data.sha === 'string' ? data.sha : undefined,
       size,
-      content: truncated ? content.slice(0, MAX_READ_CHARS) : content,
-      truncated,
+      content,
+      ...(encoding === 'none' ? { truncated: true } : {}),
       url: String(data.html_url ?? `https://github.com/${full}/blob/${encodeURIComponent(cleanRef ?? 'HEAD')}/${cleanPath}`),
     };
   }
