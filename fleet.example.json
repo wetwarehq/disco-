@@ -4,7 +4,6 @@
     "model": "openrouter/prime-intellect/intellect-4",
     "harness": "pi",
     "specbases": ["wetwareorg/helix"],
-    "linearTeam": "WET",
     "video": {
       "producer": "openrouter/~anthropic/claude-opus-latest",
       "photoreal": ["openart/muse-video-2", "openrouter/meta/muse-video-2"],
@@ -14,9 +13,6 @@
   },
   "integrations": {
     "specOwners": ["wetwarehq", "wetwareorg"],
-    "linear": {
-      "eventsChannelId": "000000000000000000"
-    },
     "github": {
       "eventsChannelId": "000000000000000000",
       "repos": ["wetwareorg/helix", "wetwarehq/disco-"]
@@ -78,9 +74,6 @@
           "task": "representation",
           "role": "You build mobile-first static pages and visuals into ./public-app/."
         }
-      ],
-      "channels": [
-        { "channelId": "000000000000000000", "specbases": ["wetwareorg/helix", "wetwareorg/web"], "always": true }
       ]
     }
   ]
