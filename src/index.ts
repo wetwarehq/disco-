@@ -1041,7 +1041,7 @@ async function applyImproveDirectives(
     channelId: e.channelId,
     rsi: backgroundRsi,
     openThread: (name, header, spec, mlir) =>
-      bot.startImproveThread(e.parentChannelId || e.channelId, name, header, spec, mlir),
+      bots.get(firstBotName)!.startImproveThread(e.channelId, name, header, spec, mlir),
     log: (msg, extra) => log(msg, { bot: e.bot, ...extra }),
   });
   return { visible: parsed.visible, outputs };
