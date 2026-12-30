@@ -220,9 +220,13 @@ function splitContent(content: string): {
 }
 
 function matchesAt(lines: string[], expected: string[], at: number): boolean {
-  return expected.every(
-    (line, offset) => withoutTrailingCarriageReturn(lines[at + offset] ?? '') === withoutTrailingCarriageReturn(line),
-  );
+  return expected.every((line, offset) => {
+    const index = at + offset;
+    return (
+      index < lines.length &&
+      withoutTrailingCarriageReturn(lines[index]!) === withoutTrailingCarriageReturn(line)
+    );
+  });
 }
 
 export function applyFilePatch(original: string | null, fp: FilePatch): string | null {

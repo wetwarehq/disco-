@@ -96,6 +96,11 @@ describe('unified diff', () => {
     expect(() => applyFilePatch('actual\n', file!)).toThrow('hunk 1 of file.txt does not apply');
   });
 
+  it('rejects context lines that extend past end of file', () => {
+    const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n a\n\n');
+    expect(() => applyFilePatch('a', file!)).toThrow('hunk 1 of file.txt does not apply');
+  });
+
   it('rejects renames, binary patches, and line-count mismatches', () => {
     expect(() => parseUnifiedDiff('diff --git a/a b/b\nsimilarity index 100%\nrename from a\nrename to b')).toThrow(
       'renames and copies are not supported',
