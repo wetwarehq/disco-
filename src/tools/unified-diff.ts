@@ -274,16 +274,23 @@ export function applyFilePatch(original: string | null, fp: FilePatch): string |
       }
     }
     if (position < 0) throw new Error(`hunk ${index + 1} of ${fp.path} does not apply`);
+    let lastNewSideLine = -1;
+    hunk.lines.forEach((line, lineIndex) => {
+      if (line.op !== '-') lastNewSideLine = lineIndex;
+    });
     const newBlock: string[] = [];
     let oldOffset = 0;
-    for (const line of hunk.lines) {
+    for (let lineIndex = 0; lineIndex < hunk.lines.length; lineIndex += 1) {
+      const line = hunk.lines[lineIndex]!;
       if (line.op === ' ') {
         newBlock.push(result[position + oldOffset]!);
         oldOffset += 1;
       } else if (line.op === '-') {
         oldOffset += 1;
       } else {
+        const isFinalNoNewlineLine = hunk.newNoNewline && lineIndex === lastNewSideLine;
         const addCarriageReturn =
+          !isFinalNoNewlineLine &&
           !line.text.endsWith('\r') &&
           ((original !== null && crlfDominant) || (original === null && fp.crlf === true));
         newBlock.push(

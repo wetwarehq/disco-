@@ -108,6 +108,13 @@ describe('unified diff', () => {
     expect(applyFilePatch('old\n', removesNewline!)).toBe('new');
   });
 
+  it('does not append a carriage return to a final line without a newline', () => {
+    const [file] = parseUnifiedDiff(
+      '--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+B\n\\ No newline at end of file',
+    );
+    expect(applyFilePatch('a\r\nb', file!)).toBe('a\r\nB');
+  });
+
   it('rejects mismatched context', () => {
     const [file] = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-expected\n+new');
     expect(() => applyFilePatch('actual\n', file!)).toThrow('hunk 1 of file.txt does not apply');
