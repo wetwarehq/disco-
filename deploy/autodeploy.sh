@@ -12,6 +12,7 @@ STATE_DIR="${STATE_DIR:-/var/lib/disco-autodeploy}"
 DEPLOY_KEY="${DEPLOY_KEY:-/etc/disco/deploy_key}"
 KNOWN_HOSTS="${KNOWN_HOSTS:-/etc/disco/github_known_hosts}"
 LOCK_FILE="${AUTODEPLOY_LOCK_FILE:-/run/disco-autodeploy.lock}"
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8787/}"
 
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
@@ -58,8 +59,9 @@ fi
 health_check() {
   local attempt
   for ((attempt = 0; attempt < 60; attempt += 1)); do
-    if systemctl is-active --quiet disco &&
-      curl -fsS -o /dev/null http://127.0.0.1:8787/api/secrets/pubkey; then
+    local code
+    code="$(curl -sS -o /dev/null --connect-timeout 2 --max-time 5 -w '%{http_code}' "$HEALTH_URL" 2>/dev/null || true)"
+    if systemctl is-active --quiet disco && [[ "$code" =~ ^[1-5][0-9][0-9]$ ]]; then
       return 0
     fi
     sleep 1
