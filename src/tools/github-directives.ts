@@ -587,12 +587,23 @@ export async function executeGitHubDirectives(
           const total = lines.length;
           const start = d.offset ?? 1;
           const limit = d.limit ?? 250;
+          if (total > 0 && start > total) {
+            outputs.push(`**${d.repo}:${res.path}** offset ${start} is past the end (${total} lines) (<${res.url}>)`);
+            continue;
+          }
           const available = lines.slice(start - 1, Math.min(total, start - 1 + limit));
           const selected: string[] = [];
           let selectedChars = 0;
+          let cut = '';
           for (const line of available) {
             const nextChars = selectedChars + (selected.length ? 1 : 0) + line.length;
-            if (nextChars > 12_000) break;
+            if (nextChars > 12_000) {
+              if (selected.length === 0) {
+                selected.push(line.slice(0, 12_000));
+                cut = ` (line ${start} cut at 12,000 chars)`;
+              }
+              break;
+            }
             selected.push(line);
             selectedChars = nextChars;
           }
@@ -604,7 +615,7 @@ export async function executeGitHubDirectives(
           const fence = '`'.repeat(Math.max(3, longestBacktickRun + 1));
           const more = end < total ? `\n...(more: next offset ${end + 1})` : '';
           outputs.push(
-            `**${d.repo}:${res.path}** lines ${start}–${end} of ${total} (<${res.url}>)\n${fence}\n${selected.join('\n')}\n${fence}${more}`,
+            `**${d.repo}:${res.path}** lines ${start}–${end} of ${total}${cut} (<${res.url}>)\n${fence}\n${selected.join('\n')}\n${fence}${more}`,
           );
         }
       } else if (d.op === 'write-file') {

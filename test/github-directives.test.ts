@@ -684,6 +684,15 @@ describe('executeGitHubDirectives', () => {
     expect(capped.split('\n')[2]).toHaveLength(11_999);
     expect(capped).not.toContain('second');
 
+    const minified = await read(`${'m'.repeat(20_000)}\nnext`);
+    expect(minified).toContain('lines 1–1 of 2 (line 1 cut at 12,000 chars)');
+    expect(minified).toContain('...(more: next offset 2)');
+    expect(minified.split('\n')[2]).toHaveLength(12_000);
+
+    await expect(read('one\ntwo', { offset: 5 })).resolves.toBe(
+      '**owner/repo:file.ts** offset 5 is past the end (2 lines) (<https://github.com/owner/repo/blob/main/file.ts>)',
+    );
+
     const fenced = await read('text ``` code');
     expect(fenced).toContain('\n````\ntext ``` code\n````');
   });
