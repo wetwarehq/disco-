@@ -44,6 +44,8 @@ export type GitHubDirective =
       base?: string;
     }
   | { op: 'review-pr'; repo: string; number: number; event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT'; body?: string }
+  | { op: 'mark-ready'; repo: string; number: number }
+  | { op: 'apply-patch'; repo: string; patch: string; message: string; ref?: string }
   | {
       op: 'merge-pr';
       repo: string;
@@ -363,6 +365,24 @@ function parseSingleDirective(raw: unknown): GitHubDirective | null {
     };
   }
 
+  if (op === 'mark-ready' || op === 'ready' || op === 'mark-pr-ready') {
+    const repo = resolveRepo(raw);
+    const number = resolveNumber(raw);
+    if (!repo || !number) return null;
+    return { op: 'mark-ready', repo, number };
+  }
+
+  if (op === 'apply-patch' || op === 'patch') {
+    const repo = resolveRepo(raw);
+    const patch = typeof raw.patch === 'string' ? raw.patch : typeof raw.diff === 'string' ? raw.diff : undefined;
+    const message = asNonEmptyString(raw.message ?? raw.commitMessage);
+    if (!repo || patch === undefined || !patch.trim() || !message || patch.length > 400_000) return null;
+    const rawRef = asNonEmptyString(raw.ref ?? raw.branch);
+    const ref = rawRef !== undefined ? normalizeGitHubRef(rawRef) : undefined;
+    if (rawRef !== undefined && !ref) return null;
+    return { op: 'apply-patch', repo, patch, message, ...(ref ? { ref } : {}) };
+  }
+
   if (op === 'review-pr' || op === 'review') {
     const repo = resolveRepo(raw);
     const number = resolveNumber(raw);
@@ -439,6 +459,8 @@ export function formatGitHubTurnContext(repos?: string[]): string {
     '- `{"op":"create-pr","repo":"owner/name","title":"...","head":"branch","base":"main","body":"...","draft":false}`',
     '- `{"op":"update-pr","repo":"owner/name","number":106,"title":"...","body":"...","state":"closed","base":"main"}`',
     '- `{"op":"review-pr","repo":"owner/name","number":106,"event":"APPROVE|REQUEST_CHANGES|COMMENT","body":"..."}`',
+    '- `{"op":"mark-ready","repo":"owner/name","number":106}`',
+    '- `{"op":"apply-patch","repo":"owner/name","ref":"branch","patch":"...unified diff...","message":"commit msg"}`',
     '- `{"op":"merge-pr","repo":"owner/name","number":106,"method":"squash|merge|rebase"}`',
     '- `{"op":"search","kind":"issues|code|repos","query":"...","limit":10}`',
   ].join('\n');
@@ -674,6 +696,21 @@ export async function executeGitHubDirectives(
           ...(d.body ? { body: d.body } : {}),
         });
         outputs.push(`Submitted review (${r.state}) on **${d.repo}#${d.number}**: <${r.url}>`);
+      } else if (d.op === 'mark-ready') {
+        const p = await client.markReady(d.repo, d.number);
+        outputs.push(
+          p.draft
+            ? `GitHub left **${d.repo}#${p.number}** as draft: <${p.url}>`
+            : `Marked PR **${d.repo}#${p.number}** ready for review: <${p.url}>`,
+        );
+      } else if (d.op === 'apply-patch') {
+        const res = await client.applyPatch(d.repo, d.patch, {
+          message: d.message,
+          ...(d.ref ? { ref: d.ref } : {}),
+        });
+        outputs.push(
+          `Applied patch on **${d.repo}** \`${res.branch}\` (\`${res.commitSha.slice(0, 7)}\`, ${res.files.length} files): <${res.url}>`,
+        );
       } else if (d.op === 'merge-pr') {
         const m = await client.mergePr(d.repo, d.number, {
           ...(d.method ? { method: d.method } : {}),
