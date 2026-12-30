@@ -1,3 +1,5 @@
+import { defineBoundedLattice, type BridgedBoundedLattice } from '../lattice/algebra.js';
+
 export interface Rewrite {
   id: string;
   target: string;
@@ -93,3 +95,12 @@ export function candidate(invariants: Iterable<string>, rewrites: Iterable<Rewri
   }
   return value;
 }
+
+export const candidateLattice: BridgedBoundedLattice<Candidate> = defineBoundedLattice<Candidate>({
+  bot: () => bottom(),
+  top: () => top(),
+  join,
+  meet,
+  leq,
+  equals: eq,
+});

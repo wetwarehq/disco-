@@ -1,4 +1,5 @@
-import { hasseReduction, type HasseReductionResult, type JoinSemilattice, type LatticeValue } from '../lattice/core.js';
+import { hasseReduction, type HasseReductionResult, type LatticeValue } from '../lattice/core.js';
+import { defineBoundedLattice, type BridgedBoundedLattice } from '../lattice/algebra.js';
 import { blake3 } from '../ledger/blake3.js';
 import {
   emptyGraph,
@@ -76,10 +77,9 @@ function claimState(claims: Map<string, string>): ClaimLatticeState {
   return claims.size === 0 ? { kind: 'bot' } : { kind: 'value', claims };
 }
 
-export const memoryClaimLattice: JoinSemilattice<ClaimLatticeState> = {
+export const memoryClaimLattice: BridgedBoundedLattice<ClaimLatticeState> = defineBoundedLattice<ClaimLatticeState>({
   bot: () => ({ kind: 'bot' }),
   top: () => ({ kind: 'top' }),
-  isTop: (state) => state.kind === 'top',
   leq: (a, b) => b.kind === 'top' || a.kind === 'bot' ||
     (a.kind === 'value' && b.kind === 'value' && [...a.claims].every(([key, value]) => b.claims.get(key) === value)),
   join: (a, b) => {
@@ -93,7 +93,8 @@ export const memoryClaimLattice: JoinSemilattice<ClaimLatticeState> = {
     }
     return claimState(claims);
   },
-};
+  meet: (a, b) => meetMemoryClaims(a, b),
+});
 
 export function meetMemoryClaims(a: ClaimLatticeState, b: ClaimLatticeState): ClaimLatticeState {
   if (a.kind === 'top') return b;

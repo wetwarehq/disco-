@@ -1,4 +1,5 @@
 import type { JoinSemilattice } from './core.js';
+import { defineBoundedLattice, type BridgedBoundedLattice } from './algebra.js';
 import { fileOps, walkOps, type ModuleOp, type SymbolEntry } from './ir.js';
 
 interface AbstractionConfig {
@@ -16,16 +17,20 @@ export interface EffectLatticeValue {
 const ALL_EFFECT_TAGS: EffectTag[] = ['eval', 'exec', 'fs-write', 'network', 'secret', 'untrusted'];
 const DEFAULT_ABSTRACTION: AbstractionConfig = { generation: 0, symbolScopedFiles: [] };
 
-export const EffectLattice: JoinSemilattice<EffectLatticeValue> & {
-  bottom(): EffectLatticeValue;
-  equals(a: EffectLatticeValue, b: EffectLatticeValue): boolean;
-} = {
-  bot: (): EffectLatticeValue => ({ kind: 'bottom', tags: [] }),
-  bottom: (): EffectLatticeValue => EffectLattice.bot(),
-  top: (): EffectLatticeValue => ({ kind: 'top', tags: [...ALL_EFFECT_TAGS] }),
-  isTop: (value) => value.kind === 'top',
+function meetEffects(left: EffectLatticeValue, right: EffectLatticeValue): EffectLatticeValue {
+  if (left.kind === 'bottom' || right.kind === 'bottom') return EffectLattice.bot();
+  if (left.kind === 'top') return right.kind === 'top' ? EffectLattice.top() : right;
+  if (right.kind === 'top') return left;
+  const rightTags = new Set(right.tags);
+  const tags = ALL_EFFECT_TAGS.filter((tag) => left.tags.includes(tag) && rightTags.has(tag));
+  return tags.length === 0 ? EffectLattice.bot() : { kind: 'set', tags };
+}
+
+export const EffectLattice: BridgedBoundedLattice<EffectLatticeValue> = defineBoundedLattice<EffectLatticeValue>({
+  bot: () => ({ kind: 'bottom', tags: [] }),
+  top: () => ({ kind: 'top', tags: [...ALL_EFFECT_TAGS] }),
   leq: (a, b) => b.kind === 'top' || (a.kind !== 'top' && a.tags.every((tag) => b.tags.includes(tag))),
-  join(left: EffectLatticeValue, right: EffectLatticeValue): EffectLatticeValue {
+  join(left, right) {
     if (left.kind === 'top' || right.kind === 'top') return EffectLattice.top();
     if (left.kind === 'bottom') return right;
     if (right.kind === 'bottom') return left;
@@ -33,10 +38,11 @@ export const EffectLattice: JoinSemilattice<EffectLatticeValue> & {
     if (merged.length === ALL_EFFECT_TAGS.length) return EffectLattice.top();
     return { kind: 'set', tags: merged };
   },
-  equals(left: EffectLatticeValue, right: EffectLatticeValue) {
+  meet: meetEffects,
+  equals(left, right) {
     return EffectLattice.leq(left, right) && EffectLattice.leq(right, left);
   },
-};
+});
 
 export function effectValueFromTags(tags: Iterable<EffectTag>): EffectLatticeValue {
   const unique = [...new Set(tags)].sort() as EffectTag[];
