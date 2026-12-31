@@ -1473,7 +1473,9 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       : {}),
     ...(secrets ? { secrets } : {}),
     ...(activityKeys ? { activityKeys } : {}),
-    ...(hostService ? { activityHost: { host: hostService, rateLimit: new ActivityHostRateLimit() } } : {}),
+    ...(hostService && rt.appsToken
+      ? { activityHost: { host: hostService, rateLimit: new ActivityHostRateLimit(), token: rt.appsToken } }
+      : {}),
     hook: {
       token: rt.hookToken,
       research: researchRunner,

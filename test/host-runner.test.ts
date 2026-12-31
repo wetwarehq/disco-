@@ -250,6 +250,13 @@ describe('host runner', () => {
     });
   });
 
+  it('rejects and destroys connections with oversized requests', async () => {
+    await expect(sendLine(`${' '.repeat(64 * 1024 + 1)}\n`)).resolves.toEqual({
+      error: 'request too large',
+      code: 'bad_request',
+    });
+  });
+
   function credentialIdFromState(): string {
     const state = JSON.parse(readFileSync(statePath, 'utf8')) as { credentials: { id: string }[] };
     return state.credentials[0]!.id;

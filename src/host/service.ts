@@ -144,23 +144,23 @@ export class HostService {
 
     record.status = 'running';
     record.approvedBy = 'passkey';
+    const env: Record<string, string> = {};
+    for (const name of record.keys) {
+      const value = this.getEnv(name);
+      if (value === undefined) {
+        record.status = 'pending';
+        delete record.approvedBy;
+        throw new HostError(`Key ${name} is no longer set in the environment.`, 409);
+      }
+      env[name] = value;
+    }
     this.logger('host command approved', {
       id: record.id,
       command: record.command,
       keys: record.keys,
       approvedBy: 'passkey',
     });
-    const env: Record<string, string> = {};
-    let missingKey: string | undefined;
-    for (const name of record.keys) {
-      const value = this.getEnv(name);
-      if (value === undefined) {
-        missingKey = name;
-        break;
-      }
-      env[name] = value;
-    }
-    return this.complete(record, assertion, env, missingKey);
+    return this.complete(record, assertion, env);
   }
 
   deny(id: string, userId: string): HostRecord {
@@ -249,10 +249,8 @@ export class HostService {
     record: HostRecord,
     assertion: HostAssertion,
     env: Record<string, string>,
-    missingKey?: string,
   ): Promise<HostRecord> {
     try {
-      if (missingKey) throw new Error(`Key ${missingKey} is no longer set in the environment.`);
       record.result = await this.runner.run(
         {
           id: record.id,

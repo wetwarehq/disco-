@@ -12,6 +12,7 @@ import { hostEnrollmentChallenge, hostRequestChallenge } from '../src/host/chall
 import { HostService } from '../src/host/service.js';
 
 const USER = '123456789012345678';
+const TOKEN = 'activity-token';
 const RESULT = { code: 0, signal: null, timedOut: false, truncated: false, output: 'root output' };
 const ASSERTION = {
   credentialId: 'credential-id',
@@ -54,7 +55,13 @@ async function listen(activityHost?: ActivityHostDeps) {
 }
 
 function hostDeps(host: HostService): ActivityHostDeps {
-  return { host, rateLimit: new ActivityHostRateLimit() };
+  return { host, rateLimit: new ActivityHostRateLimit(), token: TOKEN };
+}
+
+function authorizedFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set('authorization', `Bearer ${TOKEN}`);
+  return fetch(input, { ...init, headers });
 }
 
 afterEach(async () => {
@@ -73,7 +80,7 @@ describe('Activity host endpoints', () => {
     const host = createHost(runner);
     const request = host.request('id', [], 'bot', '42');
     const url = await listen(hostDeps(host));
-    const view = await fetch(`${url}/activity/host/requests/${request.id}`);
+    const view = await authorizedFetch(`${url}/activity/host/requests/${request.id}`);
     expect(view.status).toBe(200);
     expect(await view.json()).toEqual({
       id: request.id,
@@ -86,7 +93,7 @@ describe('Activity host endpoints', () => {
       credentialIds: ['credential-id'],
     });
 
-    const approval = await fetch(`${url}/activity/host/requests/${request.id}/approve`, {
+    const approval = await authorizedFetch(`${url}/activity/host/requests/${request.id}/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(ASSERTION),
@@ -99,7 +106,7 @@ describe('Activity host endpoints', () => {
       ASSERTION,
     );
 
-    const reused = await fetch(`${url}/activity/host/requests/${request.id}/approve`, {
+    const reused = await authorizedFetch(`${url}/activity/host/requests/${request.id}/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(ASSERTION),
@@ -127,14 +134,14 @@ describe('Activity host endpoints', () => {
     const expired = expiringHost.request('true', [], 'bot');
     now = expired.expiresAt;
     const url = await listen(hostDeps(host));
-    const notFound = await fetch(`${url}/activity/host/requests/00000000-0000-4000-8000-000000000000/approve`, {
+    const notFound = await authorizedFetch(`${url}/activity/host/requests/00000000-0000-4000-8000-000000000000/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(ASSERTION),
     });
     expect(notFound.status).toBe(404);
 
-    const unauthorized = await fetch(`${url}/activity/host/requests/${request.id}/approve`, {
+    const unauthorized = await authorizedFetch(`${url}/activity/host/requests/${request.id}/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(ASSERTION),
@@ -143,7 +150,7 @@ describe('Activity host endpoints', () => {
     expect(host.get(request.id)?.status).toBe('pending');
 
     const expiredUrl = await listen(hostDeps(expiringHost));
-    const expiredResponse = await fetch(`${expiredUrl}/activity/host/requests/${expired.id}/approve`, {
+    const expiredResponse = await authorizedFetch(`${expiredUrl}/activity/host/requests/${expired.id}/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(ASSERTION),
@@ -160,7 +167,7 @@ describe('Activity host endpoints', () => {
     const host = createHost(runner);
     const token = host.issueEnrollToken(USER);
     const url = await listen(hostDeps(host));
-    const start = await fetch(`${url}/activity/host/enroll/start`, {
+    const start = await authorizedFetch(`${url}/activity/host/enroll/start`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ token }),
@@ -187,7 +194,7 @@ describe('Activity host endpoints', () => {
       authenticatorData: 'authenticator-data',
       challenge: 'attacker-challenge',
     };
-    const enrolled = await fetch(`${url}/activity/host/enroll`, {
+    const enrolled = await authorizedFetch(`${url}/activity/host/enroll`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ token, credential }),
@@ -202,7 +209,7 @@ describe('Activity host endpoints', () => {
 
   it('returns 404 without host configuration and caps JSON requests at 16 KiB', async () => {
     const withoutHost = await listen();
-    const unavailable = await fetch(`${withoutHost}/activity/host/enroll/start`, {
+    const unavailable = await authorizedFetch(`${withoutHost}/activity/host/enroll/start`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
@@ -215,11 +222,35 @@ describe('Activity host endpoints', () => {
       enroll: vi.fn(async () => []),
     });
     const withHost = await listen(hostDeps(host));
-    const oversized = await fetch(`${withHost}/activity/host/enroll/start`, {
+    const oversized = await authorizedFetch(`${withHost}/activity/host/enroll/start`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ token: 'x'.repeat(17 * 1024) }),
     });
     expect(oversized.status).toBe(413);
+  });
+
+  it('rejects missing and wrong bearer tokens before calling the host service or rate limiter', async () => {
+    const runner: HostRunner = {
+      status: vi.fn(async () => ['credential-id']),
+      run: vi.fn(async () => RESULT),
+      enroll: vi.fn(async () => []),
+    };
+    const host = createHost(runner);
+    const request = host.request('id', [], 'bot');
+    const get = vi.spyOn(host, 'get');
+    const rateLimit = new ActivityHostRateLimit();
+    const take = vi.spyOn(rateLimit, 'take');
+    const url = await listen({ host, rateLimit, token: TOKEN });
+
+    const missing = await fetch(`${url}/activity/host/requests/${request.id}`);
+    const wrong = await fetch(`${url}/activity/host/requests/${request.id}`, {
+      headers: { authorization: 'Bearer wrong-token' },
+    });
+    expect(missing.status).toBe(401);
+    expect(wrong.status).toBe(401);
+    expect(get).not.toHaveBeenCalled();
+    expect(runner.status).not.toHaveBeenCalled();
+    expect(take).not.toHaveBeenCalled();
   });
 });

@@ -84,6 +84,32 @@ describe('HostService', () => {
     expect(host.get(request.id)?.status).toBe('pending');
   });
 
+  it('restores a request to pending when a requested key disappears before approval', async () => {
+    let value: string | undefined = 'present';
+    const mockRunner = runner();
+    const host = new HostService([USER], {
+      getEnv: (name) => (name === KEY ? value : undefined),
+      runner: mockRunner,
+      log: () => {},
+    });
+    const request = host.request('echo "$TEST_API_KEY"', [KEY], 'bot');
+    value = undefined;
+
+    let error: unknown;
+    try {
+      host.approveWithPasskey(request.id, ASSERTION);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({
+      status: 409,
+      message: `Key ${KEY} is no longer set in the environment.`,
+    });
+    expect(host.get(request.id)).toMatchObject({ status: 'pending' });
+    expect(host.get(request.id)?.approvedBy).toBeUndefined();
+    expect(mockRunner.run).not.toHaveBeenCalled();
+  });
+
   it('claims approval synchronously so concurrent passkey approvals cannot run twice', async () => {
     let finish: ((result: HostResult) => void) | undefined;
     const mockRunner = runner({

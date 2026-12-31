@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { HostAssertion, HostCredential } from '../host/client.js';
 import { hostEnrollmentChallenge, hostRequestChallenge } from '../host/challenge.js';
 import { HostError, type HostService } from '../host/service.js';
-import { HttpError, readJson, sendJson } from './shared.js';
+import { authorized, HttpError, readJson, sendJson } from './shared.js';
 
 const MAX_HOST_BODY = 16 * 1024;
 const MAX_CLIENT_REQUESTS_PER_MINUTE = 60;
@@ -35,6 +35,7 @@ export class ActivityHostRateLimit {
 export interface ActivityHostDeps {
   host: HostService;
   rateLimit: ActivityHostRateLimit;
+  token: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -64,6 +65,10 @@ export async function handleActivityHostRequest(
 ): Promise<void> {
   if (!deps) {
     sendJson(res, 404, { error: 'not found' });
+    return;
+  }
+  if (!authorized(req, deps.token)) {
+    sendJson(res, 401, { error: 'unauthorized' });
     return;
   }
   if (!deps.rateLimit.take(clientAddress(req))) {

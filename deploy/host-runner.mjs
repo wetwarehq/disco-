@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 const DEFAULT_ORIGIN = 'https://apps.getwetware.xyz';
 const DEFAULT_RP_ID = 'apps.getwetware.xyz';
 const OUTPUT_LIMIT = 64 * 1024;
+const REQUEST_LIMIT = 64 * 1024;
 const TIMEOUT_MS = 600_000;
 const SUPPORTED_ALGS = new Set([-7, -8, -257]);
 const children = new Set();
@@ -495,8 +496,12 @@ function createRunner(options) {
   return { dispatch };
 }
 
-function send(socket, value) {
-  if (!socket.destroyed) socket.end(`${JSON.stringify(value)}\n`);
+function send(socket, value, destroy = false) {
+  if (!socket.destroyed) {
+    socket.end(`${JSON.stringify(value)}\n`, () => {
+      if (destroy) socket.destroy();
+    });
+  }
 }
 
 async function main(args = process.argv.slice(2)) {
@@ -515,13 +520,17 @@ async function main(args = process.argv.slice(2)) {
     socket.setEncoding('utf8');
     let input = '';
     let handled = false;
-    const respond = (value) => {
+    const respond = (value, destroy = false) => {
       if (handled) return;
       handled = true;
-      send(socket, value);
+      send(socket, value, destroy);
     };
     socket.on('data', (chunk) => {
       if (handled) return;
+      if (Buffer.byteLength(input, 'utf8') + Buffer.byteLength(chunk, 'utf8') > REQUEST_LIMIT) {
+        respond({ error: 'request too large', code: 'bad_request' }, true);
+        return;
+      }
       input += chunk;
       const newline = input.indexOf('\n');
       if (newline === -1) return;
