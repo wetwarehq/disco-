@@ -7,7 +7,6 @@ import { authorized, HttpError, readJson, sendJson } from './shared.js';
 
 const MAX_HOST_BODY = 16 * 1024;
 const MAX_CLIENT_REQUESTS_PER_MINUTE = 60;
-const MAX_TOTAL_REQUESTS_PER_MINUTE = 300;
 const RATE_WINDOW_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -18,15 +17,13 @@ export class ActivityHostRateLimit {
 
   take(client: string): boolean {
     const now = this.now();
-    let total = 0;
     for (const [key, times] of this.requests) {
       const live = times.filter((at) => now - at < RATE_WINDOW_MS);
       if (live.length > 0) this.requests.set(key, live);
       else this.requests.delete(key);
-      total += live.length;
     }
     const recent = this.requests.get(client) ?? [];
-    if (recent.length >= MAX_CLIENT_REQUESTS_PER_MINUTE || total >= MAX_TOTAL_REQUESTS_PER_MINUTE) return false;
+    if (recent.length >= MAX_CLIENT_REQUESTS_PER_MINUTE) return false;
     this.requests.set(client, [...recent, now]);
     return true;
   }

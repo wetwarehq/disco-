@@ -253,4 +253,15 @@ describe('Activity host endpoints', () => {
     expect(runner.status).not.toHaveBeenCalled();
     expect(take).not.toHaveBeenCalled();
   });
+
+  it('limits each client independently without a global request cap', () => {
+    const rateLimit = new ActivityHostRateLimit(() => 0);
+    for (let index = 0; index < 301; index += 1) {
+      expect(rateLimit.take(`client-${index}`)).toBe(true);
+    }
+    for (let index = 0; index < 60; index += 1) {
+      expect(rateLimit.take('repeated-client')).toBe(true);
+    }
+    expect(rateLimit.take('repeated-client')).toBe(false);
+  });
 });
