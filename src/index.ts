@@ -78,6 +78,7 @@ import {
 import { planLinearWrites } from './tools/linear-intent.js';
 import { LumaApiError, LumaClient, LumaResolveError } from './tools/luma.js';
 import { XClient } from './tools/x.js';
+import { executeHostDirectives, formatHostTurnContext, parseHostDirectives } from './host/directives.js';
 import { executeXDirectives, formatXTurnContext, parseXDirectives } from './tools/x-directives.js';
 import { GitHubClient } from './tools/github.js';
 import {
@@ -878,6 +879,7 @@ async function answerInner(
           }),
         ]
       : [];
+  const hostContext = hostAllowed(e) ? [formatHostTurnContext()] : [];
   if (isFrontend(r.task)) {
     const frontendResult = await withFrontendSandbox(rt, r.workdir, async ({ workPath, appDir }) => {
       let beforeHash: string | null = null;
@@ -982,6 +984,7 @@ async function answerInner(
     ...githubContext,
     ...discordContext,
     ...improveContext,
+    ...hostContext,
   ];
   const prompt = await gate.prompt(e, r, {
     delegate: opts.delegate,
@@ -1122,6 +1125,29 @@ async function applyImproveDirectives(
   return { visible: parsed.visible, outputs };
 }
 
+function hostAllowed(e: Envelope): boolean {
+  return Boolean(hostService && e.guildId && !e.ephemeral && e.userId !== 'http' && hostService.isAllowed(e.userId));
+}
+
+async function applyHostDirectives(text: string, e: Envelope): Promise<{ visible: string; outputs: string[] }> {
+  if (!hostService) return { visible: text, outputs: [] };
+  const parsed = parseHostDirectives(text);
+  if (!hostAllowed(e)) return { visible: parsed.visible, outputs: [] };
+  if (parsed.malformed > 0) log('host directive malformed', { bot: e.bot, count: parsed.malformed });
+  const outputs = await executeHostDirectives(
+    {
+      request: (channelId, command, keys) => bots.get(firstBotName)!.requestHost(channelId, command, keys),
+      status: (id) => {
+        const record = hostService.get(id);
+        return record?.channelId === (e.threadId ?? e.channelId) ? record : undefined;
+      },
+    },
+    parsed.directives,
+    { channelId: e.threadId ?? e.channelId, log: (msg, extra) => log(msg, { bot: e.bot, ...extra }) },
+  );
+  return { visible: parsed.visible, outputs };
+}
+
 async function run(job: Job): Promise<void> {
   const e = job.envelope;
   const bot = bots.get(e.bot)!;
@@ -1181,14 +1207,16 @@ async function run(job: Job): Promise<void> {
     const improveApplied = !isFrontend(r.task)
       ? await applyImproveDirectives(discordApplied.visible, e, bot)
       : { visible: discordApplied.visible, outputs: [] };
+    const hostApplied = await applyHostDirectives(improveApplied.visible, e);
     const visible = [
-      improveApplied.visible,
+      hostApplied.visible,
       ...eventOutputs,
       ...linearApplied.outputs,
       ...xApplied.outputs,
       ...githubApplied.outputs,
       ...discordApplied.outputs,
       ...improveApplied.outputs,
+      ...hostApplied.outputs,
     ]
       .filter(Boolean)
       .join('\n\n');
