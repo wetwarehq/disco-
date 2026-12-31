@@ -34,7 +34,7 @@ import { repoTools, withRepoCheckout } from './repo-tools.js';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 export const DEFAULT_RSI_RESEARCH_MODEL = 'openrouter/google/gemini-4-carbon';
-export const DEFAULT_RSI_ENGINEERING_MODEL = 'openrouter/x-ai/grok-4.7';
+export const DEFAULT_RSI_ENGINEERING_MODEL = 'openrouter/~moonshotai/kimi-latest';
 export const DEFAULT_IMPROVE_REPO = 'wetwarehq/disco-';
 const SPEC_LIMIT = 24_000;
 

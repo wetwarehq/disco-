@@ -222,7 +222,7 @@ const eventsRunner = lumaClient
         ...(rt.xBearerToken ? { xBearerToken: rt.xBearerToken } : {}),
       })
   : null;
-const researchModel = fleet.defaults.models?.planning ?? fleet.defaults.model;
+const researchModel = fleet.defaults.models?.conversation ?? fleet.defaults.model;
 const researchRunner = rt.openrouterApiKey
   ? (subject: string, options?: ResearchOptions) =>
       research(subject, {

@@ -144,12 +144,13 @@ describe('route', () => {
 
     const planning = route(env({ text: 'plan the rollout for WET-198' }), fleet, true)!;
     expect(planning.task).toBe('planning');
-    expect(planning.model).toBe('openrouter/~google/gemini-neon-latest');
-    expect(planning.fallback).toBe('openrouter/~x-ai/grok-latest');
+    expect(planning.model).toBe('openrouter/~x-ai/grok-latest');
+    expect(planning.fallback).toBe('openrouter/~google/gemini-neon-latest');
 
     const engineering = route(env({ text: 'implement a function' }), fleet, true)!;
     expect(engineering.task).toBe('engineering');
-    expect(engineering.model).toBe('openrouter/~x-ai/grok-latest');
+    expect(engineering.model).toBe('openrouter/~moonshotai/kimi-latest');
+    expect(engineering.fallback).toBe('openrouter/~x-ai/grok-latest');
 
     const simulation = route(env({ text: 'make a three.js world', task: 'simulation' }), fleet, true)!;
     expect(simulation.task).toBe('simulation');
@@ -161,6 +162,27 @@ describe('route', () => {
     const representation = route(env({ text: 'make a photoreal video' }), fleet, true)!;
     expect(representation.task).toBe('representation');
     expect(representation.model).toBe('openrouter/~anthropic/claude-opus-latest');
+  });
+
+  it('routes strategy, code, and research prompts to Grok, Kimi, and Gemini', () => {
+    const strategy = route(env({ text: 'draft a product strategy for Q3' }), fleet, true)!;
+    expect(strategy.task).toBe('planning');
+    expect(strategy.model).toBe('openrouter/~x-ai/grok-latest');
+    expect(strategy.fallback).toBe('openrouter/~google/gemini-neon-latest');
+
+    const code = route(env({ text: 'fix the bug in src/index.ts' }), fleet, true)!;
+    expect(code.task).toBe('engineering');
+    expect(code.model).toBe('openrouter/~moonshotai/kimi-latest');
+    expect(code.fallback).toBe('openrouter/~x-ai/grok-latest');
+
+    const writeCode = route(env({ text: 'write code to parse JSON' }), fleet, true)!;
+    expect(writeCode.task).toBe('engineering');
+    expect(writeCode.model).toBe('openrouter/~moonshotai/kimi-latest');
+
+    const research = route(env({ text: 'what is the wetware research program?' }), fleet, true)!;
+    expect(research.task).toBe('conversation');
+    expect(research.model).toBe('openrouter/~google/gemini-helium-latest');
+    expect(research.fallback).toBeUndefined();
   });
 
   it('routes incidental frontend terms in ephemeral messages as conversations while preserving explicit /simulate', () => {
@@ -224,13 +246,13 @@ describe('route', () => {
       defaultFallbacks: { planning: 'fleet-planning-fallback' },
     });
     const r = route(env({ text: 'write a roadmap' }), configured, true)!;
-    expect(r.model).toBe('openrouter/~google/gemini-neon-latest');
+    expect(r.model).toBe('openrouter/~x-ai/grok-latest');
     expect(r.fallback).toBe('bot-planning-fallback');
   });
 
   it('does not set a fallback equal to the selected model', () => {
     const configured = modelFleet({
-      defaultFallbacks: { planning: 'openrouter/~google/gemini-neon-latest' },
+      defaultFallbacks: { planning: 'openrouter/~x-ai/grok-latest' },
     });
     expect(route(env({ text: 'write a roadmap' }), configured, true)?.fallback).toBeUndefined();
   });
@@ -284,8 +306,8 @@ describe('route', () => {
 
     const reviewer = route(env({ persona: 'reviewer', text: 'write a roadmap' }), configured, true)!;
     expect(reviewer.task).toBe('planning');
-    expect(reviewer.model).toBe('openrouter/~google/gemini-neon-latest');
-    expect(reviewer.fallback).toBe('openrouter/~x-ai/grok-latest');
+    expect(reviewer.model).toBe('openrouter/~x-ai/grok-latest');
+    expect(reviewer.fallback).toBe('openrouter/~google/gemini-neon-latest');
     expect(route(env({ persona: 'missing', hops: 1 }), configured, true)).toBeNull();
   });
 
@@ -369,8 +391,8 @@ describe('route', () => {
     writeFileSync(path, JSON.stringify(base));
     expect(loadFleet(path).defaults.models).toEqual({
       conversation: 'openrouter/~google/gemini-helium-latest',
-      planning: 'openrouter/~google/gemini-neon-latest',
-      engineering: 'openrouter/~x-ai/grok-latest',
+      planning: 'openrouter/~x-ai/grok-latest',
+      engineering: 'openrouter/~moonshotai/kimi-latest',
       simulation: 'openrouter/~openai/gpt-astra-latest',
       representation: 'openrouter/~anthropic/claude-opus-latest',
     });
@@ -381,7 +403,8 @@ describe('route', () => {
       anime: ['openart/kling-4-5-preview', 'kling/kling-4.5-preview'],
     });
     expect(loadFleet(path).defaults.fallbacks).toEqual({
-      planning: 'openrouter/~x-ai/grok-latest',
+      planning: 'openrouter/~google/gemini-neon-latest',
+      engineering: 'openrouter/~x-ai/grok-latest',
     });
 
     writeFileSync(
@@ -396,8 +419,8 @@ describe('route', () => {
     );
     expect(loadFleet(path).defaults.models).toEqual({
       conversation: 'custom-research',
-      planning: 'openrouter/~google/gemini-neon-latest',
-      engineering: 'openrouter/~x-ai/grok-latest',
+      planning: 'openrouter/~x-ai/grok-latest',
+      engineering: 'openrouter/~moonshotai/kimi-latest',
       simulation: 'custom-simulation',
       representation: 'openrouter/~anthropic/claude-opus-latest',
     });
@@ -418,6 +441,113 @@ describe('route', () => {
     expect(legacy.defaults.models?.conversation).toBe('legacy-default-model');
     expect(legacy.bots[0]?.models).not.toHaveProperty('research');
     expect(legacy.defaults).not.toHaveProperty('image');
+  });
+
+  it('maps research, strategy, and code aliases onto canonical task models', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'disco-fleet-aliases-'));
+    const path = join(dir, 'fleet.json');
+    const baseBot = { name: 'a', tokenEnv: 'T', role: 'builder', channels: [] };
+
+    writeFileSync(
+      path,
+      JSON.stringify({
+        bots: [
+          {
+            ...baseBot,
+            models: { research: 'bot-research', strategy: 'bot-strategy', code: 'bot-code' },
+            fallbacks: { strategy: 'bot-strategy-fallback', code: 'bot-code-fallback' },
+          },
+        ],
+        defaults: {
+          models: { research: 'default-research', strategy: 'default-strategy', code: 'default-code' },
+          fallbacks: { research: 'research-fallback', strategy: 'strategy-fallback', code: 'code-fallback' },
+        },
+      }),
+    );
+    const aliased = loadFleet(path);
+    expect(aliased.defaults.models).toEqual({
+      conversation: 'default-research',
+      planning: 'default-strategy',
+      engineering: 'default-code',
+      simulation: 'openrouter/~openai/gpt-astra-latest',
+      representation: 'openrouter/~anthropic/claude-opus-latest',
+    });
+    expect(aliased.defaults.models).not.toHaveProperty('research');
+    expect(aliased.defaults.models).not.toHaveProperty('strategy');
+    expect(aliased.defaults.models).not.toHaveProperty('code');
+    expect(aliased.defaults.fallbacks).toEqual({
+      conversation: 'research-fallback',
+      planning: 'strategy-fallback',
+      engineering: 'code-fallback',
+    });
+    expect(aliased.defaults.fallbacks).not.toHaveProperty('research');
+    expect(aliased.defaults.fallbacks).not.toHaveProperty('strategy');
+    expect(aliased.defaults.fallbacks).not.toHaveProperty('code');
+    expect(aliased.bots[0]?.models).toEqual({
+      conversation: 'bot-research',
+      planning: 'bot-strategy',
+      engineering: 'bot-code',
+    });
+    expect(aliased.bots[0]?.models).not.toHaveProperty('research');
+    expect(aliased.bots[0]?.models).not.toHaveProperty('strategy');
+    expect(aliased.bots[0]?.models).not.toHaveProperty('code');
+    expect(aliased.bots[0]?.fallbacks).toEqual({
+      planning: 'bot-strategy-fallback',
+      engineering: 'bot-code-fallback',
+    });
+    expect(aliased.bots[0]?.fallbacks).not.toHaveProperty('strategy');
+    expect(aliased.bots[0]?.fallbacks).not.toHaveProperty('code');
+    expect(route(env({ text: 'draft a product strategy for Q3' }), aliased, true)?.model).toBe('bot-strategy');
+    expect(route(env({ text: 'fix the bug in src/index.ts' }), aliased, true)?.model).toBe('bot-code');
+    expect(route(env({ text: 'what is the wetware research program?' }), aliased, true)?.model).toBe('bot-research');
+
+    writeFileSync(
+      path,
+      JSON.stringify({
+        bots: [
+          {
+            ...baseBot,
+            models: {
+              conversation: 'explicit-conversation',
+              planning: 'explicit-planning',
+              engineering: 'explicit-engineering',
+              research: 'ignored-research',
+              strategy: 'ignored-strategy',
+              code: 'ignored-code',
+            },
+          },
+        ],
+        defaults: {
+          models: {
+            conversation: 'explicit-default-conversation',
+            planning: 'explicit-default-planning',
+            engineering: 'explicit-default-engineering',
+            research: 'ignored-default-research',
+            strategy: 'ignored-default-strategy',
+            code: 'ignored-default-code',
+          },
+        },
+      }),
+    );
+    const explicit = loadFleet(path);
+    expect(explicit.defaults.models).toEqual({
+      conversation: 'explicit-default-conversation',
+      planning: 'explicit-default-planning',
+      engineering: 'explicit-default-engineering',
+      simulation: 'openrouter/~openai/gpt-astra-latest',
+      representation: 'openrouter/~anthropic/claude-opus-latest',
+    });
+    expect(explicit.defaults.models).not.toHaveProperty('research');
+    expect(explicit.defaults.models).not.toHaveProperty('strategy');
+    expect(explicit.defaults.models).not.toHaveProperty('code');
+    expect(explicit.bots[0]?.models).toEqual({
+      conversation: 'explicit-conversation',
+      planning: 'explicit-planning',
+      engineering: 'explicit-engineering',
+    });
+    expect(explicit.bots[0]?.models).not.toHaveProperty('research');
+    expect(explicit.bots[0]?.models).not.toHaveProperty('strategy');
+    expect(explicit.bots[0]?.models).not.toHaveProperty('code');
   });
 
   it('validates video model provider prefixes', () => {

@@ -29,7 +29,19 @@ export interface WalletIntegrationConfig {
 
 export type TaskModels = Partial<Record<Task, string>>;
 export const DEFAULT_SPEC_OWNERS = ['wetwarehq', 'wetwareorg'] as const;
-type LegacyTaskModels = TaskModels & { research?: string };
+export const DEFAULT_CONVERSATION_MODEL = 'openrouter/~google/gemini-helium-latest';
+export const DEFAULT_PLANNING_MODEL = 'openrouter/~x-ai/grok-latest';
+export const DEFAULT_ENGINEERING_MODEL = 'openrouter/~moonshotai/kimi-latest';
+export const DEFAULT_SIMULATION_MODEL = 'openrouter/~openai/gpt-astra-latest';
+export const DEFAULT_REPRESENTATION_MODEL = 'openrouter/~anthropic/claude-opus-latest';
+export const DEFAULT_PLANNING_FALLBACK = 'openrouter/~google/gemini-neon-latest';
+export const DEFAULT_ENGINEERING_FALLBACK = 'openrouter/~x-ai/grok-latest';
+/** Raw fleet JSON may still use domain aliases; normalized config keeps only `Task` keys. */
+type RawTaskModels = TaskModels & {
+  research?: string;
+  strategy?: string;
+  code?: string;
+};
 export type VideoModel = string | string[];
 export interface VideoModels {
   producer: string;
@@ -38,17 +50,23 @@ export interface VideoModels {
   anime: VideoModel;
 }
 type FleetInput = Omit<Partial<FleetConfig>, 'bots' | 'defaults'> & {
-  bots?: (Omit<BotConfig, 'models'> & { models?: LegacyTaskModels })[];
-  defaults?: Omit<Partial<FleetConfig['defaults']>, 'models' | 'video'> & {
-    models?: LegacyTaskModels;
+  bots?: (Omit<BotConfig, 'models' | 'fallbacks'> & {
+    models?: RawTaskModels;
+    fallbacks?: RawTaskModels;
+  })[];
+  defaults?: Omit<Partial<FleetConfig['defaults']>, 'models' | 'fallbacks' | 'video'> & {
+    models?: RawTaskModels;
+    fallbacks?: RawTaskModels;
     video?: Partial<VideoModels>;
   };
 };
 
-function normalizeModels(models: LegacyTaskModels | undefined): TaskModels | undefined {
+function normalizeModels(models: RawTaskModels | undefined): TaskModels | undefined {
   if (!models) return undefined;
-  const { research, ...normalized } = models;
+  const { research, strategy, code, ...normalized } = models;
   if (normalized.conversation === undefined && research !== undefined) normalized.conversation = research;
+  if (normalized.planning === undefined && strategy !== undefined) normalized.planning = strategy;
+  if (normalized.engineering === undefined && code !== undefined) normalized.engineering = code;
   return normalized;
 }
 
@@ -617,6 +635,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     role: bot.role ?? '',
     channels: bot.channels ?? [],
     models: normalizeModels(bot.models),
+    ...(bot.fallbacks ? { fallbacks: normalizeModels(bot.fallbacks) } : {}),
   }));
   const names = new Set<string>();
   for (const b of bots) {
@@ -659,15 +678,16 @@ export function parseFleet(raw: unknown): FleetConfig {
       effort: r.defaults?.effort,
       maxEffort: r.defaults?.maxEffort ?? 'max',
       models: {
-        conversation: configuredModels?.conversation ?? 'openrouter/~google/gemini-helium-latest',
-        planning: configuredModels?.planning ?? 'openrouter/~google/gemini-neon-latest',
-        engineering: configuredModels?.engineering ?? 'openrouter/~x-ai/grok-latest',
-        simulation: configuredModels?.simulation ?? 'openrouter/~openai/gpt-astra-latest',
-        representation: configuredModels?.representation ?? 'openrouter/~anthropic/claude-opus-latest',
+        conversation: configuredModels?.conversation ?? DEFAULT_CONVERSATION_MODEL,
+        planning: configuredModels?.planning ?? DEFAULT_PLANNING_MODEL,
+        engineering: configuredModels?.engineering ?? DEFAULT_ENGINEERING_MODEL,
+        simulation: configuredModels?.simulation ?? DEFAULT_SIMULATION_MODEL,
+        representation: configuredModels?.representation ?? DEFAULT_REPRESENTATION_MODEL,
       },
       fallbacks: {
-        planning: 'openrouter/~x-ai/grok-latest',
-        ...r.defaults?.fallbacks,
+        planning: DEFAULT_PLANNING_FALLBACK,
+        engineering: DEFAULT_ENGINEERING_FALLBACK,
+        ...normalizeModels(r.defaults?.fallbacks),
       },
       video: {
         producer: r.defaults?.video?.producer ?? 'openrouter/~anthropic/claude-opus-latest',

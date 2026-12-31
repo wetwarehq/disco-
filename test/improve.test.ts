@@ -9,7 +9,7 @@ import { parseFleet, type FleetConfig } from '../src/fleet/config.js';
 import { compilePins } from '../src/lattice/core.js';
 import { handleHookRequest, type HookDeps } from '../src/http/hook.js';
 import { HttpError, sendJson } from '../src/http/shared.js';
-import { ImproveService, type ImproveIntrospectResult } from '../src/tools/improve.js';
+import { DEFAULT_RSI_ENGINEERING_MODEL, DEFAULT_RSI_RESEARCH_MODEL, ImproveService, type ImproveIntrospectResult } from '../src/tools/improve.js';
 import type { BuildRequest } from '../src/tools/build.js';
 import type { BackgroundRsiService } from '../src/tools/background-rsi.js';
 import type { RepoGitContext } from '../src/tools/repo-tools.js';
@@ -41,6 +41,11 @@ function makeBuildsStub(allowed: string[] = ['wetwarehq/disco-']) {
 }
 
 describe('ImproveService', () => {
+  it('keeps RSI research on Gemini and engineering on Kimi latest', () => {
+    expect(DEFAULT_RSI_RESEARCH_MODEL).toBe('openrouter/google/gemini-4-carbon');
+    expect(DEFAULT_RSI_ENGINEERING_MODEL).toBe('openrouter/~moonshotai/kimi-latest');
+  });
+
   it('loads fleet pins and rejects malformed rules', () => {
     const bots = [{ name: 'disco', tokenEnv: 'TOKEN', role: 'assistant' }];
     const pin = { id: 'no-read', source: 'human', description: 'Disable file reads', forbidTool: 'read' };
