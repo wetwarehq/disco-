@@ -5,23 +5,16 @@ import {
   ButtonStyle,
   ChannelType,
   Client,
-  ComponentType,
-  EmbedBuilder,
   Events,
   GatewayIntentBits,
   GuildMember,
   MessageFlags,
-  ModalBuilder,
   PermissionFlagsBits,
   Partials,
   ReactionType,
-  TextInputBuilder,
-  TextInputStyle,
   type ButtonInteraction,
-  type ButtonComponent,
   type ChatInputCommandInteraction,
   type Message,
-  type ModalSubmitInteraction,
   type Webhook,
 } from 'discord.js';
 import QRCode from 'qrcode';
@@ -34,7 +27,6 @@ import type {
 import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
-import { qualitativeChoiceLabel } from '../tools/roll-glossaries.js';
 import { ISSUE_ID, LinearResolveError, type IssueChanges, type LinearClient } from '../tools/linear.js';
 import {
   LinearOps,
@@ -67,15 +59,6 @@ import { HostError, type HostRecord, type HostService } from '../host/service.js
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, AnalyseRunOptions, AnalyseStage, PublishedNotebook } from '../tools/analyse.js';
-import {
-  parseRollHeading,
-  type RollAutopilotUpdate,
-  type RollBeat,
-  type RollClosing,
-  type RollStageTrace,
-  type RollStoryService,
-} from '../tools/roll-story.js';
-import { formatDirectorEmbedSummary } from '../tools/roll-director.js';
 import type { ParseResult } from '../tools/parse.js';
 import { capUtf8Text, contextFileName, parseFirstUrl, type ParsedTextResult } from '../tools/parse-run.js';
 import type { VideoInput, VideoOptionsResult, VideoResult, VideoStyle } from '../tools/video.js';
@@ -89,7 +72,6 @@ import { prettifyOutgoing } from './prettify.js';
 import {
   imageCommand,
   registerCommands,
-  rollStoryCommand,
   slashEnvelope,
   stripMentions,
   videoCommand,
@@ -122,19 +104,6 @@ const MAX_PAID_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEO_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEOS_IN_FLIGHT = 2;
 const linearWriteUsers = new Set<string>();
-
-export async function sendVoiceRollPayload(
-  sendText: () => Promise<unknown>,
-  say: () => Promise<unknown>,
-  onSendError: (error: unknown) => void,
-): Promise<void> {
-  try {
-    await sendText();
-  } catch (error) {
-    onSendError(error);
-  }
-  await say();
-}
 
 type VideoGuardBlock = { kind: 'user'; retryAfter: number } | { kind: 'fleet' };
 type VideoReply = (content: string, ephemeral?: boolean) => Promise<unknown>;
