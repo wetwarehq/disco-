@@ -34,10 +34,26 @@
         font-size: 1.25rem;
         text-decoration: none;
       }
+      #passkey-check {
+        position: fixed;
+        z-index: 1;
+        display: grid;
+        place-items: center;
+        right: calc(max(0.5rem, env(safe-area-inset-right)) + 52px);
+        bottom: max(0.5rem, env(safe-area-inset-bottom));
+        width: 44px;
+        height: 44px;
+        border: 0;
+        border-radius: 50%;
+        background: #2b2d31cc;
+        color: #fff;
+        font-size: 1.25rem;
+        cursor: pointer;
+      }
       #notice {
         position: fixed;
         z-index: 1;
-        right: calc(max(0.5rem, env(safe-area-inset-right)) + 52px);
+        right: calc(max(0.5rem, env(safe-area-inset-right)) + 104px);
         bottom: max(0.5rem, env(safe-area-inset-bottom));
         max-width: calc(100% - 5rem);
         box-sizing: border-box;
@@ -49,6 +65,60 @@
         font-size: 0.875rem;
       }
       #app { position: fixed; inset: 0; border: 0; width: 100%; height: 100%; }
+      #passkey-panel {
+        position: fixed;
+        z-index: 2;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        box-sizing: border-box;
+        padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+        background: #000b;
+        color: #fff;
+      }
+      #passkey-panel > div {
+        display: grid;
+        gap: 0.75rem;
+        box-sizing: border-box;
+        width: min(100%, 34rem);
+        max-height: calc(100dvh - 2rem);
+        overflow: auto;
+        padding: 1rem;
+        border: 1px solid #555;
+        border-radius: 16px;
+        background: #1e1f22;
+        box-shadow: 0 1rem 3rem #0008;
+      }
+      #passkey-panel h2, #passkey-panel p { margin: 0; }
+      #passkey-results {
+        box-sizing: border-box;
+        max-height: 42vh;
+        overflow: auto;
+        margin: 0;
+        padding: 0.75rem;
+        border-radius: 8px;
+        background: #111;
+        color: #e8e8e8;
+        font: 0.8125rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #passkey-actions { display: grid; gap: 0.5rem; }
+      #passkey-panel button {
+        min-height: 44px;
+        padding: 0.65rem 0.8rem;
+        border: 1px solid #555;
+        border-radius: 8px;
+        background: #2b2d31;
+        color: #fff;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      #passkey-panel button:focus-visible, #passkey-check:focus-visible {
+        outline: 2px solid #7db5ff;
+        outline-offset: 2px;
+      }
     </style>
     <script>window.DISCORD_CLIENT_ID = __DISCORD_CLIENT_ID__;</script>
     <script type="module" src="/shell.js"></script>
@@ -57,6 +127,20 @@
     <main id="status">Loading Activity…</main>
     <iframe id="app" title="Published app" allow="autoplay; fullscreen; camera; microphone; display-capture; clipboard-write; gamepad; xr-spatial-tracking; screen-wake-lock; accelerometer; gyroscope" allowfullscreen hidden></iframe>
     <a id="key" rel="noreferrer" aria-label="Add an agent key" title="Add an agent key" hidden>🔑</a>
+    <button id="passkey-check" type="button" aria-label="Passkey check" title="Passkey check" hidden>🔐</button>
     <p id="notice" role="status" aria-live="polite" hidden></p>
+    <section id="passkey-panel" role="dialog" aria-modal="true" aria-labelledby="passkey-title" hidden>
+      <div>
+        <h2 id="passkey-title">Passkey check</h2>
+        <pre id="passkey-results" aria-live="polite"></pre>
+        <p>Each try opens your device's passkey prompt for 3 seconds, then cancels it. Don't finish the prompt.</p>
+        <div id="passkey-actions">
+          <button id="passkey-sign-in-here" type="button">Try sign-in here</button>
+          <button id="passkey-sign-in-host" type="button">Try sign-in for host.getwetware.xyz</button>
+          <button id="passkey-setup-here" type="button">Try passkey setup here</button>
+        </div>
+        <button id="passkey-close" type="button">Close</button>
+      </div>
+    </section>
   </body>
 </html>
