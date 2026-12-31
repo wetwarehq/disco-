@@ -189,6 +189,8 @@ describe('piCommand', () => {
     const command = piCommand(runtime({ sandboxImage: image, sshxServer: 'https://sshx.test' }), input);
     const name = terminalBoxName(work, session);
     const expectedName = `disco-pi-${createHash('sha256').update(`${work}\0${session}`).digest('hex').slice(0, 12)}`;
+    const turnWrapper = command.args[command.args.indexOf('-c') + 1]!;
+    expect(turnWrapper).toMatch(/^echo \$\$ > \/tmp\/disco-turn-[0-9a-f-]{36}\.pid; exec pi "\$@"$/);
     const piArgs = [
       '--print',
       '--model',
@@ -223,7 +225,7 @@ describe('piCommand', () => {
       name,
       'sh',
       '-c',
-      'echo $$ > /tmp/disco-turn.pid; exec pi "$@"',
+      turnWrapper,
       'pi',
       ...piArgs,
     ]);
@@ -238,6 +240,61 @@ describe('piCommand', () => {
       expect(other.args.slice(0, 3)).toEqual(['run', '--rm', '-i']);
       expect(other.args).not.toContain('OPENROUTER_API_KEY=openrouter-key');
       expect(other.stop).toBeUndefined();
+    }
+  });
+
+  it('uses a unique PID file and stop target for each persistent turn', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'disco-pi-turn-stop-'));
+    const fakeDocker = join(directory, 'docker');
+    const callsPath = join(directory, 'calls');
+    const envPath = join(directory, 'env');
+    const originalPath = process.env.PATH;
+    const originalDockerHost = process.env.DOCKER_HOST;
+    writeFileSync(
+      fakeDocker,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${callsPath}'\nprintf '%s\\n' "$DOCKER_HOST" >> '${envPath}'\n`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${directory}${process.platform === 'win32' ? ';' : ':'}${originalPath ?? ''}`;
+    process.env.DOCKER_HOST = 'tcp://docker-stop.test:2376';
+    try {
+      const commands = [
+        piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ session: 'pid-first', terminal: true })),
+        piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ session: 'pid-second', terminal: true })),
+      ];
+      const pidFiles = commands.map((command) => {
+        const wrapper = command.args[command.args.indexOf('-c') + 1]!;
+        const match = wrapper.match(/\/tmp\/disco-turn-[0-9a-f-]{36}\.pid/);
+        if (!match) throw new Error('persistent turn wrapper has no unique PID file');
+        return match[0];
+      });
+
+      expect(pidFiles[0]).not.toBe(pidFiles[1]);
+      commands.forEach((command) => command.stop?.());
+
+      const deadline = Date.now() + 5_000;
+      let calls: string[] = [];
+      let stopEnvs: string[] = [];
+      while (Date.now() < deadline) {
+        calls = existsSync(callsPath) ? readFileSync(callsPath, 'utf8').trim().split('\n').filter(Boolean) : [];
+        stopEnvs = existsSync(envPath) ? readFileSync(envPath, 'utf8').trim().split('\n').filter(Boolean) : [];
+        if (calls.length >= 2 && stopEnvs.length >= 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+
+      expect(calls).toHaveLength(2);
+      expect(stopEnvs).toEqual(['tcp://docker-stop.test:2376', 'tcp://docker-stop.test:2376']);
+      for (const pidFile of pidFiles) {
+        expect(calls.some((call) => call.includes(`cat '${pidFile}'`) && call.includes(`rm -f '${pidFile}'`))).toBe(
+          true,
+        );
+      }
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      if (originalDockerHost === undefined) delete process.env.DOCKER_HOST;
+      else process.env.DOCKER_HOST = originalDockerHost;
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 

@@ -136,11 +136,17 @@ export async function ensureTerminalBox(
   }
 }
 
-function stopTerminalTurn(name: string, env: NodeJS.ProcessEnv): void {
+function stopTerminalTurn(name: string, pidFile: string, env: NodeJS.ProcessEnv): void {
   try {
     execFile(
       'docker',
-      ['exec', name, 'sh', '-c', 'kill -TERM "$(cat /tmp/disco-turn.pid)" 2>/dev/null'],
+      [
+        'exec',
+        name,
+        'sh',
+        '-c',
+        `kill -TERM "$(cat '${pidFile}' 2>/dev/null)" 2>/dev/null; rm -f '${pidFile}'`,
+      ],
       { timeout: 10_000, env },
       () => undefined,
     );
@@ -229,6 +235,7 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
   if (!inBox) return { cmd: rt.piBin, args: piArgs, env, cwd: work };
   if (run.terminal && !run.ephemeral) {
     const boxName = terminalBoxName(work, session);
+    const turnPidFile = `/tmp/disco-turn-${randomUUID()}.pid`;
     return {
       cmd: 'docker',
       args: [
@@ -246,13 +253,13 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
         boxName,
         'sh',
         '-c',
-        'echo $$ > /tmp/disco-turn.pid; exec pi "$@"',
+        `echo $$ > ${turnPidFile}; exec pi "$@"`,
         'pi',
         ...piArgs,
       ],
       env,
       cwd: work,
-      stop: () => stopTerminalTurn(boxName, env),
+      stop: () => stopTerminalTurn(boxName, turnPidFile, env),
     };
   }
   return {
