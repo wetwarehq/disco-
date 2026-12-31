@@ -35,10 +35,6 @@ export const COMMANDS = [
     .addSubcommand((subcommand) => subcommand.setName('join').setDescription('Join your current voice channel'))
     .addSubcommand((subcommand) => subcommand.setName('leave').setDescription('Leave the voice channel')),
   new SlashCommandBuilder()
-    .setName('roll')
-    .setDescription('Read a scene into a branching physics story')
-    .addStringOption((option) => option.setName('scene').setDescription('A scene for the physics engine').setRequired(true)),
-  new SlashCommandBuilder()
     .setName('video')
     .setDescription('Generate a short video from text')
     .addStringOption((option) => option.setName('prompt').setDescription('What should happen in the video?').setRequired(true))
@@ -387,12 +383,6 @@ export async function registerCommands(commands: {
 /** Drops Discord mention tokens and the punctuation that often follows them (`@disco, join`). */
 export function stripMentions(raw: string): string {
   return raw.replace(/<@[!&]?\d+>[\s,:;.!-]*/g, ' ').trim();
-}
-
-export function rollStoryCommand(rawContent: string): string | null {
-  const content = stripMentions(rawContent);
-  const match = /^roll(?!-images)\b\s*([\s\S]*)$/i.exec(content);
-  return match?.[1] ?? null;
 }
 
 export function videoCommand(rawContent: string): { text: string; style?: VideoStyle } | null {
