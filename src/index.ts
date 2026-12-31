@@ -103,9 +103,6 @@ import { investigate } from './tools/investigate.js';
 import { RubricRegistry, resolveTarget, scoreRubric, type RubricResult } from './tools/rubrics.js';
 import { makeVideo, makeVideos, type VideoInput } from './tools/video.js';
 import { parseUrl } from './tools/parse-run.js';
-import { RollStoryService, narrateRollFrame } from './tools/roll-story.js';
-import { requestRollStagings, repairRollStagingPhysics } from './tools/roll-staging.js';
-import { runWaterRoll, runWaterVocabulary, type WaterRollInput } from './tools/water-roll.js';
 import { RecurseService } from './tools/recurse.js';
 import {
   DEFAULT_RSI_ENGINEERING_MODEL,
@@ -294,20 +291,10 @@ const replySummarizer = rt.openrouterApiKey
       model: fleet.defaults.models?.conversation ?? fleet.defaults.model,
     })
   : null;
-const waterRollRunner = (input: WaterRollInput) => runWaterRoll(input, { waterPath: rt.waterPath });
 const rollConversationModel = (fleet.defaults.models?.conversation ?? fleet.defaults.model).replace(
   /^openrouter\//,
   '',
 );
-const rollNarrator = rt.openrouterApiKey
-  ? (events: Parameters<typeof narrateRollFrame>[0]) =>
-      narrateRollFrame(events, {
-        apiKey: rt.openrouterApiKey!,
-        model: rollConversationModel,
-      })
-  : async () => {
-      throw new Error('OPENROUTER_API_KEY is unavailable.');
-    };
 const rubricRegistry = linearClient
   ? new RubricRegistry({ linear: linearClient, issue: rt.rubricsIssue })
   : null;
@@ -617,37 +604,6 @@ const generateEmoteRunner = rt.openrouterApiKey
 
 const bots = new Map(
   fleet.bots.map((b) => {
-    const rollStory = new RollStoryService({
-      water: waterRollRunner,
-      narrate: rollNarrator,
-      ...(rt.openrouterApiKey
-        ? {
-            vocabulary: () => runWaterVocabulary({ waterPath: rt.waterPath }),
-            stage: (
-              concept: string,
-              vocabulary: Parameters<typeof requestRollStagings>[1],
-            ) =>
-              requestRollStagings(concept, vocabulary, {
-                apiKey: rt.openrouterApiKey!,
-                model: rollConversationModel,
-              }),
-            repair: (
-              concept: string,
-              staging: Parameters<typeof repairRollStagingPhysics>[1],
-              physics: string,
-              error: string,
-              unread: string[],
-              vocabulary: Parameters<typeof repairRollStagingPhysics>[5],
-              stagings: Parameters<typeof repairRollStagingPhysics>[6],
-            ) =>
-              repairRollStagingPhysics(concept, staging, physics, error, unread, vocabulary, stagings, {
-                apiKey: rt.openrouterApiKey!,
-                model: rollConversationModel,
-              }),
-            stagingModel: rollConversationModel,
-          }
-        : {}),
-    });
     const bot = new BotClient(
       b,
       (e, mentioned) => {
@@ -676,7 +632,6 @@ const bots = new Map(
       nameThreadRunner,
       b.name === firstBotName,
       parseUrl,
-      rollStory,
       queue,
       (e) => route(e, fleet, false) !== null,
       createPromptBook,
