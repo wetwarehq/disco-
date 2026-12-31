@@ -230,6 +230,8 @@ A chain of another family needs an adapter in `src/tools/wallet/chains.ts`. Paym
 
 `disco host run "command" --channel ID [--key NAME]...` posts a root host command request; it runs only after a user approves it with a WebAuthn passkey at the Activity site. `disco host status ID` shows its result. Configure `integrations.host` in `fleet.json`:
 
+Allowlisted users can also use `/host run command:<cmd> [keys:A_KEY,B_KEY]` to post the approval card and `/host status id:<id>` to show status; only users listed in `integrations.host.allowedUsers` can use these slash commands.
+
 ```json
 "host": {
   "allowedUsers": ["<discord id>"],

@@ -62,7 +62,8 @@ import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/w
 import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
 import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { AutoInvestService, InvestRequest } from '../tools/wallet/autoinvest/index.js';
-import type { HostRecord, HostService } from '../host/service.js';
+import { formatHostStatus } from '../host/directives.js';
+import { HostError, type HostRecord, type HostService } from '../host/service.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, AnalyseRunOptions, AnalyseStage, PublishedNotebook } from '../tools/analyse.js';
@@ -2796,6 +2797,63 @@ export class BotClient implements DiscordBridge {
     }
   }
 
+  private async handleHostCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const refuse = (content: string) =>
+      interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    if (!this.host) {
+      await refuse('Host commands are not enabled on this daemon.');
+      return;
+    }
+    if (!this.host.isAllowed(interaction.user.id)) {
+      await refuse('You are not allowed to request host commands.');
+      return;
+    }
+    if (interaction.guildId === null) {
+      await refuse('Host commands work in server channels only.');
+      return;
+    }
+
+    const sub = interaction.options.getSubcommand(true);
+    if (sub === 'run') {
+      const command = interaction.options.getString('command', true);
+      const keys = (interaction.options.getString('keys') ?? '')
+        .split(',')
+        .map((key) => key.trim())
+        .filter(Boolean);
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        const request = await this.requestHost(interaction.channelId, command, keys);
+        await interaction.editReply({
+          content: `Approval card posted (\`${request.id}\`). It runs only after passkey approval.`,
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        if (error instanceof HostError) {
+          await interaction.editReply({
+            content: `Host command refused: ${error.message}`,
+            allowedMentions: { parse: [] },
+          });
+          return;
+        }
+        await this.interactionError(interaction, error);
+      }
+      return;
+    }
+    if (sub === 'status') {
+      const id = interaction.options.getString('id', true);
+      const request = this.host.get(id);
+      if (!request || request.channelId !== interaction.channelId) {
+        await refuse(`Host request \`${id}\` was not found in this channel.`);
+        return;
+      }
+      await interaction.reply({
+        content: formatHostStatus(request),
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+    }
+  }
+
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {
     if (interaction.commandName === 'emote') {
       await this.handleEmoteCommand(interaction);
@@ -2870,6 +2928,10 @@ export class BotClient implements DiscordBridge {
     }
     if (interaction.commandName === 'wallet') {
       await this.handleWalletCommand(interaction);
+      return;
+    }
+    if (interaction.commandName === 'host') {
+      await this.handleHostCommand(interaction);
       return;
     }
 

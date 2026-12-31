@@ -1,8 +1,8 @@
-import { MessageFlags, type ButtonInteraction } from 'discord.js';
+import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
 import { BotClient } from '../src/discord/gateway.js';
 import type { HostAssertion, HostResult, HostRunner } from '../src/host/client.js';
-import { HostService, type HostRecord } from '../src/host/service.js';
+import { HostError, HostService, type HostRecord } from '../src/host/service.js';
 
 const USER = '100000000000000001';
 const BOT = '200000000000000002';
@@ -34,6 +34,7 @@ function gateway(host: HostService) {
     requestHost(channelId: string, command: string, keys: string[]): Promise<HostRecord>;
     editHostRequest(record: HostRecord): Promise<void>;
     handleHostButton(interaction: ButtonInteraction): Promise<void>;
+    handleChatInput(interaction: ChatInputCommandInteraction): Promise<void>;
   };
 }
 
@@ -46,6 +47,43 @@ function click(customId: string, userId = USER, guildId: string | null = '1') {
     update: vi.fn(async (_payload: Record<string, unknown>) => {}),
   };
   return { interaction, as: interaction as unknown as ButtonInteraction };
+}
+
+function slash(
+  subcommand: 'run' | 'status',
+  values: Record<string, string | null>,
+  userId = USER,
+  guildId: string | null = '1',
+  channelId = '42',
+) {
+  const interaction = {
+    commandName: 'host',
+    user: { id: userId },
+    guildId,
+    channelId,
+    options: {
+      getSubcommand: () => subcommand,
+      getString: (name: string) => values[name] ?? null,
+    },
+    reply: vi.fn(async (_payload: Record<string, unknown>) => {}),
+    deferReply: vi.fn(async (_payload: Record<string, unknown>) => {}),
+    editReply: vi.fn(async (_payload: Record<string, unknown>) => {}),
+  };
+  return { interaction, as: interaction as unknown as ChatInputCommandInteraction };
+}
+
+function sendableChannel(client: ReturnType<typeof gateway>, send: (payload: Record<string, unknown>) => Promise<{ id: string }>) {
+  client.client = {
+    user: { id: BOT },
+    channels: {
+      fetch: async () => ({
+        isSendable: () => true,
+        isDMBased: () => false,
+        send,
+        messages: { fetch: async () => ({ edit: async () => {} }) },
+      }),
+    },
+  };
 }
 
 function fakeRunner(runResult: HostResult): HostRunner {
@@ -168,5 +206,94 @@ describe('host command passkey cards', () => {
     );
     expect(host.get(pending.id)?.status).toBe('pending');
     expect(runner.run).not.toHaveBeenCalled();
+  });
+
+  it('posts an allowed /host run card with parsed keys and replies ephemerally', async () => {
+    const host = new HostService([USER], { getEnv: () => 'private-value', runner: fakeRunner({
+      code: 0,
+      signal: null,
+      timedOut: false,
+      truncated: false,
+      output: '',
+    }), log: () => {} });
+    const client = gateway(host);
+    const send = vi.fn(async () => ({ id: 'message-2' }));
+    sendableChannel(client, send);
+    const requestHost = vi.spyOn(client, 'requestHost');
+    const interaction = slash('run', { command: 'printf host', keys: ' TEST_API_KEY, ,SECOND_TOKEN ' });
+
+    await client.handleChatInput(interaction.as);
+
+    expect(requestHost).toHaveBeenCalledWith('42', 'printf host', ['TEST_API_KEY', 'SECOND_TOKEN']);
+    expect(send).toHaveBeenCalledOnce();
+    const request = await requestHost.mock.results[0]!.value;
+    expect(interaction.interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(interaction.interaction.editReply).toHaveBeenCalledWith({
+      content: `Approval card posted (\`${request.id}\`). It runs only after passkey approval.`,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('refuses /host run from a non-allowlisted user without posting a request', async () => {
+    const host = new HostService([USER], { log: () => {} });
+    const client = gateway(host);
+    const requestHost = vi.spyOn(client, 'requestHost');
+    const interaction = slash('run', { command: 'id', keys: null }, '999');
+
+    await client.handleChatInput(interaction.as);
+
+    expect(interaction.interaction.reply).toHaveBeenCalledWith({
+      content: 'You are not allowed to request host commands.',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(requestHost).not.toHaveBeenCalled();
+  });
+
+  it('shows HostError messages for /host run', async () => {
+    const host = new HostService([USER], { log: () => {} });
+    const client = gateway(host);
+    const requestHost = vi.spyOn(client, 'requestHost').mockRejectedValue(new HostError('Key TEST_API_KEY is unavailable.', 409));
+    const interaction = slash('run', { command: 'id', keys: null });
+
+    await client.handleChatInput(interaction.as);
+
+    expect(requestHost).toHaveBeenCalledWith('42', 'id', []);
+    expect(interaction.interaction.editReply).toHaveBeenCalledWith({
+      content: 'Host command refused: Key TEST_API_KEY is unavailable.',
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('hides /host status requests from other channels', async () => {
+    const host = new HostService([USER], { log: () => {} });
+    const request = host.request('uptime', [], BOT, '42');
+    const client = gateway(host);
+    const interaction = slash('status', { id: request.id }, USER, '1', '43');
+
+    await client.handleChatInput(interaction.as);
+
+    expect(interaction.interaction.reply).toHaveBeenCalledWith({
+      content: `Host request \`${request.id}\` was not found in this channel.`,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  it('returns formatted /host status in the request channel', async () => {
+    const host = new HostService([USER], { log: () => {} });
+    const request = host.request('uptime', [], BOT, '42');
+    request.status = 'done';
+    request.result = { code: 0, signal: null, timedOut: false, truncated: false, output: 'up 1 day' };
+    const client = gateway(host);
+    const interaction = slash('status', { id: request.id });
+
+    await client.handleChatInput(interaction.as);
+
+    expect(interaction.interaction.reply).toHaveBeenCalledWith({
+      content: `Host command \`${request.id}\`: done (exit code 0).\n\`\`\`text\nup 1 day\n\`\`\``,
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
   });
 });

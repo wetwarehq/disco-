@@ -248,6 +248,24 @@ export const COMMANDS = [
     .addSubcommand((sub) => sub.setName('status').setDescription('Show your linked wallet'))
     .addSubcommand((sub) => sub.setName('disconnect').setDescription('Unlink your wallet')),
   new SlashCommandBuilder()
+    .setName('host')
+    .setDescription('Run a root command on the Disco host after you approve it with your passkey')
+    .addSubcommand((sub) =>
+      sub
+        .setName('run')
+        .setDescription('Post an approval card for a host command; it runs only after passkey approval')
+        .addStringOption((o) =>
+          o.setName('command').setDescription('Exact shell command, any form').setRequired(true).setMaxLength(1500),
+        )
+        .addStringOption((o) => o.setName('keys').setDescription('Saved key names to pass, comma-separated').setMaxLength(500)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('status')
+        .setDescription('Show a host request result')
+        .addStringOption((o) => o.setName('id').setDescription('Request id').setRequired(true).setMaxLength(100)),
+    ),
+  new SlashCommandBuilder()
     .setName('events')
     .setDescription('Manage Luma events from natural language and people handles')
     .addStringOption((o) =>
