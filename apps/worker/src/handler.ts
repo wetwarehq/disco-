@@ -335,6 +335,8 @@ async function proxyKeys(request: Request, env: Env, pathname: string): Promise<
   });
   const session = request.headers.get('x-key-session');
   if (session !== null) headers.set('x-key-session', session);
+  const client = request.headers.get('cf-connecting-ip');
+  if (client !== null) headers.set('x-client-ip', client);
   const fetchImpl = env.UPSTREAM_FETCH ?? fetch;
   const upstream = await fetchImpl(new URL(pathname.replace('/api/', '/activity/'), env.DISCO_URL).toString(), {
     method: 'POST',

@@ -8,6 +8,7 @@ const DISCORD_API = 'https://discord.com/api/v10';
 const SESSION_TTL_MS = 5 * 60_000;
 const MAX_SESSIONS = 100;
 const MAX_LOGINS_PER_MINUTE = 20;
+const LOGIN_WINDOW_MS = 60_000;
 const MAX_CODE_BODY = 4 * 1024;
 const DISCORD_TIMEOUT_MS = 8_000;
 
@@ -17,15 +18,17 @@ const CREDENTIAL_VALUE = /^[\x21-\x7e]{1,4096}$/;
 
 export class KeySessions {
   private sessions = new Map<string, { userId: string; expiresAt: number }>();
-  private logins: number[] = [];
+  private logins = new Map<string, number[]>();
 
   constructor(private now: () => number = Date.now) {}
 
-  takeLoginSlot(): boolean {
+  /** Counted per client, so one caller cannot use up everyone's logins. */
+  takeLoginSlot(client: string): boolean {
     const now = this.now();
-    this.logins = this.logins.filter((at) => now - at < 60_000);
-    if (this.logins.length >= MAX_LOGINS_PER_MINUTE) return false;
-    this.logins.push(now);
+    for (const [key, times] of this.logins) if (now - times.at(-1)! >= LOGIN_WINDOW_MS) this.logins.delete(key);
+    const recent = (this.logins.get(client) ?? []).filter((at) => now - at < LOGIN_WINDOW_MS);
+    if (recent.length >= MAX_LOGINS_PER_MINUTE) return false;
+    this.logins.set(client, [...recent, now]);
     return true;
   }
 
@@ -113,7 +116,8 @@ export async function handleActivityKeysRequest(
       sendJson(res, 400, { error: 'invalid code' });
       return;
     }
-    if (!deps.sessions.takeLoginSlot()) {
+    const client = req.headers['x-client-ip'];
+    if (!deps.sessions.takeLoginSlot(typeof client === 'string' ? client : '')) {
       sendJson(res, 429, { error: 'too many logins' });
       return;
     }

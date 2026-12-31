@@ -504,7 +504,11 @@ describe('disco-apps worker', () => {
         }),
         env,
       );
-    const response = await post('/api/keys', '{"name":"A_KEY"}', { 'x-key-session': 's' });
+    const response = await post('/api/keys', '{"name":"A_KEY"}', {
+      'x-key-session': 's',
+      'cf-connecting-ip': '203.0.113.7',
+      'x-client-ip': 'spoofed',
+    });
     expect(response.headers.get('cache-control')).toBe('no-store');
     const [url, init] = upstream.mock.calls[0]!;
     expect(url).toBe('https://disco.test/activity/keys');
@@ -512,6 +516,7 @@ describe('disco-apps worker', () => {
       authorization: 'Bearer secret',
       'content-type': 'application/json',
       'x-key-session': 's',
+      'x-client-ip': '203.0.113.7',
     });
     await post('/api/keys/session', '{}');
     expect(upstream.mock.calls[1]![0]).toBe('https://disco.test/activity/keys/session');
