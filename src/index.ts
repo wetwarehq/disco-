@@ -334,7 +334,10 @@ const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 let updateHostCard: ((record: HostRecord) => Promise<void>) | undefined;
-const hostService = fleet.integrations?.host
+if (fleet.integrations?.host && !rt.appsToken) {
+  log('host commands disabled: APPS_PUBLISH_TOKEN is not set');
+}
+const hostService = fleet.integrations?.host && rt.appsToken
   ? new HostService(fleet.integrations.host.allowedUsers, {
       socket: fleet.integrations.host.socket,
       origin: fleet.integrations.host.passkey?.origin,
