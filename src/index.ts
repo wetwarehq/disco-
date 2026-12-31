@@ -1068,6 +1068,7 @@ async function applyLinearDirectives(
 async function applyXDirectives(
   text: string,
   e: Envelope,
+  signal?: AbortSignal,
 ): Promise<{ visible: string; outputs: string[] }> {
   if (!xClient || e.ephemeral || e.userId === 'http') return { visible: text, outputs: [] };
   const parsed = parseXDirectives(text);
@@ -1077,6 +1078,7 @@ async function applyXDirectives(
   if (parsed.directives.length === 0) return { visible: parsed.visible, outputs: [] };
   const outputs = await executeXDirectives(xClient, parsed.directives, {
     log: (msg, extra) => log(msg, { bot: e.bot, ...extra }),
+    signal,
   });
   return { visible: parsed.visible, outputs };
 }
@@ -1162,6 +1164,12 @@ async function applyHostDirectives(text: string, e: Envelope): Promise<{ visible
   return { visible: parsed.visible, outputs };
 }
 
+async function stopDeletedThreadAgents(threadId: string): Promise<number> {
+  if (rt.sandboxImage) return (await removeThreadBoxes(threadId)).length;
+  await stopThreadTerminals(resolve(rt.dataDir, 'sessions'), threadId);
+  return 0;
+}
+
 async function run(job: Job): Promise<void> {
   const e = job.envelope;
   const threadStop = new AbortController();
@@ -1182,9 +1190,19 @@ async function run(job: Job): Promise<void> {
   void bot.typing(targetChannel).catch(() => {});
   const telemeter = bot.createTelemeter(targetChannel, e.messageId);
   void telemeter.start({ emoji: '📖', verb: 'Reading' });
-  const failDeletedThreadRun = () => {
+  const failDeletedThreadRun = async () => {
     queue.fail(job.rowid, 'thread deleted');
     log('job stopped: thread deleted', { id: e.id, threadId: e.threadId });
+    if (!e.threadId) return;
+    try {
+      await stopDeletedThreadAgents(e.threadId);
+    } catch (error) {
+      log('thread deletion cleanup failed', {
+        threadId: e.threadId,
+        step: 'terminals',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
   try {
     const result = await answer(e, r, {
@@ -1193,7 +1211,7 @@ async function run(job: Job): Promise<void> {
       onStatus: (step) => telemeter.update(step),
     });
     if (threadStop.signal.aborted) {
-      failDeletedThreadRun();
+      await failDeletedThreadRun();
       return;
     }
     const parsed = !e.ephemeral && e.persona === undefined && r.bot.personas?.length
@@ -1234,7 +1252,7 @@ async function run(job: Job): Promise<void> {
       }
     }
     const linearApplied = await applyLinearDirectives(eventsParsed.visible, e);
-    const xApplied = await applyXDirectives(linearApplied.visible, e);
+    const xApplied = await applyXDirectives(linearApplied.visible, e, signal);
     const githubApplied = await applyGitHubDirectives(xApplied.visible, e);
     const discordApplied = await applyDiscordDirectives(githubApplied.visible, e, bot);
     const improveApplied = !isFrontend(r.task)
@@ -1407,7 +1425,7 @@ async function run(job: Job): Promise<void> {
   } catch (err) {
     clearInterval(typing);
     if (threadStop.signal.aborted) {
-      failDeletedThreadRun();
+      await failDeletedThreadRun();
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -1462,11 +1480,7 @@ async function stopDeletedThread(threadId: string): Promise<void> {
       logFailure('host commands', error);
     }
     try {
-      if (rt.sandboxImage) {
-        boxes = (await removeThreadBoxes(threadId)).length;
-      } else {
-        await stopThreadTerminals(resolve(rt.dataDir, 'sessions'), threadId);
-      }
+      boxes = await stopDeletedThreadAgents(threadId);
     } catch (error) {
       logFailure('terminals', error);
     }

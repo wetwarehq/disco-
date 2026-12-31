@@ -127,6 +127,17 @@ describe('parseXDirectives', () => {
 });
 
 describe('executeXDirectives', () => {
+  it('does not execute directives when the signal is already aborted', async () => {
+    const client = fakeClient();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      executeXDirectives(client, [{ op: 'post', text: 'hello world' }], { signal: controller.signal }),
+    ).resolves.toEqual([]);
+    expect(client.post).not.toHaveBeenCalled();
+  });
+
   it('executes post, delete, like, follow, dm, timeline, and surfaces XApiError', async () => {
     const client = fakeClient({
       deletePost: vi.fn(async () => {
