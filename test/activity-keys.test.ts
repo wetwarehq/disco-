@@ -68,6 +68,7 @@ async function harness(options: { userId?: string; exchangeOk?: boolean; now?: (
     server.close();
     rmSync(directory, { recursive: true, force: true });
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -146,6 +147,14 @@ describe('activity keys', () => {
     expect(second.status).toBe(409);
     expect(await second.json()).toEqual({ error: 'exists' });
     expect(open(h.keys.privateKey, 'EXA_API_KEY', h.records.get('EXA_API_KEY')!)).toBe('first');
+  });
+
+  it('refuses a name that the service environment already sets, even when empty', async () => {
+    vi.stubEnv('EXA_API_KEY', '');
+    const h = await harness();
+    const { session } = await h.login();
+    expect((await h.save(session, 'EXA_API_KEY', 'sk-test')).status).toBe(409);
+    expect(h.records.size).toBe(0);
   });
 
   it('limits logins', () => {

@@ -79,6 +79,8 @@ export interface StorePolicy {
   overwrite: boolean;
   allowName?: (name: string) => boolean;
   allowValue?: (value: string) => boolean;
+  /** Names already supplied outside the store, whose value would win at startup. */
+  shadowed?: (name: string) => boolean;
   /** Recorded in the log; never the value. */
   by?: string;
 }
@@ -129,7 +131,7 @@ export async function storeSealedRecord(
   }
   const overwrite = policy.overwrite && input.overwrite === true;
   const exists = policy.overwrite ? 'exists; pass overwrite: true' : 'exists';
-  if (!overwrite && (await secretExists(deps.openbao, name))) {
+  if (!overwrite && (policy.shadowed?.(name) || (await secretExists(deps.openbao, name)))) {
     sendJson(res, 409, { error: exists });
     return;
   }

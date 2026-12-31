@@ -148,6 +148,7 @@ export async function handleActivityKeysRequest(
     overwrite: false,
     allowName: (name) => CREDENTIAL_NAME.test(name),
     allowValue: (value) => CREDENTIAL_VALUE.test(value),
+    shadowed: (name) => process.env[name] !== undefined,
     by: userId,
   });
 }
