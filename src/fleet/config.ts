@@ -44,8 +44,6 @@ export interface HostPasskeyConfig {
 export interface HostIntegrationConfig {
   /** Discord user IDs that may approve host commands; nobody when empty. */
   allowedUsers: string[];
-  /** Unix socket for the privileged host runner. */
-  socket?: string;
   /** WebAuthn policy for host command approval. */
   passkey?: HostPasskeyConfig;
 }
@@ -524,12 +522,6 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.host.allowedUsers" must contain Discord user IDs (digits)');
   }
-  if (
-    hostIntegration?.socket !== undefined &&
-    (typeof hostIntegration.socket !== 'string' || !hostIntegration.socket.trim())
-  ) {
-    throw new Error('fleet: "integrations.host.socket" must be a non-empty string');
-  }
   const hostPasskey = hostIntegration?.passkey;
   if (hostPasskey !== undefined && (!hostPasskey || typeof hostPasskey !== 'object' || Array.isArray(hostPasskey))) {
     throw new Error('fleet: "integrations.host.passkey" must be an object');
@@ -686,7 +678,6 @@ export function parseFleet(raw: unknown): FleetConfig {
       ? {
           host: {
             allowedUsers: [...hostIntegration.allowedUsers],
-            socket: hostIntegration.socket?.trim() || '/run/disco-host/host.sock',
             passkey: { origin: hostOrigin.trim(), rpId: normalizedRpId },
           },
         }

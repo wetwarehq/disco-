@@ -207,18 +207,9 @@ describe('integrations.wallet', () => {
 describe('integrations.host', () => {
   const bots = [{ name: 'disco', tokenEnv: 'TOKEN' }];
 
-  it('validates allowedUsers and defaults the socket path', () => {
+  it('validates allowedUsers and defaults the passkey policy', () => {
     expect(parseFleet({ bots, integrations: { host: { allowedUsers: [USER] } } }).integrations?.host).toEqual({
       allowedUsers: [USER],
-      socket: '/run/disco-host/host.sock',
-      passkey: { origin: 'https://host.getwetware.xyz', rpId: 'host.getwetware.xyz' },
-    });
-    expect(
-      parseFleet({ bots, integrations: { host: { allowedUsers: [USER], socket: ' /tmp/host.sock ' } } }).integrations
-        ?.host,
-    ).toEqual({
-      allowedUsers: [USER],
-      socket: '/tmp/host.sock',
       passkey: { origin: 'https://host.getwetware.xyz', rpId: 'host.getwetware.xyz' },
     });
     expect(
@@ -229,7 +220,6 @@ describe('integrations.host', () => {
     ).toEqual({ origin: 'https://term.getwetware.xyz', rpId: 'getwetware.xyz' });
     expect(() => parseFleet({ bots, integrations: { host: { allowedUsers: ['mc'] } } })).toThrow('allowedUsers');
     expect(() => parseFleet({ bots, integrations: { host: {} } })).toThrow('allowedUsers');
-    expect(() => parseFleet({ bots, integrations: { host: { allowedUsers: [USER], socket: ' ' } } })).toThrow('socket');
     expect(() => parseFleet({ bots, integrations: { host: { allowedUsers: [USER], passkey: [] } } })).toThrow('passkey');
     expect(
       () => parseFleet({ bots, integrations: { host: { allowedUsers: [USER], passkey: { origin: 'http://apps.getwetware.xyz' } } } }),

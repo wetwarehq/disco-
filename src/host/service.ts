@@ -50,7 +50,6 @@ export class HostError extends Error {
 }
 
 export interface HostServiceOptions {
-  socket?: string;
   getEnv?: (name: string) => string | undefined;
   now?: () => number;
   runner?: HostRunner;
@@ -77,7 +76,7 @@ export class HostService {
     this.allowedUsers = new Set(allowedUsers);
     this.getEnv = options.getEnv ?? ((name) => process.env[name]);
     this.now = options.now ?? Date.now;
-    this.runner = options.runner ?? new HostClient(options.socket ?? DEFAULT_HOST_SOCKET);
+    this.runner = options.runner ?? new HostClient(DEFAULT_HOST_SOCKET);
     this.origin = options.origin ?? 'https://host.getwetware.xyz';
     this.rpId = options.rpId ?? 'host.getwetware.xyz';
     this.onFinished = options.onFinished;

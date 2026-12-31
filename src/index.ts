@@ -339,7 +339,6 @@ if (fleet.integrations?.host && !rt.appsToken) {
 }
 const hostService = fleet.integrations?.host && rt.appsToken
   ? new HostService(fleet.integrations.host.allowedUsers, {
-      socket: fleet.integrations.host.socket,
       origin: fleet.integrations.host.passkey?.origin,
       rpId: fleet.integrations.host.passkey?.rpId,
       onFinished: (record) => updateHostCard?.(record),
