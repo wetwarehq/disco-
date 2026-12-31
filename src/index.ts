@@ -1137,7 +1137,10 @@ async function applyHostDirectives(text: string, e: Envelope): Promise<{ visible
   const outputs = await executeHostDirectives(
     {
       request: (channelId, command, keys) => bots.get(firstBotName)!.requestHost(channelId, command, keys),
-      status: (id) => hostService.get(id),
+      status: (id) => {
+        const record = hostService.get(id);
+        return record?.channelId === (e.threadId ?? e.channelId) ? record : undefined;
+      },
     },
     parsed.directives,
     { channelId: e.threadId ?? e.channelId, log: (msg, extra) => log(msg, { bot: e.bot, ...extra }) },

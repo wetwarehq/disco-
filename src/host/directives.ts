@@ -29,11 +29,11 @@ export function formatHostTurnContext(): string {
   return [
     '# Host commands',
     'This user may request root shell commands on the machine Disco runs on. When they ask for one, emit a fenced `host` JSON block; Disco posts an approval card with the exact command, and it runs only after the user approves it with their passkey. Nothing runs when you emit the block, so never claim a command ran or invent its output.',
-    'Request only what the user asked for, one command per block entry, at most 1500 characters.',
+    'Use this only when the user asks you to do or check something on that machine (the host, server or box), in any wording; work out the command yourself. Never use it to answer questions that are not about that machine. Request only what was asked, one command per entry, at most 1500 characters.',
     'Supported operations:',
     '- `{"op":"run","command":"uptime"}`',
     '- `{"op":"run","command":"tailscale up --auth-key \\"$TAILSCALE_AUTH_KEY\\"","keys":["TAILSCALE_AUTH_KEY"]}` passes saved keys by name as environment variables; never write a key value in the command.',
-    '- `{"op":"status","id":"<request id>"}` reports a request\'s state, exit code and output.',
+    '- `{"op":"status","id":"<request id>"}` reports the state, exit code and output of a request made in this channel.',
     'Example:',
     '```host',
     '{"op":"run","command":"uptime"}',
