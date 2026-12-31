@@ -550,16 +550,24 @@ describe('disco-apps worker', () => {
       PUBLISH_TOKEN: 'secret',
       DISCO_URL: 'https://disco.test',
       DISCORD_CLIENT_ID: '42',
+      HOST_HOSTNAME: 'host.test',
       ASSETS: { fetch: assetFetch },
     } satisfies Env;
-    const response = await handle(new Request('https://apps.test/host/enroll'), env);
+    const response = await handle(new Request('https://host.test/host/enroll'), env);
     expect(await response.text()).toBe('<main>host approval</main>');
     expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
-    expect(assetFetch.mock.calls[0]![0]).toMatchObject({ url: 'https://apps.test/host' });
-    expect((await handle(new Request('https://apps.test/host/not-a-uuid'), env)).status).toBe(404);
-    expect((await handle(new Request('https://apps.test/api/host/not-a-route'), env)).status).toBe(404);
-    expect((await handle(new Request('https://apps.test/host/enroll', { method: 'POST' }), env)).status).toBe(405);
+    expect(assetFetch.mock.calls[0]![0]).toMatchObject({ url: 'https://host.test/host' });
+    expect((await handle(new Request('https://host.test/host/not-a-uuid'), env)).status).toBe(404);
+    expect((await handle(new Request('https://host.test/api/host/not-a-route'), env)).status).toBe(404);
+    expect((await handle(new Request('https://host.test/host/enroll', { method: 'POST' }), env)).status).toBe(405);
+    expect((await handle(new Request('https://host.test/'), env)).status).toBe(404);
+    expect((await handle(new Request('https://host.test/a/published-app'), env)).status).toBe(404);
+    expect((await handle(new Request('https://apps.test/host/enroll'), env)).status).toBe(404);
+    expect((await handle(new Request('https://apps.test/api/host/requests/123'), env)).status).toBe(404);
+
+    await handle(new Request('https://host.test/host.js'), env);
+    expect(assetFetch.mock.calls[1]![0]).toMatchObject({ url: 'https://host.test/host.js' });
   });
 
   it('proxies host passkey JSON and only forwards the trusted client IP', async () => {
@@ -569,12 +577,13 @@ describe('disco-apps worker', () => {
       PUBLISH_TOKEN: 'secret',
       DISCO_URL: 'https://disco.test',
       DISCORD_CLIENT_ID: '42',
+      HOST_HOSTNAME: 'host.test',
       UPSTREAM_FETCH: upstream,
     } satisfies Env;
     const id = '123e4567-e89b-42d3-a456-426614174000';
     const body = '{"credentialId":"proof"}';
     const response = await handle(
-      new Request(`https://apps.test/api/host/requests/${id}/approve`, {
+      new Request(`https://host.test/api/host/requests/${id}/approve`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -597,12 +606,12 @@ describe('disco-apps worker', () => {
       'x-client-ip': '203.0.113.7',
     });
 
-    const status = await handle(new Request(`https://apps.test/api/host/requests/${id}`), env);
+    const status = await handle(new Request(`https://host.test/api/host/requests/${id}`), env);
     expect(status.status).toBe(200);
     expect(upstream.mock.calls[1]![0]).toBe(`https://disco.test/activity/host/requests/${id}`);
     expect(upstream.mock.calls[1]![1]).toMatchObject({ method: 'GET' });
     const oversized = await handle(
-      new Request('https://apps.test/api/host/enroll', {
+      new Request('https://host.test/api/host/enroll', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: 'x'.repeat(17 * 1024),

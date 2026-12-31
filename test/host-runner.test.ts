@@ -11,8 +11,8 @@ import { hostEnrollmentApprovalChallenge, hostEnrollmentChallenge, hostRequestCh
 import { requestChallenge as runnerChallenge } from '../deploy/host-runner.mjs';
 
 const runnerPath = fileURLToPath(new URL('../deploy/host-runner.mjs', import.meta.url));
-const ORIGIN = 'https://apps.test';
-const RP_ID = 'apps.test';
+const ORIGIN = 'https://host.test';
+const RP_ID = 'host.test';
 const ES_ALG = -7;
 const ED_ALG = -8;
 const RSA_ALG = -257;

@@ -233,7 +233,7 @@ A chain of another family needs an adapter in `src/tools/wallet/chains.ts`. Paym
 ```json
 "host": {
   "allowedUsers": ["<discord id>"],
-  "passkey": { "origin": "https://apps.getwetware.xyz", "rpId": "apps.getwetware.xyz" }
+  "passkey": { "origin": "https://host.getwetware.xyz", "rpId": "host.getwetware.xyz" }
 }
 ```
 

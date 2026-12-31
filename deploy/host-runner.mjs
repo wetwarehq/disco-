@@ -17,8 +17,8 @@ import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const DEFAULT_ORIGIN = 'https://apps.getwetware.xyz';
-const DEFAULT_RP_ID = 'apps.getwetware.xyz';
+const DEFAULT_ORIGIN = 'https://host.getwetware.xyz';
+const DEFAULT_RP_ID = 'host.getwetware.xyz';
 const OUTPUT_LIMIT = 64 * 1024;
 const REQUEST_LIMIT = 64 * 1024;
 const TIMEOUT_MS = 600_000;

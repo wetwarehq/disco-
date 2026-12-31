@@ -29,8 +29,8 @@ function createHost(runner: HostRunner) {
   return new HostService([USER], {
     runner,
     getEnv: () => undefined,
-    origin: 'https://apps.test',
-    rpId: 'apps.test',
+    origin: 'https://host.test',
+    rpId: 'host.test',
     log: () => {},
   });
 }
@@ -89,7 +89,7 @@ describe('Activity host endpoints', () => {
       status: 'pending',
       expiresAt: request.expiresAt,
       challenge: hostRequestChallenge(request),
-      rpId: 'apps.test',
+      rpId: 'host.test',
       credentialIds: ['credential-id'],
     });
 
@@ -180,7 +180,7 @@ describe('Activity host endpoints', () => {
     };
     expect(start.status).toBe(200);
     expect(startValue).toMatchObject({
-      rpId: 'apps.test',
+      rpId: 'host.test',
       challenge: hostEnrollmentChallenge(token),
       credentialIds: [],
       user: { name: 'disco host' },

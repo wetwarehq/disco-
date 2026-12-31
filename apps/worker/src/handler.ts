@@ -38,6 +38,7 @@ export interface Env {
   PUBLISH_TOKEN: string;
   DISCO_URL: string;
   DISCORD_CLIENT_ID: string;
+  HOST_HOSTNAME?: string;
   ENSEMBLE_UPSTREAM_URL?: string;
   ASSETS?: Fetcher;
   NOTEBOOK_ROOMS?: NotebookRoomNamespaceLike;
@@ -449,6 +450,11 @@ async function serveHostPage(request: Request, env: Env): Promise<Response> {
   });
 }
 
+async function serveStaticAsset(request: Request, env: Env, pathname: string): Promise<Response> {
+  if (!env.ASSETS) return json({ error: 'asset unavailable' }, 500);
+  return env.ASSETS.fetch(new Request(new URL(pathname, request.url), request));
+}
+
 async function serveShell(request: Request, env: Env): Promise<Response> {
   if (!env.ASSETS) return json({ error: 'shell unavailable' }, 500);
   const asset = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
@@ -538,6 +544,13 @@ async function proxyEnsemble(request: Request, env: Env, url: URL): Promise<Resp
 export async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
+  const isHostHostname = env.HOST_HOSTNAME !== undefined && url.hostname === env.HOST_HOSTNAME.toLowerCase();
+  const isHostPage =
+    pathname === '/host/enroll' ||
+    /^\/host\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(pathname);
+  const isHostRoute = pathname === '/host' || pathname.startsWith('/host/') || pathname.startsWith('/api/host/');
+  const isHostSurface = isHostPage || pathname.startsWith('/api/host/') || pathname === '/host.js' || pathname === '/key.css';
+  if (isHostHostname ? !isHostSurface : isHostRoute) return json({ error: 'not found' }, 404);
   try {
     let response: Response;
     if (ENSEMBLE_PROXY_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
@@ -551,6 +564,11 @@ export async function handle(request: Request, env: Env): Promise<Response> {
       response =
         request.method === 'GET' || request.method === 'HEAD'
           ? await serveKeyPage(request, env)
+          : methodNotAllowed('GET, HEAD');
+    } else if (pathname === '/host.js' || pathname === '/key.css') {
+      response =
+        request.method === 'GET' || request.method === 'HEAD'
+          ? await serveStaticAsset(request, env, pathname)
           : methodNotAllowed('GET, HEAD');
     } else if (
       pathname === '/host/enroll' ||

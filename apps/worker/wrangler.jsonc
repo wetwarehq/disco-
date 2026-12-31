@@ -8,6 +8,10 @@
     {
       "pattern": "apps.getwetware.xyz",
       "custom_domain": true
+    },
+    {
+      "pattern": "host.getwetware.xyz",
+      "custom_domain": true
     }
   ],
   "r2_buckets": [
@@ -33,6 +37,7 @@
   "vars": {
     "DISCO_URL": "https://disco.getwetware.xyz",
     "DISCORD_CLIENT_ID": "1585972355900121212",
+    "HOST_HOSTNAME": "host.getwetware.xyz",
     "ENSEMBLE_UPSTREAM_URL": "https://disco.getwetware.xyz"
   },
   "secrets": {
@@ -41,7 +46,7 @@
   "assets": {
     "directory": "./assets",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/key", "/key.html"]
+    "run_worker_first": ["/", "/key", "/key.html", "/key.css", "/host/*", "/api/host/*", "/host.js"]
   },
   "observability": {
     "enabled": true,

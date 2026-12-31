@@ -211,7 +211,7 @@ describe('integrations.host', () => {
     expect(parseFleet({ bots, integrations: { host: { allowedUsers: [USER] } } }).integrations?.host).toEqual({
       allowedUsers: [USER],
       socket: '/run/disco-host/host.sock',
-      passkey: { origin: 'https://apps.getwetware.xyz', rpId: 'apps.getwetware.xyz' },
+      passkey: { origin: 'https://host.getwetware.xyz', rpId: 'host.getwetware.xyz' },
     });
     expect(
       parseFleet({ bots, integrations: { host: { allowedUsers: [USER], socket: ' /tmp/host.sock ' } } }).integrations
@@ -219,7 +219,7 @@ describe('integrations.host', () => {
     ).toEqual({
       allowedUsers: [USER],
       socket: '/tmp/host.sock',
-      passkey: { origin: 'https://apps.getwetware.xyz', rpId: 'apps.getwetware.xyz' },
+      passkey: { origin: 'https://host.getwetware.xyz', rpId: 'host.getwetware.xyz' },
     });
     expect(
       parseFleet({

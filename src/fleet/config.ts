@@ -534,7 +534,7 @@ export function parseFleet(raw: unknown): FleetConfig {
   if (hostPasskey !== undefined && (!hostPasskey || typeof hostPasskey !== 'object' || Array.isArray(hostPasskey))) {
     throw new Error('fleet: "integrations.host.passkey" must be an object');
   }
-  const hostOrigin = hostPasskey?.origin ?? 'https://apps.getwetware.xyz';
+  const hostOrigin = hostPasskey?.origin ?? 'https://host.getwetware.xyz';
   let hostOriginUrl: URL;
   try {
     if (typeof hostOrigin !== 'string' || !hostOrigin.trim()) throw new Error('invalid origin');
@@ -545,7 +545,7 @@ export function parseFleet(raw: unknown): FleetConfig {
   if (hostOriginUrl.protocol !== 'https:' || hostOriginUrl.origin !== hostOrigin.trim()) {
     throw new Error('fleet: "integrations.host.passkey.origin" must be an HTTPS origin');
   }
-  const hostRpId = hostPasskey?.rpId ?? 'apps.getwetware.xyz';
+  const hostRpId = hostPasskey?.rpId ?? 'host.getwetware.xyz';
   const normalizedRpId = typeof hostRpId === 'string' ? hostRpId.trim().toLowerCase() : '';
   if (
     !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(

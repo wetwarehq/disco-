@@ -78,8 +78,8 @@ export class HostService {
     this.getEnv = options.getEnv ?? ((name) => process.env[name]);
     this.now = options.now ?? Date.now;
     this.runner = options.runner ?? new HostClient(options.socket ?? DEFAULT_HOST_SOCKET);
-    this.origin = options.origin ?? 'https://apps.getwetware.xyz';
-    this.rpId = options.rpId ?? 'apps.getwetware.xyz';
+    this.origin = options.origin ?? 'https://host.getwetware.xyz';
+    this.rpId = options.rpId ?? 'host.getwetware.xyz';
     this.onFinished = options.onFinished;
     this.logger =
       options.log ??
