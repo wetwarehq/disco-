@@ -108,11 +108,19 @@ export async function ensureTerminalBox(
   if (!rt.sandboxImage) throw new Error('sandbox image is required for a terminal container');
   const options = { encoding: 'utf8' as const, maxBuffer: 1024 * 1024, timeout: 10_000 };
   const existing = await inspectTerminalBox(name, execFileImpl);
-  const imageResult = await execFileImpl(
-    'docker',
-    ['image', 'inspect', '-f', '{{.Id}}', rt.sandboxImage],
-    options,
-  );
+  const imageArgs = ['image', 'inspect', '-f', '{{.Id}}', rt.sandboxImage];
+  let imageResult: { stdout: string; stderr: string };
+  try {
+    imageResult = await execFileImpl('docker', imageArgs, options);
+  } catch (error) {
+    if (!/no such (?:image|object)/i.test(execErrorText(error))) throw error;
+    await execFileImpl(
+      'docker',
+      ['pull', rt.sandboxImage],
+      { ...options, maxBuffer: 10 * 1024 * 1024, timeout: 10 * 60_000 },
+    );
+    imageResult = await execFileImpl('docker', imageArgs, options);
+  }
   const imageId = imageResult.stdout.trim();
   if (!imageId) throw new Error('docker image inspect returned an empty image id');
   if (existing?.running && existing.imageId === imageId) return;

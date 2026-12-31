@@ -61,11 +61,12 @@ const run = (over: Partial<AgentRun> = {}): AgentRun => ({
 
 type DockerResult = { stdout: string; stderr: string };
 type DockerExec = NonNullable<Parameters<typeof ensureTerminalBox>[4]>;
+type DockerExecOptions = Parameters<DockerExec>[2];
 
-function dockerExecFake(handler: (args: string[]) => Promise<DockerResult>): DockerExec {
-  return (async (file, args) => {
+function dockerExecFake(handler: (args: string[], options: DockerExecOptions) => Promise<DockerResult>): DockerExec {
+  return (async (file, args, options) => {
     if (file !== 'docker') throw new Error(`unexpected executable: ${file}`);
-    return handler(args);
+    return handler(args, options);
   }) as DockerExec;
 }
 
@@ -261,6 +262,39 @@ describe('piCommand', () => {
     ]);
     expect(JSON.stringify(calls[2])).not.toContain('OPENROUTER_API_KEY');
     expect(JSON.stringify(calls[2])).not.toContain('secret-key');
+  });
+
+  it('pulls an uncached sandbox image before creating a persistent terminal container', async () => {
+    const image = 'disco-pi:test';
+    const imageId = 'sha256:pulled';
+    const name = terminalBoxName('/work', '/session');
+    const calls: { args: string[]; options: DockerExecOptions }[] = [];
+    let imageInspections = 0;
+    const fake = dockerExecFake(async (args, options) => {
+      calls.push({ args, options });
+      if (args[0] === 'inspect') {
+        throw Object.assign(new Error('container inspect failed'), { stderr: `Error: No such object: ${name}` });
+      }
+      if (args[0] === 'image') {
+        imageInspections += 1;
+        if (imageInspections === 1) {
+          throw Object.assign(new Error('image inspect failed'), { stderr: `Error: No such image: ${image}` });
+        }
+        return { stdout: `${imageId}\n`, stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    await ensureTerminalBox(runtime({ sandboxImage: image }), name, '/work', '/session', fake);
+
+    expect(calls.map(({ args }) => args)).toEqual([
+      ['inspect', '-f', '{{.Image}} {{.State.Running}}', name],
+      ['image', 'inspect', '-f', '{{.Id}}', image],
+      ['pull', image],
+      ['image', 'inspect', '-f', '{{.Id}}', image],
+      expectedCreateArgs(image, name, '/work', '/session'),
+    ]);
+    expect(calls[2]?.options.timeout).toBe(10 * 60_000);
   });
 
   it('reuses a running persistent terminal container with the current image', async () => {
