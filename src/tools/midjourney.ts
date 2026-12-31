@@ -1,7 +1,30 @@
 import type { VideoStyle } from './video.js';
-import { clampMidjourneyDials, type MidjourneyDials } from './roll-glossaries.js';
 
-export type { MidjourneyDials };
+export interface MidjourneyDials {
+  readonly stylize?: number;
+  readonly chaos?: number;
+  readonly weird?: number;
+}
+
+const DIAL_BOUNDS = { stylize: [50, 750], chaos: [0, 40], weird: [0, 250] } as const;
+
+function clampInt(value: number | undefined, min: number, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+/** Clamp and round Midjourney quantitative flags against documented bounds. */
+export function clampMidjourneyDials(dials?: MidjourneyDials): MidjourneyDials {
+  if (!dials) return {};
+  const stylize = clampInt(dials.stylize, DIAL_BOUNDS.stylize[0], DIAL_BOUNDS.stylize[1]);
+  const chaos = clampInt(dials.chaos, DIAL_BOUNDS.chaos[0], DIAL_BOUNDS.chaos[1]);
+  const weird = clampInt(dials.weird, DIAL_BOUNDS.weird[0], DIAL_BOUNDS.weird[1]);
+  return {
+    ...(stylize !== undefined ? { stylize } : {}),
+    ...(chaos !== undefined ? { chaos } : {}),
+    ...(weird !== undefined ? { weird } : {}),
+  };
+}
 
 /** Source: https://docs.midjourney.com/hc/en-us/articles/32859204029709-Parameter-List (checked 2026-12-28). */
 export const MIDJOURNEY_DOCS_CHECKED = '2026-12-28';
