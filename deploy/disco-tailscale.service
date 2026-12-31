@@ -1,0 +1,16 @@
+[Unit]
+Description=disco Tailscale host join (optional; no-op unless TAILSCALE_AUTH_KEY is set)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# tailscale.env (preferred, root-only) wins over the shared daemon env file.
+EnvironmentFile=-/etc/disco/env
+EnvironmentFile=-/etc/disco/tailscale.env
+# Invoked via bash so the unit does not depend on the git exec bit.
+ExecStart=/bin/bash /opt/disco/deploy/tailscale-up.sh
+
+[Install]
+WantedBy=multi-user.target
