@@ -26,13 +26,15 @@ function gateway(host: HostService) {
           isDMBased: () => boolean;
           send: (payload: Record<string, unknown>) => Promise<{ id: string }>;
           messages: {
-            fetch: (messageId: string) => Promise<{ edit: (payload: Record<string, unknown>) => Promise<void> }>;
+            fetch: (
+              messageId: string,
+            ) => Promise<{ author: { id: string }; edit: (payload: Record<string, unknown>) => Promise<void> }>;
           };
         }>;
       };
     };
     requestHost(channelId: string, command: string, keys: string[]): Promise<HostRecord>;
-    editHostRequest(record: HostRecord): Promise<void>;
+    editHostRequest(record: HostRecord): Promise<boolean>;
     handleHostButton(interaction: ButtonInteraction): Promise<void>;
     handleChatInput(interaction: ChatInputCommandInteraction): Promise<void>;
   };
@@ -80,10 +82,38 @@ function sendableChannel(client: ReturnType<typeof gateway>, send: (payload: Rec
         isSendable: () => true,
         isDMBased: () => false,
         send,
-        messages: { fetch: async () => ({ edit: async () => {} }) },
+        messages: { fetch: async () => ({ author: { id: BOT }, edit: async () => {} }) },
       }),
     },
   };
+}
+
+function messageClient(
+  client: ReturnType<typeof gateway>,
+  authorId: string,
+  edit: (payload: Record<string, unknown>) => Promise<void>,
+) {
+  const fetchMessage = vi.fn(async () => ({ author: { id: authorId }, edit }));
+  client.client = {
+    user: { id: BOT },
+    channels: {
+      fetch: async () => ({
+        isSendable: () => true,
+        isDMBased: () => false,
+        send: async () => ({ id: 'unused' }),
+        messages: { fetch: fetchMessage },
+      }),
+    },
+  };
+  return fetchMessage;
+}
+
+function completedRequest(host: HostService): HostRecord {
+  const request = host.request('echo done', [], BOT, '42');
+  request.messageId = 'message-1';
+  request.status = 'done';
+  request.result = { code: 0, signal: null, timedOut: false, truncated: false, output: 'done' };
+  return request;
 }
 
 function fakeRunner(runResult: HostResult): HostRunner {
@@ -109,12 +139,14 @@ describe('host command passkey cards', () => {
       runner,
       origin: 'https://apps.test',
       log: () => {},
-      onFinished: (record) => client?.editHostRequest(record),
+      onFinished: async (record) => {
+        await client?.editHostRequest(record);
+      },
     });
     client = gateway(host);
     const send = vi.fn(async (_payload: Record<string, unknown>) => ({ id: 'message-1' }));
     const edit = vi.fn(async (_payload: Record<string, unknown>) => {});
-    const fetchMessage = vi.fn(async () => ({ edit }));
+    const fetchMessage = vi.fn(async () => ({ author: { id: BOT }, edit }));
     client.client = {
       user: { id: BOT },
       channels: {
@@ -173,6 +205,29 @@ describe('host command passkey cards', () => {
     expect(resultContent.split('```text\n')[1]?.slice(0, -4)).not.toContain('```');
     expect(resultMessage.allowedMentions).toEqual({ parse: [] });
     expect(fetchMessage).toHaveBeenCalledWith('message-1');
+  });
+
+  it('does not edit a host card posted by another bot', async () => {
+    const host = new HostService([USER], { log: () => {} });
+    const client = gateway(host);
+    const edit = vi.fn(async (_payload: Record<string, unknown>) => {});
+    const fetchMessage = messageClient(client, '300000000000000003', edit);
+    const request = completedRequest(host);
+
+    expect(await client.editHostRequest(request)).toBe(false);
+    expect(fetchMessage).toHaveBeenCalledWith('message-1');
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  it('edits a host card posted by this bot', async () => {
+    const host = new HostService([USER], { log: () => {} });
+    const client = gateway(host);
+    const edit = vi.fn(async (_payload: Record<string, unknown>) => {});
+    messageClient(client, BOT, edit);
+    const request = completedRequest(host);
+
+    expect(await client.editHostRequest(request)).toBe(true);
+    expect(edit).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
   });
 
   it('denies a pending request and refuses host controls in DMs', async () => {

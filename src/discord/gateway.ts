@@ -2623,16 +2623,18 @@ export class BotClient implements DiscordBridge {
     return request;
   }
 
-  async editHostRequest(record: HostRecord): Promise<void> {
-    if (!record.channelId || !record.messageId || !record.result) return;
+  async editHostRequest(record: HostRecord): Promise<boolean> {
+    if (!record.channelId || !record.messageId || !record.result) return false;
     const channel = await this.client.channels.fetch(record.channelId);
-    if (!channel?.isSendable() || channel.isDMBased()) return;
+    if (!channel?.isSendable() || channel.isDMBased()) return false;
     const message = await channel.messages.fetch(record.messageId);
+    if (message.author.id !== this.client.user?.id) return false;
     await message.edit({
       content: hostResultContent(record),
       components: [],
       allowedMentions: { parse: [] },
     });
+    return true;
   }
 
   /** Posts a ticker purchase this bot wants to make; an allowed person must approve it. */
