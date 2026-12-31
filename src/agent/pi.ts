@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { Runtime } from '../fleet/config.js';
 import { spawnCommand, type AgentRun, type Command } from './run.js';
@@ -295,4 +295,35 @@ export function runPi(rt: Runtime, run: AgentRun, timeoutMs = 30 * 60_000): Prom
     );
   }
   return spawnCommand(command, 'pi', run.signal, timeoutMs, run.onActivity);
+}
+
+export async function removeThreadBoxes(
+  threadId: string,
+  execFileImpl: ExecFileAsync = execFileAsync,
+): Promise<string[]> {
+  if (!/^\d{1,25}$/.test(threadId)) return [];
+  const options = { encoding: 'utf8' as const, maxBuffer: 1024 * 1024, timeout: 10_000 };
+  const containers = await execFileImpl(
+    'docker',
+    ['ps', '-a', '--filter', 'name=disco-pi-', '--format', '{{.Names}}'],
+    options,
+  );
+  const removed: string[] = [];
+  for (const name of containers.stdout.split('\n').map((entry) => entry.trim()).filter(Boolean)) {
+    let sessionPath: string;
+    try {
+      const inspected = await execFileImpl(
+        'docker',
+        ['inspect', '-f', '{{range .Mounts}}{{if eq .Destination "/session"}}{{.Source}}{{end}}{{end}}', name],
+        options,
+      );
+      sessionPath = inspected.stdout.trim();
+    } catch {
+      continue;
+    }
+    if (!basename(sessionPath).endsWith(`-${threadId}`)) continue;
+    await execFileImpl('docker', ['rm', '-f', name], options);
+    removed.push(name);
+  }
+  return removed;
 }

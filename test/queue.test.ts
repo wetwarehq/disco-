@@ -56,6 +56,41 @@ describe('Queue', () => {
     q.close();
   });
 
+  it('cancels queued jobs in a deleted thread without touching other or running jobs', () => {
+    withFileQueue((q, db) => {
+      const threadJob = (id: string, threadId: string, ephemeral = false): Envelope =>
+        env(id, {
+          channelId: threadId,
+          parentChannelId: 'parent',
+          threadId,
+          ...(ephemeral ? { ephemeral: true } : {}),
+        });
+
+      q.enqueue(threadJob('running-a', 'thread-a'));
+      const running = q.claim(5)!;
+      q.enqueue(threadJob('queued-a', 'thread-a'));
+      q.enqueue(threadJob('queued-b', 'thread-b'));
+      const ephemeral = threadJob('ephemeral-a', 'thread-a', true);
+      q.enqueue(ephemeral);
+
+      expect(q.cancelThread('thread-a')).toBe(2);
+      expect(
+        db
+          .prepare('SELECT id, state, error FROM jobs ORDER BY id')
+          .all(),
+      ).toEqual([
+        { id: 'queued-a', state: 'failed', error: 'thread deleted' },
+        { id: 'queued-b', state: 'queued', error: null },
+        { id: 'running-a', state: 'running', error: null },
+      ]);
+      const otherThread = q.claim(5)!;
+      expect(otherThread.envelope.id).toBe('queued-b');
+      q.done(otherThread.rowid);
+      q.done(running.rowid);
+      expect(q.claim(5)).toBeNull();
+    });
+  });
+
   it('runs one job per lane and honours the fleet cap', () => {
     const q = new Queue(':memory:');
     q.enqueue(env('1'));

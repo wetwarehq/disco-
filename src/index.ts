@@ -9,8 +9,9 @@ import { WalletService } from './tools/wallet/index.js';
 import { HostService, type HostRecord } from './host/service.js';
 import { createWalletConnectClient } from './tools/wallet/walletconnect.js';
 import type { Server } from 'node:http';
-import { join } from 'node:path';
-import { cleanEphemeralDirs, runHarness, withFallback } from './agent/harness.js';
+import { join, resolve } from 'node:path';
+import { cleanEphemeralDirs, runHarness, stopThreadTerminals, withFallback } from './agent/harness.js';
+import { removeThreadBoxes } from './agent/pi.js';
 import { ephemeralFrontendResponse, isFrontend, saveSnapshot, withFrontendSandbox } from './apps/frontend.js';
 import { publishPromptBook as publishPromptBookApp } from './apps/prompt-book.js';
 import { appHash, publishApp, setChannelApp } from './apps/publish.js';
@@ -332,6 +333,8 @@ const rubricAccess =
     ? { run: rubricRunner, list: listRubrics }
     : null;
 const stop = new AbortController();
+const threadRuns = new Map<string, Set<AbortController>>();
+const stoppingDeletedThreads = new Set<string>();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
 let updateHostCard: ((record: HostRecord) => Promise<void>) | undefined;
@@ -689,6 +692,7 @@ const bots = new Map(
       taste,
       hostService,
     );
+    bot.onThreadDeleted((id) => void stopDeletedThread(id));
     return [b.name, bot] as const;
   }),
 );
@@ -772,7 +776,7 @@ async function deliver(job: Job, text: string, from: number, telemeter?: Telemet
 async function answer(
   e: Envelope,
   r: Route,
-  opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
+  opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void; signal?: AbortSignal } = {},
 ): Promise<AnswerResult> {
   if (!opts.onStatus) return answerInner(e, r, opts);
   const reroll = withThinkingReroll(opts.onStatus);
@@ -786,7 +790,7 @@ async function answer(
 async function answerInner(
   e: Envelope,
   r: Route,
-  opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void } = {},
+  opts: { delegate?: boolean; onStatus?: (step: TelemetryStep) => void; signal?: AbortSignal } = {},
 ): Promise<AnswerResult> {
   log('task model selected', { bot: r.bot.name, session: r.session, task: r.task, model: r.model, effort: r.effort });
   const emit = (step: TelemetryStep) => opts.onStatus?.(step);
@@ -821,14 +825,14 @@ async function answerInner(
           model,
           effort: r.effort,
           prompt,
-          signal: stop.signal,
+          signal: opts.signal ?? stop.signal,
           ephemeral: true,
           ...(r.task === 'engineering' ? { terminal: true } : {}),
           onActivity,
         }),
       r.model,
       r.fallback,
-      stop.signal,
+      opts.signal ?? stop.signal,
       () => {
         emit({ emoji: '⚡', verb: 'Retrying' });
         log('model fallback', {
@@ -921,12 +925,12 @@ async function answerInner(
             model,
             effort: r.effort,
             prompt,
-            signal: stop.signal,
+            signal: opts.signal ?? stop.signal,
             onActivity,
           }),
         r.model,
         r.fallback,
-        stop.signal,
+        opts.signal ?? stop.signal,
         (error) => {
           emit({ emoji: '⚡', verb: 'Retrying' });
           log('model fallback', {
@@ -1009,13 +1013,13 @@ async function answerInner(
         model,
         effort: r.effort,
         prompt,
-        signal: stop.signal,
+        signal: opts.signal ?? stop.signal,
         ...(r.task === 'engineering' ? { terminal: true } : {}),
         onActivity,
       }),
     r.model,
     r.fallback,
-    stop.signal,
+    opts.signal ?? stop.signal,
     (error) => {
       emit({ emoji: '⚡', verb: 'Retrying' });
       log('model fallback', {
@@ -1160,6 +1164,16 @@ async function applyHostDirectives(text: string, e: Envelope): Promise<{ visible
 
 async function run(job: Job): Promise<void> {
   const e = job.envelope;
+  const threadStop = new AbortController();
+  const signal = AbortSignal.any([stop.signal, threadStop.signal]);
+  if (e.threadId) {
+    let runs = threadRuns.get(e.threadId);
+    if (!runs) {
+      runs = new Set();
+      threadRuns.set(e.threadId, runs);
+    }
+    runs.add(threadStop);
+  }
   const bot = bots.get(e.bot)!;
   // Ingress already decided to answer; here the route only resolves bindings.
   const r = route(e, fleet, true)!;
@@ -1168,11 +1182,20 @@ async function run(job: Job): Promise<void> {
   void bot.typing(targetChannel).catch(() => {});
   const telemeter = bot.createTelemeter(targetChannel, e.messageId);
   void telemeter.start({ emoji: '📖', verb: 'Reading' });
+  const failDeletedThreadRun = () => {
+    queue.fail(job.rowid, 'thread deleted');
+    log('job stopped: thread deleted', { id: e.id, threadId: e.threadId });
+  };
   try {
     const result = await answer(e, r, {
       delegate: !e.ephemeral,
+      signal,
       onStatus: (step) => telemeter.update(step),
     });
+    if (threadStop.signal.aborted) {
+      failDeletedThreadRun();
+      return;
+    }
     const parsed = !e.ephemeral && e.persona === undefined && r.bot.personas?.length
       ? parseDelegations(result.text, r.bot.personas)
       : { visible: result.text, delegations: [] };
@@ -1383,10 +1406,73 @@ async function run(job: Job): Promise<void> {
     }
   } catch (err) {
     clearInterval(typing);
+    if (threadStop.signal.aborted) {
+      failDeletedThreadRun();
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     log('job failed', { id: e.id, error: e.ephemeral ? 'ephemeral run failed' : message });
     queue.fail(job.rowid, message);
     await deliverText(job, 'That run failed. Check the daemon log for the reason.', 0, () => {}, telemeter).catch(() => {});
+  } finally {
+    clearInterval(typing);
+    if (e.threadId) {
+      const runs = threadRuns.get(e.threadId);
+      runs?.delete(threadStop);
+      if (runs?.size === 0) threadRuns.delete(e.threadId);
+    }
+  }
+}
+
+async function stopDeletedThread(threadId: string): Promise<void> {
+  if (stoppingDeletedThreads.has(threadId)) return;
+  stoppingDeletedThreads.add(threadId);
+  let queued = 0;
+  let running = 0;
+  let boxes = 0;
+  let host = 0;
+  const logFailure = (step: string, error: unknown) => {
+    log('thread deletion cleanup failed', {
+      threadId,
+      step,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  };
+  try {
+    try {
+      queued = queue.cancelThread(threadId);
+    } catch (error) {
+      logFailure('queue', error);
+    }
+    try {
+      const runs = threadRuns.get(threadId);
+      running = runs?.size ?? 0;
+      for (const controller of runs ?? []) controller.abort();
+    } catch (error) {
+      logFailure('running jobs', error);
+    }
+    try {
+      queue.stopExploreThread(threadId);
+    } catch (error) {
+      logFailure('explore thread', error);
+    }
+    try {
+      host = hostService?.cancelChannel(threadId).length ?? 0;
+    } catch (error) {
+      logFailure('host commands', error);
+    }
+    try {
+      if (rt.sandboxImage) {
+        boxes = (await removeThreadBoxes(threadId)).length;
+      } else {
+        await stopThreadTerminals(resolve(rt.dataDir, 'sessions'), threadId);
+      }
+    } catch (error) {
+      logFailure('terminals', error);
+    }
+  } finally {
+    log('thread deleted: stopped', { threadId, queued, running, boxes, host });
+    stoppingDeletedThreads.delete(threadId);
   }
 }
 
