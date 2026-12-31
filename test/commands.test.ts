@@ -4,7 +4,6 @@ import {
   COMMANDS,
   imageCommand,
   registerCommands,
-  rollStoryCommand,
   slashEnvelope,
   videoCommand,
 } from '../src/discord/commands.js';
@@ -15,7 +14,6 @@ describe('COMMANDS', () => {
     expect(COMMANDS.map((command) => command.name)).toEqual([
       'ask',
       'voice',
-      'roll',
       'video',
       'image',
       'issue',
@@ -38,12 +36,7 @@ describe('COMMANDS', () => {
     ]);
     const voice = COMMANDS[1]!;
     expect(voice.options?.map((option) => option.name)).toEqual(['join', 'leave']);
-    const roll = COMMANDS[2]!;
-    expect(roll.description).toBe('Read a scene into a branching physics story');
-    expect(roll.options).toMatchObject([
-      { name: 'scene', type: ApplicationCommandOptionType.String, required: true },
-    ]);
-    const video = COMMANDS[3]!;
+    const video = COMMANDS[2]!;
     expect(video.description).toBe('Generate a short video from text');
     expect(video.options).toMatchObject([
       { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
@@ -56,7 +49,7 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    const image = COMMANDS[4]!;
+    const image = COMMANDS[3]!;
     expect(image.description).toBe('Write a Midjourney prompt from text');
     expect(image.options).toMatchObject([
       { name: 'prompt', type: ApplicationCommandOptionType.String, required: true },
@@ -68,7 +61,7 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    const issue = COMMANDS[5]!;
+    const issue = COMMANDS[4]!;
     expect(issue.options?.map((option) => option.name)).toEqual([
       'create', 'comment', 'view', 'search', 'update', 'archive',
     ]);
@@ -118,7 +111,7 @@ describe('COMMANDS', () => {
     expect(view.options).toMatchObject([
       { name: 'issue', type: ApplicationCommandOptionType.String, required: true },
     ]);
-    expect(COMMANDS[6]!.options).toMatchObject([
+    expect(COMMANDS[5]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 2000 },
       {
         name: 'mode',
@@ -140,18 +133,18 @@ describe('COMMANDS', () => {
         ],
       },
     ]);
-    expect(COMMANDS[7]!.options).toMatchObject([
+    expect(COMMANDS[6]!.options).toMatchObject([
       { name: 'task', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
       { name: 'repo', type: ApplicationCommandOptionType.String },
     ]);
-    expect(COMMANDS[8]!.options).toMatchObject([
+    expect(COMMANDS[7]!.options).toMatchObject([
       { name: 'subject', type: ApplicationCommandOptionType.String, required: true, max_length: 4000 },
       { name: 'target', type: ApplicationCommandOptionType.String, max_length: 1000 },
       { name: 'data', type: ApplicationCommandOptionType.Attachment },
     ]);
-    expect(COMMANDS[9]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
-    expect(COMMANDS[10]!.options?.map((option) => option.name)).toEqual(['pay', 'invest', 'retrieve', 'balance', 'receive', 'connect', 'status', 'disconnect']);
-    const host = COMMANDS[11]!;
+    expect(COMMANDS[8]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
+    expect(COMMANDS[9]!.options?.map((option) => option.name)).toEqual(['pay', 'invest', 'retrieve', 'balance', 'receive', 'connect', 'status', 'disconnect']);
+    const host = COMMANDS[10]!;
     expect(host.options?.map((option) => option.name)).toEqual(['run', 'status']);
     const run = host.options?.find((option) => option.name === 'run');
     if (!run || run.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing host run subcommand');
@@ -164,7 +157,7 @@ describe('COMMANDS', () => {
     expect(status.options).toMatchObject([
       { name: 'id', type: ApplicationCommandOptionType.String, required: true, max_length: 100 },
     ]);
-    expect(COMMANDS[12]!.options).toMatchObject([
+    expect(COMMANDS[11]!.options).toMatchObject([
       { name: 'context', type: ApplicationCommandOptionType.String, max_length: 4000 },
       { name: 'people', type: ApplicationCommandOptionType.String, max_length: 2000 },
       { name: 'location', type: ApplicationCommandOptionType.String, max_length: 500 },
@@ -183,7 +176,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(17);
+    expect(registrar.create).toHaveBeenCalledTimes(16);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -193,7 +186,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(17);
+    expect(create).toHaveBeenCalledTimes(16);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -243,19 +236,7 @@ describe('registerCommands', () => {
       ['old-memory'],
       ['old-improve'],
     ]);
-    expect(create).toHaveBeenCalledTimes(17);
-  });
-});
-
-describe('rollStoryCommand', () => {
-  it('parses a scene after the Discord mention', () => {
-    expect(rollStoryCommand('<@123> roll a ball across the room')).toBe('a ball across the room');
-  });
-
-  it('accepts an empty scene and does not capture roll-images', () => {
-    expect(rollStoryCommand('<@123> roll')).toBe('');
-    expect(rollStoryCommand('<@123> roll-images cat')).toBeNull();
-    expect(rollStoryCommand('<@123> join')).toBeNull();
+    expect(create).toHaveBeenCalledTimes(16);
   });
 });
 
