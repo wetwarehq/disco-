@@ -82,9 +82,11 @@ async function start(): Promise<void> {
           }),
         )
         .then(({ code }) => window.location.assign(`/key${window.location.search}#code=${encodeURIComponent(code)}`))
-        .catch(() => {
+        .catch((error: unknown) => {
           opening = false;
-          key.title = 'Discord login failed. Try again.';
+          const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+          const detail = [code, message].filter((part) => typeof part === 'string' || typeof part === 'number').join(': ');
+          showMessage(`Discord login failed${detail ? ` (${detail})` : ''}. Close the Activity and try again.`);
         });
     });
     try {
