@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark">
+    <meta name="discord-client-id" content="__DISCORD_CLIENT_ID__">
+    <title>Add an agent key</title>
+    <link rel="stylesheet" href="/key.css">
+    <script type="module" src="/key.js"></script>
+  </head>
+  <body>
+    <dialog id="modal" aria-labelledby="title">
+      <form id="form" autocomplete="off">
+        <h1 id="title">🔑 Add an agent key</h1>
+        <p>The key is encrypted here before it is sent, and is never posted to chat.</p>
+        <label for="name">Name</label>
+        <input id="name" required maxlength="64" pattern="\s*[A-Za-z][A-Za-z0-9_]*_([Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])\s*" title="Letters, digits and underscores, ending in _KEY, _TOKEN, _SECRET or _PASSWORD" placeholder="OPENROUTER_API_KEY" autocapitalize="characters" autocomplete="off" spellcheck="false" autofocus>
+        <label for="value">Key</label>
+        <input id="value" type="password" required maxlength="4096" autocomplete="off" spellcheck="false">
+        <p id="status" role="status" aria-live="polite">Connecting to Discord…</p>
+        <div class="actions">
+          <button id="close" type="button">Close</button>
+          <button id="save" type="submit" disabled>Save</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

@@ -42,6 +42,7 @@ import { ThreadSheafService } from './sheaf/index.js';
 import { SheafStore } from './sheaf/store.js';
 import { resolveFeeds, UpdateLoopService } from './updates/index.js';
 import { UpdatesStore } from './updates/store.js';
+import { KeySessions } from './http/activity-keys.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
 import { applyKeystore, privateKeyPath } from './keystore/store.js';
@@ -1379,6 +1380,22 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
     secretsTokens.length > 0 && secretsOpenBao && secretsPrivateKeyPath
       ? { tokens: secretsTokens, openbao: secretsOpenBao, privateKeyPath: secretsPrivateKeyPath, log }
       : undefined;
+  const keys = fleet.integrations?.keys;
+  const keysOpenBao = openBaoConfigFromEnv();
+  const keysPrivateKeyPath = privateKeyPath(process.env);
+  const activityKeys =
+    rt.appsToken && rt.discordClientSecret && keys?.clientId && keys.allowedUsers?.length && keysOpenBao && keysPrivateKeyPath
+      ? {
+          token: rt.appsToken,
+          clientId: keys.clientId,
+          clientSecret: rt.discordClientSecret,
+          allowedUsers: keys.allowedUsers,
+          openbao: keysOpenBao,
+          privateKeyPath: keysPrivateKeyPath,
+          sessions: new KeySessions(),
+          log,
+        }
+      : undefined;
   httpServer = createHttpServer({
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
@@ -1419,6 +1436,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
         }
       : {}),
     ...(secrets ? { secrets } : {}),
+    ...(activityKeys ? { activityKeys } : {}),
     hook: {
       token: rt.hookToken,
       research: researchRunner,

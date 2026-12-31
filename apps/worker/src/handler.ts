@@ -47,6 +47,7 @@ export interface Env {
 const MAX_APP_BYTES = 25 * 1024 * 1024;
 const MAX_CHANNEL_BODY_BYTES = 16 * 1024;
 const MAX_BOOK_BODY_BYTES = 1024;
+const MAX_KEY_BODY_BYTES = 32 * 1024;
 const APP_ID = /^[a-z0-9-]{1,80}$/;
 const BOOK_ID = /^[a-z0-9]{16,40}$/;
 const CHANNEL_ID = /^\d{1,25}$/;
@@ -316,6 +317,65 @@ async function proxyBook(request: Request, env: Env, pathname: string): Promise<
   });
 }
 
+async function proxyKeys(request: Request, env: Env, pathname: string): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+  if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
+    return json({ error: 'expected JSON' }, 400);
+  }
+  let body: Uint8Array;
+  try {
+    body = await readBounded(request, MAX_KEY_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) return json({ error: 'body too large' }, 413);
+    return json({ error: 'invalid request body' }, 400);
+  }
+  const headers = new Headers({
+    authorization: `Bearer ${env.PUBLISH_TOKEN}`,
+    'content-type': 'application/json',
+  });
+  const session = request.headers.get('x-key-session');
+  if (session !== null) headers.set('x-key-session', session);
+  const client = request.headers.get('cf-connecting-ip');
+  if (client !== null) headers.set('x-client-ip', client);
+  const fetchImpl = env.UPSTREAM_FETCH ?? fetch;
+  const upstream = await fetchImpl(new URL(pathname.replace('/api/', '/activity/'), env.DISCO_URL).toString(), {
+    method: 'POST',
+    headers,
+    body: new TextDecoder().decode(body),
+  });
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: { ...JSON_HEADERS, 'cache-control': 'no-store' },
+  });
+}
+
+/** Published apps share this origin, so the key form is its own document that no app can frame. */
+const KEY_PAGE_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  'frame-ancestors https://discord.com https://*.discord.com',
+].join('; ');
+
+async function serveKeyPage(request: Request, env: Env): Promise<Response> {
+  if (!env.ASSETS) return json({ error: 'key page unavailable' }, 500);
+  const asset = await env.ASSETS.fetch(new Request(new URL('/key', request.url)));
+  if (!asset.ok) return asset;
+  const html = (await asset.text()).replace('__DISCORD_CLIENT_ID__', env.DISCORD_CLIENT_ID);
+  return new Response(html, {
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-security-policy': KEY_PAGE_CSP,
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
 async function serveShell(request: Request, env: Env): Promise<Response> {
   if (!env.ASSETS) return json({ error: 'shell unavailable' }, 500);
   const asset = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
@@ -414,6 +474,13 @@ export async function handle(request: Request, env: Env): Promise<Response> {
         request.method === 'GET' || request.method === 'HEAD'
           ? await serveShell(request, env)
           : methodNotAllowed('GET, HEAD');
+    } else if (pathname === '/key' || pathname === '/key.html') {
+      response =
+        request.method === 'GET' || request.method === 'HEAD'
+          ? await serveKeyPage(request, env)
+          : methodNotAllowed('GET, HEAD');
+    } else if (pathname === '/api/keys' || pathname === '/api/keys/session') {
+      response = await proxyKeys(request, env, pathname);
     } else if (pathname.startsWith('/a/')) {
       response =
         request.method === 'GET' || request.method === 'HEAD'

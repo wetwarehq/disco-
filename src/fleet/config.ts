@@ -14,6 +14,13 @@ import type { Task } from '../router/task.js';
 import type { AutoInvestConfig } from '../tools/wallet/autoinvest/index.js';
 import { validateChains, type ChainConfig } from '../tools/wallet/chains.js';
 
+export interface KeysIntegrationConfig {
+  /** Discord user IDs that may save keys from the Activity; nobody when empty. */
+  allowedUsers?: string[];
+  /** Discord application ID that owns the Activity. */
+  clientId?: string;
+}
+
 export interface WalletIntegrationConfig {
   /** Discord user IDs that may use /wallet; nobody when empty. Add a bot's ID to let it request payments. */
   allowedUsers?: string[];
@@ -137,6 +144,7 @@ export interface FleetConfig {
     sheaf?: Partial<SheafConfig>;
     updates?: UpdatesConfig;
     wallet?: WalletIntegrationConfig;
+    keys?: KeysIntegrationConfig;
     improve?: ImproveIntegrationConfig;
     taste?: TasteConfig;
     recurse?: RecurseIntegrationConfig;
@@ -176,6 +184,7 @@ export interface Runtime {
   xOAuth2ClientSecret?: string;
   xOAuthTokenUrl?: string;
   hookToken?: string;
+  discordClientSecret?: string;
   rubricsIssue: string;
   klingApiKey?: string;
   openartToken?: string;
@@ -442,6 +451,26 @@ export function parseFleet(raw: unknown): FleetConfig {
   ) {
     throw new Error('fleet: "integrations.sheaf.maxNeighbors" must be an integer between 1 and 16');
   }
+  const keysIntegration = r.integrations?.keys;
+  if (
+    keysIntegration !== undefined &&
+    (!keysIntegration || typeof keysIntegration !== 'object' || Array.isArray(keysIntegration))
+  ) {
+    throw new Error('fleet: "integrations.keys" must be an object');
+  }
+  if (
+    keysIntegration?.allowedUsers !== undefined &&
+    (!Array.isArray(keysIntegration.allowedUsers) ||
+      keysIntegration.allowedUsers.some((id) => typeof id !== 'string' || !/^\d+$/.test(id)))
+  ) {
+    throw new Error('fleet: "integrations.keys.allowedUsers" must contain Discord user IDs (digits)');
+  }
+  if (
+    keysIntegration?.clientId !== undefined &&
+    (typeof keysIntegration.clientId !== 'string' || !/^\d+$/.test(keysIntegration.clientId))
+  ) {
+    throw new Error('fleet: "integrations.keys.clientId" must be a Discord application ID (digits)');
+  }
   const walletIntegration = r.integrations?.wallet;
   if (
     walletIntegration !== undefined &&
@@ -591,6 +620,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
     ...(updatesIntegration !== undefined ? { updates: updatesIntegration } : {}),
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
+    ...(keysIntegration !== undefined ? { keys: keysIntegration } : {}),
     ...(improveIntegration !== undefined ? { improve: improveIntegration } : {}),
     ...(tasteIntegration !== undefined ? { taste: tasteIntegration } : {}),
     ...(recurseIntegration !== undefined ? { recurse: recurseIntegration } : {}),
@@ -757,6 +787,7 @@ export function loadRuntime(env: NodeJS.ProcessEnv = process.env): Runtime {
     xOAuth2ClientSecret: env.X_OAUTH2_CLIENT_SECRET?.trim() || undefined,
     xOAuthTokenUrl: env.X_OAUTH_TOKEN_URL?.trim() || undefined,
     hookToken: env.HOOK_TOKEN,
+    discordClientSecret: env.DISCORD_CLIENT_SECRET_DISCO?.trim() || undefined,
     rubricsIssue: env.RUBRICS_ISSUE ?? 'WET-198',
     klingApiKey: env.KLING_API_KEY,
     openartToken: env.OPENART_TOKEN,

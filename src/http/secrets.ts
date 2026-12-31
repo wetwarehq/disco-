@@ -71,7 +71,26 @@ export async function handleSecretsRequest(
     return;
   }
 
-  const body = await readJson(req, MAX_BODY);
+  await storeSealedRecord(res, await readJson(req, MAX_BODY), deps, { overwrite: true });
+}
+
+export interface StorePolicy {
+  /** Lets the request replace an existing secret by passing `overwrite: true`. */
+  overwrite: boolean;
+  allowName?: (name: string) => boolean;
+  allowValue?: (value: string) => boolean;
+  /** Names already supplied outside the store, whose value would win at startup. */
+  shadowed?: (name: string) => boolean;
+  /** Recorded in the log; never the value. */
+  by?: string;
+}
+
+export async function storeSealedRecord(
+  res: ServerResponse,
+  body: unknown,
+  deps: Pick<SecretsDeps, 'openbao' | 'privateKeyPath' | 'log'>,
+  policy: StorePolicy,
+): Promise<void> {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new HttpError(400, 'invalid body');
   }
@@ -86,7 +105,7 @@ export async function handleSecretsRequest(
     sendJson(res, 400, { error: 'invalid name or sealed record' });
     return;
   }
-  if (protectedName(name)) {
+  if (protectedName(name) || policy.allowName?.(name) === false) {
     sendJson(res, 403, { error: 'protected secret' });
     return;
   }
@@ -99,15 +118,21 @@ export async function handleSecretsRequest(
     sendJson(res, 400, { error: 'record KEM does not match store public key' });
     return;
   }
+  let value: string;
   try {
-    open(readFileSync(deps.privateKeyPath, 'utf8'), name, record as SealedRecord);
+    value = open(readFileSync(deps.privateKeyPath, 'utf8'), name, record as SealedRecord);
   } catch {
     sendJson(res, 400, { error: 'record does not open for this name' });
     return;
   }
-  const overwrite = input.overwrite === true;
-  if (!overwrite && (await secretExists(deps.openbao, name))) {
-    sendJson(res, 409, { error: 'exists; pass overwrite: true' });
+  if (policy.allowValue?.(value) === false) {
+    sendJson(res, 400, { error: 'invalid value' });
+    return;
+  }
+  const overwrite = policy.overwrite && input.overwrite === true;
+  const exists = policy.overwrite ? 'exists; pass overwrite: true' : 'exists';
+  if (!overwrite && (policy.shadowed?.(name) || (await secretExists(deps.openbao, name)))) {
+    sendJson(res, 409, { error: exists });
     return;
   }
   let result: Awaited<ReturnType<typeof writeSealedRecord>>;
@@ -115,12 +140,12 @@ export async function handleSecretsRequest(
     result = await writeSealedRecord(deps.openbao, name, record, { createOnly: !overwrite });
   } catch (error) {
     if (error && typeof error === 'object' && 'code' in error && error.code === 'exists') {
-      sendJson(res, 409, { error: 'exists; pass overwrite: true' });
+      sendJson(res, 409, { error: exists });
       return;
     }
     throw error;
   }
-  deps.log?.('secret stored', { name, created: result.created });
+  deps.log?.('secret stored', { name, created: result.created, ...(policy.by ? { by: policy.by } : {}) });
   sendJson(res, result.created ? 201 : 200, {
     ok: true,
     name,

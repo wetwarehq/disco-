@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/shell.ts --bundle --format=esm --target=es2022 --minify --outfile=assets/shell.js",
+    "build": "esbuild src/shell.ts src/key.ts --bundle --format=esm --target=es2022 --minify --outdir=assets",
     "types": "wrangler types --env-interface CloudflareBindings",
     "typecheck": "pnpm run types && tsc --noEmit -p tsconfig.json",
     "deploy": "pnpm run build && wrangler deploy",
@@ -14,5 +14,9 @@
     "esbuild": "0.28.2",
     "typescript": "^7.1.2",
     "wrangler": "4.177.0"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@noble/post-quantum": "0.4.1"
   }
 }
