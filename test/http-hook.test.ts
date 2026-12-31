@@ -236,6 +236,7 @@ describe('POST /hook', () => {
     );
     expect(status.status).toBe(200);
     expect(await status.json()).toMatchObject({
+      output: 'Host command h1: done (exit code 0).\nuid=0',
       request: {
         command: 'id',
         keys: ['FOO_TOKEN'],

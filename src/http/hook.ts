@@ -1092,7 +1092,18 @@ async function runCommand(
       const id = requiredString(args, 'id', 100).trim();
       const request = deps.hostStatus(id);
       if (!request) throw new HookError(404, { error: 'host request not found' });
-      const primary = `Host command ${request.id}: ${request.status}.`;
+      const exitState = request.result
+        ? request.result.error
+          ? `error: ${request.result.error}`
+          : request.result.timedOut
+            ? 'timed out'
+            : request.result.signal
+              ? `signal ${request.result.signal}`
+              : `exit code ${request.result.code}`
+        : undefined;
+      const primary = request.result
+        ? `Host command ${request.id}: ${request.status} (${exitState}).\n${request.result.output}`
+        : `Host command ${request.id}: ${request.status}.`;
       return {
         status: 200,
         fields: {
