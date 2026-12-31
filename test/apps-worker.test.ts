@@ -487,7 +487,7 @@ describe('disco-apps worker', () => {
   });
 
   it('forwards key requests with the Worker token and only the session header', async () => {
-    const upstream = vi.fn<typeof fetch>(async () => Response.json({ session: 's' }));
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ name: 'A_KEY', restart: 'scheduled' }));
     const env = {
       BUCKET: new MemoryBucket(),
       PUBLISH_TOKEN: 'secret',
@@ -504,14 +504,17 @@ describe('disco-apps worker', () => {
         }),
         env,
       );
-    const response = await post('/api/keys', '{"name":"A_KEY"}', {
+    const requestBody = '{"name":"A_KEY","overwrite":true}';
+    const response = await post('/api/keys', requestBody, {
       'x-key-session': 's',
       'cf-connecting-ip': '203.0.113.7',
       'x-client-ip': 'spoofed',
     });
+    expect(await response.json()).toEqual({ name: 'A_KEY', restart: 'scheduled' });
     expect(response.headers.get('cache-control')).toBe('no-store');
     const [url, init] = upstream.mock.calls[0]!;
     expect(url).toBe('https://disco.test/activity/keys');
+    expect(init!.body).toBe(requestBody);
     expect(Object.fromEntries(new Headers(init!.headers))).toEqual({
       authorization: 'Bearer secret',
       'content-type': 'application/json',

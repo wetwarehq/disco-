@@ -393,8 +393,9 @@ describe('keystore store and CLI', () => {
       KEEP_ME: 'unchanged',
     };
     const logs: string[] = [];
-    await applyKeystore(env, (line) => logs.push(line));
+    const result = await applyKeystore(env, (line) => logs.push(line));
 
+    expect(result.loaded).toEqual(['DISCORD_TOKEN_DISCO', 'LEDGER_SIGNING_KEY']);
     expect(env.OPENROUTER_API_KEY).toBe('plaintext-old');
     expect(env.DISCORD_TOKEN_DISCO).toBe('discord-secret');
     expect(env.LEDGER_SIGNING_KEY).toBe('sealed-ledger-secret');
@@ -414,7 +415,7 @@ describe('keystore store and CLI', () => {
     expect(keystorePath({ DATA_DIR: directory, KEYSTORE_FILE: '' })).toBe(join(directory, 'keystore.sealed'));
     const logs: string[] = [];
     const env: NodeJS.ProcessEnv = { DATA_DIR: directory };
-    await expect(applyKeystore(env, (line) => logs.push(line))).resolves.toBeUndefined();
+    await expect(applyKeystore(env, (line) => logs.push(line))).resolves.toEqual({ loaded: [] });
     expect(logs).toHaveLength(0);
 
     createEmptyStore(join(directory, 'keystore.sealed'), generateKeys().publicKey);

@@ -119,7 +119,7 @@ The 🔑 button in the Activity opens a form that adds a key to the OpenBao stor
 "integrations": { "keys": { "clientId": "<Discord application ID>", "allowedUsers": ["<your ID>"] } }
 ```
 
-It needs `APPS_PUBLISH_TOKEN`, OpenBao, and the application's client secret stored as `DISCORD_CLIENT_SECRET_DISCO`; without them the endpoints return 404. Names must end in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`. Protected names are refused, and an existing key is never replaced: use the keystore CLI to rotate one. Restart `disco` to load new keys.
+It needs `APPS_PUBLISH_TOKEN`, OpenBao, and the application's client secret stored as `DISCORD_CLIENT_SECRET_DISCO`; without them the endpoints return 404. Names must end in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`. Protected names and names set by the service environment are refused; check “Replace the key if it already exists” to rotate an unprotected stored key. Under systemd, Disco schedules a graceful restart after no replies are running; otherwise restart `disco` manually to load the saved key.
 
 The Activity iframe allows autoplay, fullscreen, camera and microphone, display capture, clipboard write, gamepad, XR spatial tracking, screen wake lock, accelerometer and gyroscope; build generated apps mobile-first with safe-area-aware `100dvh` layouts, Pointer Events, 44px tap targets, WebGL2 by default and reduced-motion support.
 

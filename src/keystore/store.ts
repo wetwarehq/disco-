@@ -213,7 +213,7 @@ export async function applyKeystore(
   env: NodeJS.ProcessEnv = process.env,
   log: (line: string) => void = (line) => console.log(line),
   options: { openbao?: OpenBaoConfig } = {},
-): Promise<void> {
+): Promise<{ loaded: string[] }> {
   const baoConfig = options.openbao ?? openBaoConfigFromEnv(env);
   if (baoConfig) {
     const keyPath = privateKeyPath(env);
@@ -225,15 +225,16 @@ export async function applyKeystore(
     const values = await openOpenBaoStore(baoConfig, readFileSync(keyPath, 'utf8'));
     const names = Object.keys(values).sort();
     const shadowed = names.filter((name) => env[name] !== undefined);
-    for (const name of names) {
+    const loaded = names.filter((name) => env[name] === undefined);
+    for (const name of loaded) {
       if (env[name] === undefined) env[name] = values[name];
     }
     log(JSON.stringify({ msg: 'keystore loaded', backend: 'openbao', names, shadowed }));
-    return;
+    return { loaded };
   }
 
   const storePath = keystorePath(env);
-  if (!existsSync(storePath)) return;
+  if (!existsSync(storePath)) return { loaded: [] };
   const keyPath = privateKeyPath(env);
   if (!keyPath) {
     throw new Error('keystore store exists but no private key is available; configure ImportCredential or KEYSTORE_KEY_FILE');
@@ -241,8 +242,10 @@ export async function applyKeystore(
   const values = openStore(storePath, readFileSync(keyPath, 'utf8'));
   const names = Object.keys(values).sort();
   const shadowed = names.filter((name) => env[name] !== undefined);
-  for (const name of names) {
+  const loaded = names.filter((name) => env[name] === undefined);
+  for (const name of loaded) {
     if (env[name] === undefined) env[name] = values[name];
   }
   log(JSON.stringify({ msg: 'keystore loaded', names, shadowed }));
+  return { loaded };
 }

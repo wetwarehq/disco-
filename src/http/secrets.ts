@@ -81,8 +81,11 @@ export interface StorePolicy {
   allowValue?: (value: string) => boolean;
   /** Names already supplied outside the store, whose value would win at startup. */
   shadowed?: (name: string) => boolean;
+  existsError?: string;
   /** Recorded in the log; never the value. */
   by?: string;
+  onStored?: (name: string) => void;
+  responseExtra?: (name: string) => Record<string, unknown>;
 }
 
 export async function storeSealedRecord(
@@ -130,8 +133,12 @@ export async function storeSealedRecord(
     return;
   }
   const overwrite = policy.overwrite && input.overwrite === true;
-  const exists = policy.overwrite ? 'exists; pass overwrite: true' : 'exists';
-  if (!overwrite && (policy.shadowed?.(name) || (await secretExists(deps.openbao, name)))) {
+  const exists = policy.existsError ?? (policy.overwrite ? 'exists; pass overwrite: true' : 'exists');
+  if (policy.shadowed?.(name)) {
+    sendJson(res, 409, { error: 'set in env' });
+    return;
+  }
+  if (!overwrite && (await secretExists(deps.openbao, name))) {
     sendJson(res, 409, { error: exists });
     return;
   }
@@ -145,12 +152,18 @@ export async function storeSealedRecord(
     }
     throw error;
   }
-  deps.log?.('secret stored', { name, created: result.created, ...(policy.by ? { by: policy.by } : {}) });
+  deps.log?.('secret stored', {
+    name,
+    created: result.created,
+    ...(policy.by ? { by: policy.by, replaced: !result.created } : {}),
+  });
+  policy.onStored?.(name);
   sendJson(res, result.created ? 201 : 200, {
     ok: true,
     name,
     version: result.version,
     created: result.created,
     restartRequired: true,
+    ...policy.responseExtra?.(name),
   });
 }

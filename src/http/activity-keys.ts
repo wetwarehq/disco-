@@ -68,6 +68,8 @@ export interface ActivityKeysDeps {
   openbao: OpenBaoConfig;
   privateKeyPath: string;
   sessions: KeySessions;
+  storeNames: ReadonlySet<string>;
+  onStored?: (name: string) => 'scheduled' | 'manual';
   fetchImpl?: typeof fetch;
   log?: (msg: string, extra: object) => void;
 }
@@ -156,11 +158,17 @@ export async function handleActivityKeysRequest(
     sendJson(res, 401, { error: 'session expired' });
     return;
   }
+  let restart: 'scheduled' | 'manual' = 'manual';
   await storeSealedRecord(res, await readJson(req, MAX_BODY), deps, {
-    overwrite: false,
+    overwrite: true,
+    existsError: 'exists',
     allowName: (name) => CREDENTIAL_NAME.test(name),
     allowValue: (value) => CREDENTIAL_VALUE.test(value),
-    shadowed: (name) => process.env[name] !== undefined,
+    shadowed: (name) => process.env[name] !== undefined && !deps.storeNames.has(name),
     by: userId,
+    onStored: (name) => {
+      restart = deps.onStored?.(name) ?? 'manual';
+    },
+    responseExtra: () => ({ restart }),
   });
 }
