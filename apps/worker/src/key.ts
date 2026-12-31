@@ -5,6 +5,7 @@ const dialog = document.querySelector<HTMLDialogElement>('#modal')!;
 const form = document.querySelector<HTMLFormElement>('#form')!;
 const nameInput = document.querySelector<HTMLInputElement>('#name')!;
 const valueInput = document.querySelector<HTMLInputElement>('#value')!;
+const replaceInput = document.querySelector<HTMLInputElement>('#replace')!;
 const save = document.querySelector<HTMLButtonElement>('#save')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const clientId = document.querySelector<HTMLMetaElement>('meta[name="discord-client-id"]')!.content;
@@ -18,7 +19,8 @@ const MESSAGES: Record<string, string> = {
   'session expired': 'Your session expired. Press Save to log in again.',
   'protected secret': 'That name is not allowed here. Use a name ending in _KEY, _TOKEN, _SECRET or _PASSWORD.',
   'invalid value': 'The key has a space, line break or unsupported character in it.',
-  exists: 'A key with that name already exists. It was not changed.',
+  exists: 'A key with that name already exists. Tick Replace to change it.',
+  'set in env': "That name is set in the server's environment file, which overrides keys saved here.",
   'too many logins': 'Too many login attempts. Wait a minute and try again.',
 };
 
@@ -67,10 +69,18 @@ async function submit(): Promise<void> {
   const value = valueInput.value.trim();
   const { session, publicKey } = await authenticate();
   status.textContent = 'Encrypting and saving…';
-  await post('/api/keys', { name, record: await seal(publicKey, name, value) }, session);
+  const result = await post<{ restart?: string }>(
+    '/api/keys',
+    { name, record: await seal(publicKey, name, value), overwrite: replaceInput.checked },
+    session,
+  );
   valueInput.value = '';
   nameInput.value = '';
-  status.textContent = `${name} is saved. Disco will use it after its next restart.`;
+  replaceInput.checked = false;
+  status.textContent =
+    result.restart === 'scheduled'
+      ? `${name} is saved. Disco will restart to use it once no replies are running.`
+      : `${name} is saved. Disco will use it after its next restart.`;
 }
 
 form.addEventListener('submit', (event) => {

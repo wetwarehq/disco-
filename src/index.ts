@@ -110,7 +110,7 @@ import {
 } from './tools/improve.js';
 import { BackgroundRsiService } from './tools/background-rsi.js';
 
-await applyKeystore(process.env);
+const keystore = await applyKeystore(process.env);
 const rt = loadRuntime();
 const fleet = loadFleet(process.env.FLEET_CONFIG ?? './fleet.json');
 const rsiPins = compilePins(fleet.pins ?? []);
@@ -1385,6 +1385,20 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
   const keys = fleet.integrations?.keys;
   const keysOpenBao = openBaoConfigFromEnv();
   const keysPrivateKeyPath = privateKeyPath(process.env);
+  let restartScheduled = false;
+  const scheduleRestart = (name: string): 'scheduled' | 'manual' => {
+    if (!process.env.INVOCATION_ID) return 'manual';
+    if (restartScheduled) return 'scheduled';
+    restartScheduled = true;
+    const restartInterval = setInterval(() => {
+      if (queue.active() !== 0) return;
+      clearInterval(restartInterval);
+      log('restarting to load keys', { name });
+      process.kill(process.pid, 'SIGTERM');
+    }, 5_000);
+    restartInterval.unref();
+    return 'scheduled';
+  };
   const activityKeys =
     rt.appsToken && rt.discordClientSecret && keys?.clientId && keys.allowedUsers?.length && keysOpenBao && keysPrivateKeyPath
       ? {
@@ -1395,6 +1409,8 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
           openbao: keysOpenBao,
           privateKeyPath: keysPrivateKeyPath,
           sessions: new KeySessions(),
+          storeNames: new Set(keystore.loaded),
+          onStored: scheduleRestart,
           log,
         }
       : undefined;

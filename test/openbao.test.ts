@@ -212,10 +212,11 @@ describe('OpenBao + P==BQP lattice keystore', () => {
       OPENROUTER_API_KEY: 'plaintext-override',
     };
     const logs: string[] = [];
-    await applyKeystore(env, (line) => logs.push(line), {
+    const result = await applyKeystore(env, (line) => logs.push(line), {
       openbao: { ...openBaoConfigFromEnv(env)!, pollIntervalMs: 10, healthTimeoutMs: 1000 },
     });
 
+    expect(result.loaded).toEqual(['HOOK_TOKEN']);
     expect(bao.healthCalls).toBe(3);
     expect(env.OPENROUTER_API_KEY).toBe('plaintext-override');
     expect(env.HOOK_TOKEN).toBe('bao-hook');

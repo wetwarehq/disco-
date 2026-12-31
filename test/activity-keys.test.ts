@@ -19,7 +19,13 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-async function harness(options: { userId?: string; exchangeOk?: boolean; now?: () => number } = {}) {
+async function harness(options: {
+  userId?: string;
+  exchangeOk?: boolean;
+  now?: () => number;
+  storeNames?: ReadonlySet<string>;
+  onStored?: (name: string) => 'scheduled' | 'manual';
+} = {}) {
   const keys = generateKeys(MASTER_KEM);
   const directory = mkdtempSync(join(tmpdir(), 'disco-activity-keys-'));
   const privateKeyPath = join(directory, 'private.key');
@@ -57,6 +63,8 @@ async function harness(options: { userId?: string; exchangeOk?: boolean; now?: (
       openbao: { addr: 'http://openbao.test', mount: 'secret', path: 'disco', token: 'bao' },
       privateKeyPath,
       sessions: new KeySessions(options.now),
+      storeNames: options.storeNames ?? new Set(),
+      ...(options.onStored ? { onStored: options.onStored } : {}),
       fetchImpl: discordFetch,
       log,
     },
@@ -104,8 +112,14 @@ describe('activity keys', () => {
     expect(publicKey).toEqual(h.keys.publicKey);
     const response = await h.save(session, 'EXA_API_KEY', 'sk-test');
     expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ restart: 'manual' });
     expect(open(h.keys.privateKey, 'EXA_API_KEY', h.records.get('EXA_API_KEY')!)).toBe('sk-test');
-    expect(h.log).toHaveBeenCalledWith('secret stored', { name: 'EXA_API_KEY', created: true, by: OWNER });
+    expect(h.log).toHaveBeenCalledWith('secret stored', {
+      name: 'EXA_API_KEY',
+      created: true,
+      by: OWNER,
+      replaced: false,
+    });
     expect(JSON.stringify(h.log.mock.calls)).not.toContain('sk-test');
   });
 
@@ -133,28 +147,57 @@ describe('activity keys', () => {
     async (name) => {
       const h = await harness();
       const { session } = await h.login();
-      expect((await h.save(session, name, 'value')).status).toBe(403);
+      expect((await h.save(session, name, 'value', { overwrite: true })).status).toBe(403);
       expect(h.records.size).toBe(0);
     },
   );
 
-  it('refuses multi-line values and never overwrites', async () => {
-    const h = await harness();
+  it('allows replacements only when requested and calls onStored after successful writes', async () => {
+    const onStored = vi.fn(() => 'scheduled' as const);
+    const h = await harness({ onStored });
     const { session } = await h.login();
     expect((await h.save(session, 'EXA_API_KEY', 'a\nb')).status).toBe(400);
-    expect((await h.save(session, 'EXA_API_KEY', 'first')).status).toBe(201);
+    const first = await h.save(session, 'EXA_API_KEY', 'first');
+    expect(first.status).toBe(201);
+    expect((await first.json()).restart).toBe('scheduled');
+    expect(onStored).toHaveBeenCalledTimes(1);
+    const refused = await h.save(session, 'EXA_API_KEY', 'second');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'exists' });
+    expect(onStored).toHaveBeenCalledTimes(1);
     const second = await h.save(session, 'EXA_API_KEY', 'second', { overwrite: true });
-    expect(second.status).toBe(409);
-    expect(await second.json()).toEqual({ error: 'exists' });
-    expect(open(h.keys.privateKey, 'EXA_API_KEY', h.records.get('EXA_API_KEY')!)).toBe('first');
+    expect(second.status).toBe(200);
+    expect((await second.json()).restart).toBe('scheduled');
+    expect(onStored).toHaveBeenCalledTimes(2);
+    expect(open(h.keys.privateKey, 'EXA_API_KEY', h.records.get('EXA_API_KEY')!)).toBe('second');
+    expect(h.log).toHaveBeenCalledWith('secret stored', {
+      name: 'EXA_API_KEY',
+      created: false,
+      by: OWNER,
+      replaced: true,
+    });
   });
 
-  it('refuses a name that the service environment already sets, even when empty', async () => {
+  it('refuses an environment-only name even when overwrite is requested', async () => {
     vi.stubEnv('EXA_API_KEY', '');
-    const h = await harness();
+    const onStored = vi.fn(() => 'scheduled' as const);
+    const h = await harness({ onStored });
     const { session } = await h.login();
-    expect((await h.save(session, 'EXA_API_KEY', 'sk-test')).status).toBe(409);
+    const response = await h.save(session, 'EXA_API_KEY', 'sk-test', { overwrite: true });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'set in env' });
     expect(h.records.size).toBe(0);
+    expect(onStored).not.toHaveBeenCalled();
+  });
+
+  it('allows replacing a name loaded from the keystore even though it is in the environment', async () => {
+    vi.stubEnv('EXA_API_KEY', 'loaded-value');
+    const h = await harness({ storeNames: new Set(['EXA_API_KEY']) });
+    const { session } = await h.login();
+    expect((await h.save(session, 'EXA_API_KEY', 'first')).status).toBe(201);
+    const replacement = await h.save(session, 'EXA_API_KEY', 'second', { overwrite: true });
+    expect(replacement.status).toBe(200);
+    expect(open(h.keys.privateKey, 'EXA_API_KEY', h.records.get('EXA_API_KEY')!)).toBe('second');
   });
 
   it('limits logins per client and in total', () => {

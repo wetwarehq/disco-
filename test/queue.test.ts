@@ -32,6 +32,30 @@ describe('Queue', () => {
     expect(q.enqueue(env('1'))).toBe(false);
   });
 
+  it('counts running and delivering persistent and ephemeral jobs as active', () => {
+    const q = new Queue(':memory:');
+    q.enqueue(env('running'));
+    q.enqueue(env('delivering', { channelId: 'c2' }));
+    q.enqueue(env('ephemeral', { channelId: 'c3', ephemeral: true }));
+    q.enqueue(env('queued', { channelId: 'c4' }));
+    const running = q.claim(4)!;
+    const delivering = q.claim(4)!;
+    const ephemeral = q.claim(4)!;
+    expect(q.active()).toBe(3);
+    q.setResponse(delivering.rowid, 'answer');
+    expect(q.active()).toBe(3);
+    q.done(running.rowid);
+    q.fail(ephemeral.rowid, 'failed');
+    expect(q.active()).toBe(1);
+    const queued = q.claim(4)!;
+    expect(queued.envelope.id).toBe('queued');
+    expect(q.active()).toBe(2);
+    q.done(delivering.rowid);
+    q.done(queued.rowid);
+    expect(q.active()).toBe(0);
+    q.close();
+  });
+
   it('runs one job per lane and honours the fleet cap', () => {
     const q = new Queue(':memory:');
     q.enqueue(env('1'));

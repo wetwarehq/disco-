@@ -155,6 +155,16 @@ export class Queue {
     return r.changes === 1;
   }
 
+  active(): number {
+    const persistent = this.db
+      .prepare("SELECT COUNT(*) AS count FROM jobs WHERE state IN ('running','delivering')")
+      .get() as { count: number };
+    const ephemeral = [...this.ephemeral.values()].filter(
+      (entry) => entry.state === 'running' || entry.state === 'delivering',
+    ).length;
+    return persistent.count + ephemeral;
+  }
+
   /** Claims the oldest queued job whose lane is idle, respecting the fleet cap. */
   claim(cap: number): Job | null {
     return this.transaction((): Job | null => {
