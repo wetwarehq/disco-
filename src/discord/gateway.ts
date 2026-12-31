@@ -4279,6 +4279,10 @@ export class BotClient implements DiscordBridge {
     await this.client.login(token);
   }
 
+  onThreadDeleted(listener: (threadId: string) => void): void {
+    this.client.on(Events.ThreadDelete, (thread) => listener(thread.id));
+  }
+
   async typing(channelId: string): Promise<void> {
     const ch = await this.client.channels.fetch(channelId);
     if (ch?.isSendable()) await ch.sendTyping();

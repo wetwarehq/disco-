@@ -16,8 +16,14 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agyCommand, agyModel, parseAgy } from '../src/agent/agy.js';
-import { ensureTerminalBox, piCommand, terminalBoxName, tmuxLabel } from '../src/agent/pi.js';
-import { cleanEphemeralDirs, HARNESSES, runHarness, type HarnessName } from '../src/agent/harness.js';
+import { ensureTerminalBox, piCommand, removeThreadBoxes, terminalBoxName, tmuxLabel } from '../src/agent/pi.js';
+import {
+  cleanEphemeralDirs,
+  HARNESSES,
+  runHarness,
+  stopThreadTerminals,
+  type HarnessName,
+} from '../src/agent/harness.js';
 import { spawnCommand, type AgentRun } from '../src/agent/run.js';
 import { parseFleet, type Runtime } from '../src/fleet/config.js';
 import { route } from '../src/router/rules.js';
@@ -771,6 +777,76 @@ describe('ephemeral runHarness', () => {
       runHarness(runtime(), 'pi', run({ ephemeral: true, terminal: true }), { pi: runner }),
     ).resolves.toBe('done');
     expect(() => execFileSync('tmux', ['-L', label, 'has-session'], { stdio: 'ignore' })).toThrow();
+  });
+});
+
+describe('removeThreadBoxes', () => {
+  it('removes only boxes mounted to exact matching thread session suffixes and skips failed inspections', async () => {
+    const threadId = '1581273852506280027';
+    const sources: Record<string, string> = {
+      direct: `/var/lib/disco/sessions/disco-${threadId}`,
+      engineer: `/var/lib/disco/sessions/disco-engineer-${threadId}`,
+      suffix: `/var/lib/disco/sessions/disco-${threadId}5`,
+      prefix: `/var/lib/disco/sessions/disco-9${threadId}`,
+    };
+    const calls: string[][] = [];
+    const fake = dockerExecFake(async (args) => {
+      calls.push(args);
+      if (args[0] === 'ps') {
+        return { stdout: `${Object.keys(sources).join('\n')}\nbroken\n`, stderr: '' };
+      }
+      if (args[0] === 'inspect') {
+        const name = args[3]!;
+        if (name === 'broken') throw new Error('inspect failed');
+        return { stdout: sources[name]!, stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    await expect(removeThreadBoxes(threadId, fake)).resolves.toEqual(['direct', 'engineer']);
+    expect(calls.filter((args) => args[0] === 'rm').map((args) => args[2])).toEqual(['direct', 'engineer']);
+  });
+
+  it('does not call Docker for a non-numeric thread id', async () => {
+    const fake = dockerExecFake(async () => {
+      throw new Error('Docker should not be called');
+    });
+    await expect(removeThreadBoxes('not-a-thread', fake)).resolves.toEqual([]);
+  });
+});
+
+describe('stopThreadTerminals', () => {
+  it('ignores invalid thread ids and missing session directories', async () => {
+    const missing = join(dataDir, 'missing-thread-sessions');
+    await expect(stopThreadTerminals(missing, 'not-a-thread')).resolves.toBeUndefined();
+    await expect(stopThreadTerminals(missing, '1581273852506280027')).resolves.toBeUndefined();
+  });
+
+  it.skipIf(!hasTmux)('stops only matching thread tmux terminals and keeps session directories', async () => {
+    const threadId = '1581273852506280027';
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'disco-stop-thread-'));
+    const matching = join(sessionsDir, `disco-engineer-${threadId}`);
+    const other = join(sessionsDir, `disco-engineer-${threadId}5`);
+    mkdirSync(matching);
+    mkdirSync(other);
+    const matchingLabel = tmuxLabel(matching);
+    const otherLabel = tmuxLabel(other);
+    execFileSync('tmux', ['-L', matchingLabel, 'new-session', '-d', '-s', 'main']);
+    execFileSync('tmux', ['-L', otherLabel, 'new-session', '-d', '-s', 'main']);
+    try {
+      await stopThreadTerminals(sessionsDir, threadId);
+      expect(() => execFileSync('tmux', ['-L', matchingLabel, 'has-session'], { stdio: 'ignore' })).toThrow();
+      expect(() => execFileSync('tmux', ['-L', otherLabel, 'has-session'], { stdio: 'ignore' })).not.toThrow();
+      expect(existsSync(matching)).toBe(true);
+      expect(existsSync(other)).toBe(true);
+    } finally {
+      for (const label of [matchingLabel, otherLabel]) {
+        try {
+          execFileSync('tmux', ['-L', label, 'kill-server'], { stdio: 'ignore' });
+        } catch {}
+      }
+      rmSync(sessionsDir, { recursive: true, force: true });
+    }
   });
 });
 

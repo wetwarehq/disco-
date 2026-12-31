@@ -40,6 +40,7 @@ Set `effort` on a channel, persona, bot, or in `defaults`; the first non-`auto` 
 - `agy` runs Google's Antigravity CLI against OpenRouter's Gemini-compatible API. `AGY_BIN` defaults to `agy`; `AGY_BASE_URL` defaults to `https://openrouter.ai/api`. Telemetry is disabled in each agy session's settings.
 - With `PI_SANDBOX_IMAGE` set, either harness runs in the Docker sandbox image.
 - Pi engineering turns include a `tmux` tool for starting and driving terminal sessions. Sessions and shared links persist across turns, except in temporary runs. The default engineering model is OpenRouter Kimi latest (`openrouter/~moonshotai/kimi-latest`). Agents can use `tmux share` to create read-only sshx links; humans steer through normal Discord messages.
+- Deleting a thread stops its running reply, drops its queued messages, removes its sandboxes (with tmux and sshx) and denies its pending host commands; files stay on disk.
 - Per-channel sandbox containers are labelled `disco.terminal=1`, recreated when the image changes, and can be cleared with `docker rm -f $(docker ps -aq --filter label=disco.terminal=1)`.
 - Simulation and representation turns use `FRONTEND_SANDBOX_IMAGE`, which defaults to `PI_SANDBOX_IMAGE`. If neither is set, frontend generation fails closed without running a harness. Each frontend turn gets a fresh environment under `DATA_DIR/tmp`; only `public-app/` is saved as a snapshot in `DATA_DIR/frontends/<workdir>` and seeded into the next frontend turn. All other files are discarded.
 

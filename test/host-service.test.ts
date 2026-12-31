@@ -146,6 +146,34 @@ describe('HostService', () => {
     expectHostError(() => host.approveWithPasskey(request.id, ASSERTION), 409);
   });
 
+  it('cancels pending host commands in a deleted thread after expiring old requests', async () => {
+    let now = 100;
+    const log = vi.fn();
+    const host = service({ now: () => now, log });
+    const expired = host.request('echo expired', [], 'bot', 'thread-a');
+    now = expired.expiresAt;
+    const cancelled = host.request('echo cancelled', [], 'bot', 'thread-a');
+    const otherChannel = host.request('echo other', [], 'bot', 'thread-b');
+
+    const records = host.cancelChannel('thread-a');
+    expect(records).toEqual([cancelled]);
+    expect(cancelled).toMatchObject({ status: 'denied' });
+    expect(otherChannel.status).toBe('pending');
+    expect(expired.status).toBe('expired');
+    expect(log).toHaveBeenCalledWith('host command cancelled', {
+      id: cancelled.id,
+      command: 'echo cancelled',
+      reason: 'thread deleted',
+    });
+    expectHostError(() => host.deny(cancelled.id, USER), 409, 'This request is no longer pending.');
+    expectHostError(
+      () => host.approveWithPasskey(cancelled.id, ASSERTION),
+      409,
+      'This request is no longer pending.',
+    );
+    await expect(host.approveWithPasskey(otherChannel.id, ASSERTION)).resolves.toMatchObject({ status: 'done' });
+  });
+
   it('rejects protected, invalid, and missing environment keys', () => {
     const host = service({
       env: {
@@ -252,12 +280,12 @@ describe('HostService', () => {
   });
 });
 
-function expectHostError(action: () => unknown, status: number): void {
+function expectHostError(action: () => unknown, status: number, message?: string): void {
   try {
     action();
     throw new Error('expected HostError');
   } catch (error) {
     expect(error).toBeInstanceOf(HostError);
-    expect(error).toMatchObject({ status });
+    expect(error).toMatchObject({ status, ...(message ? { message } : {}) });
   }
 }

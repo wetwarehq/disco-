@@ -112,6 +112,23 @@ async function killTmuxServer(sessionPath: string): Promise<void> {
   });
 }
 
+export async function stopThreadTerminals(sessionsDir: string, threadId: string): Promise<void> {
+  if (!/^\d{1,25}$/.test(threadId)) return;
+  let entries: string[];
+  try {
+    entries = readdirSync(sessionsDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.endsWith(`-${threadId}`)) continue;
+    const sessionPath = join(sessionsDir, entry);
+    killSshxProcesses(sessionPath);
+    await killTmuxServer(sessionPath);
+  }
+}
+
 export async function runHarness(
   rt: Runtime,
   name: HarnessName,

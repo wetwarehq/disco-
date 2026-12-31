@@ -255,6 +255,30 @@ export class Queue {
     this.db.prepare("UPDATE jobs SET state = 'failed', error = ? WHERE rowid = ?").run(error, rowid);
   }
 
+  cancelThread(threadId: string): number {
+    const rowids = this.transaction(() => {
+      const rows = this.db
+        .prepare("SELECT rowid FROM jobs WHERE state = 'queued' AND json_extract(envelope, '$.threadId') = ?")
+        .all(threadId) as { rowid: number }[];
+      this.db
+        .prepare(
+          "UPDATE jobs SET state = 'failed', error = 'thread deleted' WHERE state = 'queued' AND json_extract(envelope, '$.threadId') = ?",
+        )
+        .run(threadId);
+      return rows.map((row) => row.rowid);
+    });
+    for (const rowid of rowids) this.dbSequence.delete(rowid);
+
+    let cancelled = rowids.length;
+    for (const [rowid, entry] of this.ephemeral) {
+      if (entry.state !== 'queued' || entry.job.envelope.threadId !== threadId) continue;
+      this.ephemeralIds.delete(entry.job.envelope.id);
+      this.ephemeral.delete(rowid);
+      cancelled += 1;
+    }
+    return cancelled;
+  }
+
   startExploreThread(thread: ExploreThread): void {
     this.db
       .prepare(

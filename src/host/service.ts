@@ -185,6 +185,25 @@ export class HostService {
     return record;
   }
 
+  cancelChannel(channelId: string): HostRecord[] {
+    this.prune();
+    const finishedAt = this.now();
+    const cancelled: HostRecord[] = [];
+    for (const record of this.records.values()) {
+      if (record.channelId !== channelId || record.status !== 'pending') continue;
+      record.status = 'denied';
+      this.finishedAt.set(record.id, finishedAt);
+      this.logger('host command cancelled', {
+        id: record.id,
+        command: record.command,
+        reason: 'thread deleted',
+      });
+      cancelled.push(record);
+    }
+    this.prune(finishedAt);
+    return cancelled;
+  }
+
   get(id: string): HostRecord | undefined {
     this.prune();
     const record = this.records.get(id);
