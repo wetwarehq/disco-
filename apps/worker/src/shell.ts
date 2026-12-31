@@ -51,14 +51,44 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 async function start(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
   if (params.has('frame_id')) {
-    // A full navigation unloads the published app before anything is typed. The link is `noreferrer`
-    // because DiscordSDK posts its handshake to the referrer's origin, which must not be this one.
+    const sdk = new DiscordSDK(window.DISCORD_CLIENT_ID);
+    // The SDK drops a READY frame it cannot parse (a null avatar), so the frame itself also counts.
+    const readyFrame = new Promise<void>((resolve) => {
+      window.addEventListener('message', (event) => {
+        const data: unknown = event.data;
+        if (Array.isArray(data) && (data[1] as { evt?: unknown } | null)?.evt === 'READY') resolve();
+      });
+    });
+    const ready = withTimeout(Promise.race([sdk.ready(), readyFrame]), SDK_READY_TIMEOUT_MS, 'Activity SDK timed out.');
+    ready.catch(() => {});
+    // Discord answers one handshake per Activity launch, so the login code is requested here.
+    // The form is a full navigation, which unloads the published app before anything is typed.
     const key = document.querySelector<HTMLAnchorElement>('#key')!;
     key.href = `/key${window.location.search}`;
     key.hidden = false;
+    let opening = false;
+    key.addEventListener('click', (event) => {
+      event.preventDefault();
+      if (opening) return;
+      opening = true;
+      ready
+        .then(() =>
+          sdk.commands.authorize({
+            client_id: window.DISCORD_CLIENT_ID,
+            response_type: 'code',
+            state: '',
+            prompt: 'none',
+            scope: ['identify'],
+          }),
+        )
+        .then(({ code }) => window.location.assign(`/key${window.location.search}#code=${encodeURIComponent(code)}`))
+        .catch(() => {
+          opening = false;
+          key.title = 'Discord login failed. Try again.';
+        });
+    });
     try {
-      const sdk = new DiscordSDK(window.DISCORD_CLIENT_ID);
-      await withTimeout(sdk.ready(), SDK_READY_TIMEOUT_MS, 'Activity SDK timed out.');
+      await ready;
       if (!sdk.channelId) {
         showMessage('No app published in this channel yet.');
         return;
