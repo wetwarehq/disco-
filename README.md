@@ -237,6 +237,8 @@ A chain of another family needs an adapter in `src/tools/wallet/chains.ts`. Paym
 }
 ```
 
+In Discord, a user in `allowedUsers` can also ask the bot for a host command: the agent emits a fenced `host` block (`{"op":"run","command":"uptime"}` or `{"op":"status","id":"…"}`), and Disco posts the same approval card in that channel. Blocks in turns started by anyone else are dropped.
+
 Use the Discord card's **Set up passkey** button to get a one-time enrollment link. The first passkey is trust-on-first-use, so set it up right after deploying. The root runner verifies the passkey itself before executing any command. Command output is posted in the channel, so printing secrets exposes them to everyone who can read it. The runner is root, and the `disco` user can reach its socket; `disco` is already in the Docker group and therefore root-equivalent on the host. A compromised `disco` process cannot run an unapproved command, but it can change saved-key values passed to an approved command.
 
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
