@@ -485,4 +485,53 @@ describe('disco-apps worker', () => {
       'GET, HEAD, PUT',
     );
   });
+
+  it('forwards key requests with the Worker token and only the session header', async () => {
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ session: 's' }));
+    const env = {
+      BUCKET: new MemoryBucket(),
+      PUBLISH_TOKEN: 'secret',
+      DISCO_URL: 'https://disco.test',
+      DISCORD_CLIENT_ID: '42',
+      UPSTREAM_FETCH: upstream,
+    } satisfies Env;
+    const post = (path: string, body: string, headers = {}) =>
+      handle(
+        new Request(`https://apps.test${path}`, {
+          method: 'POST',
+          body,
+          headers: { 'content-type': 'application/json', authorization: 'Bearer caller', ...headers },
+        }),
+        env,
+      );
+    const response = await post('/api/keys', '{"name":"A_KEY"}', { 'x-key-session': 's' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(url).toBe('https://disco.test/activity/keys');
+    expect(Object.fromEntries(new Headers(init!.headers))).toEqual({
+      authorization: 'Bearer secret',
+      'content-type': 'application/json',
+      'x-key-session': 's',
+    });
+    await post('/api/keys/session', '{}');
+    expect(upstream.mock.calls[1]![0]).toBe('https://disco.test/activity/keys/session');
+    expect((await post('/api/keys', 'x'.repeat(33 * 1024))).status).toBe(413);
+    expect((await handle(new Request('https://apps.test/api/keys'), env)).status).toBe(405);
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('serves the key form so that published apps cannot frame it', async () => {
+    const env = {
+      BUCKET: new MemoryBucket(),
+      PUBLISH_TOKEN: 'secret',
+      DISCO_URL: 'https://disco.test',
+      DISCORD_CLIENT_ID: '42',
+      ASSETS: { fetch: async () => new Response('<meta content="__DISCORD_CLIENT_ID__">') },
+    } satisfies Env;
+    const response = await handle(new Request('https://apps.test/key'), env);
+    expect(await response.text()).toBe('<meta content="42">');
+    const csp = response.headers.get('content-security-policy');
+    expect(csp).toContain('frame-ancestors https://discord.com https://*.discord.com');
+    expect(csp).not.toContain('discordsays');
+  });
 });

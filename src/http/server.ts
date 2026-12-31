@@ -20,6 +20,7 @@ import { runHttpAsk } from './ask.js';
 import { handleHookRequest, type HookDeps } from './hook.js';
 import { authorized, HttpError, MAX_BODY, readBody, readJson, sendJson, type AnswerResult } from './shared.js';
 import { handleSetupRequest, type SetupDeps } from './setup.js';
+import { handleActivityKeysRequest, type ActivityKeysDeps } from './activity-keys.js';
 import { handleSecretsRequest, type SecretsDeps } from './secrets.js';
 
 const MAX_WEBHOOK_BODY = 1024 * 1024;
@@ -33,6 +34,7 @@ export interface HttpDeps {
   parse?: (url: string) => Promise<ParseResult>;
   setup?: SetupDeps;
   secrets?: SecretsDeps;
+  activityKeys?: ActivityKeysDeps;
   linearWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   githubWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   lumaWebhook?: { secret: string; notify: (content: string) => Promise<void> };
@@ -452,6 +454,10 @@ async function handle(
       return;
     }
     await handleLumaWebhook(req, res, deps.lumaWebhook, lumaDeliveries, lumaDeliveryOrder);
+    return;
+  }
+  if (pathname === '/activity/keys' || pathname === '/activity/keys/session') {
+    await handleActivityKeysRequest(req, res, pathname, deps.activityKeys);
     return;
   }
   if (pathname === '/api/secrets' || pathname === '/api/secrets/pubkey') {

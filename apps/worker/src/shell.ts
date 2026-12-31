@@ -51,6 +51,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 async function start(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
   if (params.has('frame_id')) {
+    const key = document.querySelector<HTMLButtonElement>('#key')!;
+    key.hidden = false;
+    // A full navigation unloads the published app before anything is typed.
+    key.addEventListener('click', () => window.location.assign(`/key${window.location.search}`));
     try {
       const sdk = new DiscordSDK(window.DISCORD_CLIENT_ID);
       await withTimeout(sdk.ready(), SDK_READY_TIMEOUT_MS, 'Activity SDK timed out.');
