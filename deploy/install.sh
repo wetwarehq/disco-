@@ -61,6 +61,14 @@ if [ -f /etc/disco/deploy_key ]; then
   fi
   systemctl enable --now disco-autodeploy.timer
 fi
+# Optional Tailscale host join (deploy/tailscale.md): installs a gated oneshot unit only
+# when the operator has provided TAILSCALE_AUTH_KEY. Nothing changes when unset.
+if [ -f /etc/disco/tailscale.env ] || grep -qs '^TAILSCALE_AUTH_KEY=.' /etc/disco/env; then
+  install -m 644 deploy/disco-tailscale.service /etc/systemd/system/disco-tailscale.service
+  systemctl daemon-reload
+  systemctl enable disco-tailscale
+  systemctl start disco-tailscale || echo "tailscale join deferred; see journalctl -u disco-tailscale"
+fi
 systemctl enable disco
 systemctl restart disco
 systemctl --no-pager status disco | head -5
