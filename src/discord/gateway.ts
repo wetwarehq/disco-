@@ -2916,37 +2916,6 @@ export class BotClient implements DiscordBridge {
       return;
     }
 
-    if (interaction.commandName === 'roll') {
-      const scene = interaction.options.getString('scene')?.trim() ?? '';
-      if (!scene) {
-        await interaction.reply({
-          content: 'Give me a scene to roll.',
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
-        return;
-      }
-      await interaction.deferReply();
-      let initial = true;
-      const send = (payload: RollMessagePayload) => {
-        if (initial) {
-          initial = false;
-          return interaction.editReply(payload);
-        }
-        return interaction.followUp(payload);
-      };
-      const retryAfter = await this.runRollGuard(interaction.user.id, () =>
-        this.startRollStory(send, interaction.user.id, scene),
-      );
-      if (retryAfter !== null) {
-        await interaction.editReply({
-          content: rollBlockedMessage(retryAfter),
-          allowedMentions: { parse: [] },
-        });
-      }
-      return;
-    }
-
     if (interaction.commandName === 'video') {
       const prompt = interaction.options.getString('prompt', true).trim();
       const selectedStyle = interaction.options.getString('style');
@@ -3871,12 +3840,6 @@ export class BotClient implements DiscordBridge {
     }
   }
 
-  private async sendRollPayload(channelId: string, payload: RollMessagePayload): Promise<void> {
-    const channel = await this.client.channels.fetch(channelId);
-    if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-    await channel.send(payload);
-  }
-
   async startRecurseThread(channelId: string, name: string, header: string, spec: string): Promise<RecurseThread> {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel || !channel.isTextBased() || channel.isDMBased()) throw new Error('channel unavailable');
@@ -4104,14 +4067,10 @@ export class BotClient implements DiscordBridge {
   }
 
   private async interactionError(
-    interaction: ButtonInteraction | ChatInputCommandInteraction | ModalSubmitInteraction,
+    interaction: ButtonInteraction | ChatInputCommandInteraction,
     error: unknown,
   ): Promise<void> {
-    const command = interaction.isChatInputCommand()
-      ? interaction.commandName
-      : interaction.isModalSubmit()
-        ? 'roll'
-        : 'launch';
+    const command = interaction.isChatInputCommand() ? interaction.commandName : 'launch';
     log('interaction error', { bot: this.bot.name, command, error: errorMessage(error) });
     try {
       const reply = {
@@ -4361,12 +4320,6 @@ export class BotClient implements DiscordBridge {
 
   destroy(): Promise<void> {
     for (const s of this.voice.values()) s.leave();
-    this.rollSessionEndUnsubscribe?.();
-    this.rollSessionEndUnsubscribe = undefined;
     return this.client.destroy();
   }
-}
-
-function rollBlockedMessage(retryAfter: number): string {
-  return `Roll already running or on cooldown — try again in ${retryAfter}s.`;
 }
