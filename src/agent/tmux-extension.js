@@ -42,7 +42,7 @@ function sessionNames(output) {
 function atomicSnapshot(path, text) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporary, text, { mode: 0o600 });
+    writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 });
     renameSync(temporary, path);
   } finally {
     try {
@@ -93,7 +93,7 @@ export function registerTmuxTool(pi, options = {}) {
       }
       for (const name of names) {
         try {
-          const pane = await invoke(['capture-pane', '-p', '-J', '-t', name, '-S', '-200']);
+          const pane = await invoke(['capture-pane', '-p', '-J', '-t', `=${name}:`, '-S', '-200']);
           atomicSnapshot(join(snapshotDir, `${name}.txt`), pane);
         } catch {
           try {
@@ -155,19 +155,19 @@ export function registerTmuxTool(pi, options = {}) {
             await invoke([
               'send-keys',
               '-t',
-              session,
+              `=${session}:`,
               ...(isTmuxKey(params.keys) ? [] : ['-l']),
               params.keys,
             ]);
-            if (params.enter !== false) await invoke(['send-keys', '-t', session, 'Enter']);
+            if (params.enter !== false) await invoke(['send-keys', '-t', `=${session}:`, 'Enter']);
             await new Promise((resolve) => setTimeout(resolve, 500));
-            output = await invoke(['capture-pane', '-p', '-J', '-t', session, '-S', '-40']);
+            output = await invoke(['capture-pane', '-p', '-J', '-t', `=${session}:`, '-S', '-40']);
             break;
           }
           case 'read': {
             const requestedLines = Number.isFinite(params.lines) ? Math.trunc(params.lines) : 200;
             const lines = Math.min(2000, Math.max(1, requestedLines));
-            output = await invoke(['capture-pane', '-p', '-J', '-t', session, '-S', `-${lines}`]);
+            output = await invoke(['capture-pane', '-p', '-J', '-t', `=${session}:`, '-S', `-${lines}`]);
             break;
           }
           case 'list': {
@@ -175,7 +175,7 @@ export function registerTmuxTool(pi, options = {}) {
             break;
           }
           case 'kill':
-            await invoke(['kill-session', '-t', session]);
+            await invoke(['kill-session', '-t', `=${session}`]);
             output = `Killed tmux session ${session}`;
             break;
           default:

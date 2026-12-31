@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -20,7 +20,14 @@ afterEach(() => {
 });
 
 async function harness(
-  options: { userId?: string; exchangeOk?: boolean; now?: () => number; terminalsAllowedUsers?: string[] } = {},
+  options: {
+    userId?: string;
+    exchangeOk?: boolean;
+    now?: () => number;
+    terminalsAllowedUsers?: string[];
+    sandboxed?: boolean;
+    runTmux?: (label: string, args: string[]) => Promise<string>;
+  } = {},
 ) {
   const keys = generateKeys(MASTER_KEM);
   const directory = mkdtempSync(join(tmpdir(), 'disco-activity-keys-'));
@@ -68,6 +75,8 @@ async function harness(
       allowedUsers: options.terminalsAllowedUsers ?? [OWNER],
       sessions,
       dataDir: directory,
+      sandboxed: options.sandboxed ?? true,
+      ...(options.runTmux ? { runTmux: options.runTmux } : {}),
     },
   });
   vi.stubGlobal('fetch', ((input, init) =>
@@ -226,26 +235,28 @@ describe('activity terminals', () => {
   it('returns channel snapshots with filename validation', async () => {
     const h = await harness();
     const { session } = await h.login();
-    const directory = join(h.directory, 'terminals', '123');
+    const label = '0123456789ab';
+    const directory = join(h.directory, 'terminals', '123', label);
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'main.txt'), 'agent output');
     writeFileSync(join(directory, 'bad name.txt'), 'must not be returned');
     const response = await h.get('/activity/terminals?channel=123', { 'x-key-session': session });
     expect(response.status).toBe(200);
     const result = (await response.json()) as {
-      sessions: { name: string; text: string; updatedAt: string }[];
+      sessions: { id: string; name: string; text: string; updatedAt: string }[];
     };
     expect(result.sessions).toHaveLength(1);
-    expect(result.sessions[0]).toMatchObject({ name: 'main', text: 'agent output' });
+    expect(result.sessions[0]).toMatchObject({ id: `${label}/main`, name: 'main', text: 'agent output' });
     expect(Number.isNaN(Date.parse(result.sessions[0]!.updatedAt))).toBe(false);
   });
 
   it('caps responses to 16 sessions and 64 KB per snapshot', async () => {
     const h = await harness();
     const { session } = await h.login();
-    const directory = join(h.directory, 'terminals', '123');
-    mkdirSync(directory, { recursive: true });
     for (let index = 0; index < 20; index++) {
+      const label = index < 10 ? '000000000001' : '000000000002';
+      const directory = join(h.directory, 'terminals', '123', label);
+      mkdirSync(directory, { recursive: true });
       const path = join(directory, `session-${index}.txt`);
       writeFileSync(path, 'x'.repeat(70_000));
       const time = new Date(1_700_000_000_000 + index * 1000);
@@ -255,5 +266,69 @@ describe('activity terminals', () => {
     const result = (await response.json()) as { sessions: { text: string }[] };
     expect(result.sessions).toHaveLength(16);
     expect(result.sessions.every((item) => new TextEncoder().encode(item.text).byteLength <= 64 * 1024)).toBe(true);
+  });
+
+  it('does not serve symlinked snapshots or label directories', async () => {
+    const h = await harness();
+    const { session } = await h.login();
+    const channelDirectory = join(h.directory, 'terminals', '123');
+    const labelDirectory = join(channelDirectory, '0123456789ab');
+    const outsideDirectory = join(h.directory, 'outside');
+    mkdirSync(labelDirectory, { recursive: true });
+    mkdirSync(outsideDirectory);
+    writeFileSync(join(labelDirectory, 'main.txt'), 'safe snapshot');
+    writeFileSync(join(h.directory, 'outside.txt'), 'must not be served');
+    writeFileSync(join(outsideDirectory, 'escaped.txt'), 'must not be served');
+    symlinkSync(join(h.directory, 'outside.txt'), join(labelDirectory, 'linked.txt'));
+    symlinkSync(outsideDirectory, join(channelDirectory, 'abcdef012345'));
+
+    const response = await h.get('/activity/terminals?channel=123', { 'x-key-session': session });
+    const result = (await response.json()) as { sessions: { id: string; text: string }[] };
+    expect(result.sessions).toEqual([
+      { id: '0123456789ab/main', name: 'main', text: 'safe snapshot', updatedAt: expect.any(String) },
+    ]);
+  });
+
+  it('captures host sessions live and removes stale snapshot data', async () => {
+    const calls: { label: string; args: string[] }[] = [];
+    const liveLabel = 'aaaaaaaaaaaa';
+    const goneLabel = 'bbbbbbbbbbbb';
+    const h = await harness({
+      sandboxed: false,
+      runTmux: async (label, args) => {
+        calls.push({ label, args });
+        if (label === goneLabel) throw new Error('no server running on the test socket');
+        if (args[0] === 'list-sessions') return 'main\n';
+        if (args[0] === 'capture-pane') return 'live output';
+        throw new Error('unexpected tmux command');
+      },
+    });
+    const { session } = await h.login();
+    const liveDirectory = join(h.directory, 'terminals', '123', liveLabel);
+    const goneDirectory = join(h.directory, 'terminals', '123', goneLabel);
+    mkdirSync(liveDirectory, { recursive: true });
+    mkdirSync(goneDirectory, { recursive: true });
+    const staleSnapshot = join(liveDirectory, 'gone.txt');
+    writeFileSync(staleSnapshot, 'stale');
+    writeFileSync(join(goneDirectory, 'main.txt'), 'stale server data');
+
+    const response = await h.get('/activity/terminals?channel=123', { 'x-key-session': session });
+    const result = (await response.json()) as {
+      sessions: { id: string; name: string; text: string; updatedAt: string }[];
+    };
+    expect(result.sessions).toHaveLength(1);
+    expect(result.sessions[0]).toMatchObject({
+      id: `${liveLabel}/main`,
+      name: 'main',
+      text: 'live output',
+    });
+    expect(Number.isNaN(Date.parse(result.sessions[0]!.updatedAt))).toBe(false);
+    expect(existsSync(staleSnapshot)).toBe(false);
+    expect(existsSync(goneDirectory)).toBe(false);
+    expect(calls).toEqual([
+      { label: liveLabel, args: ['list-sessions', '-F', '#{session_name}'] },
+      { label: liveLabel, args: ['capture-pane', '-p', '-J', '-t', '=main:', '-S', '-200'] },
+      { label: goneLabel, args: ['list-sessions', '-F', '#{session_name}'] },
+    ]);
   });
 });

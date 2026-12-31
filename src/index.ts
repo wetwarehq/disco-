@@ -1406,6 +1406,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
           allowedUsers: keys.allowedUsers,
           sessions: keySessions,
           dataDir: rt.dataDir,
+          sandboxed: Boolean(rt.sandboxImage),
         }
       : undefined;
   httpServer = createHttpServer({

@@ -59,8 +59,8 @@ describe('tmux extension', () => {
     expect(isTmuxKey('Enter')).toBe(true);
     expect(isTmuxKey('echo hi')).toBe(false);
     await registered.execute('control-key', { action: 'send', session: 'main', keys: 'C-c', enter: false });
-    expect(calls[0]).toEqual(['send-keys', '-t', 'main', 'C-c']);
-    expect(calls[1]).toEqual(['capture-pane', '-p', '-J', '-t', 'main', '-S', '-40']);
+    expect(calls[0]).toEqual(['send-keys', '-t', '=main:', 'C-c']);
+    expect(calls[1]).toEqual(['capture-pane', '-p', '-J', '-t', '=main:', '-S', '-40']);
   });
 
   it.skipIf(!hasTmux)('runs new, send, read, list, and kill against a real tmux server', async () => {
@@ -85,6 +85,25 @@ describe('tmux extension', () => {
       expect((await registered.execute('kill', { action: 'kill', session })).isError).toBeUndefined();
       expect(existsSync(join(snapshots, `${session}.txt`))).toBe(false);
       expect(text(await registered.execute('list', { action: 'list' }))).toBe('[]');
+    } finally {
+      try {
+        execFileSync('tmux', ['-L', label, 'kill-server'], { stdio: 'ignore' });
+      } catch {}
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!hasTmux)('does not kill a prefix-matching session when the exact session is gone', async () => {
+    const label = randomBytes(6).toString('hex');
+    const work = mkdtempSync(join(tmpdir(), 'disco-tmux-exact-'));
+    const registered = tool({ label, cwd: work });
+    try {
+      execFileSync('tmux', ['-L', label, 'new-session', '-d', '-s', 'build-logs']);
+      const killed = await registered.execute('kill-missing-build', { action: 'kill', session: 'build' });
+      expect(killed.isError).toBe(true);
+      expect(text(await registered.execute('list-after-kill', { action: 'list' }))).toBe('["build-logs"]');
+      const names = execFileSync('tmux', ['-L', label, 'list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' });
+      expect(names.trim()).toBe('build-logs');
     } finally {
       try {
         execFileSync('tmux', ['-L', label, 'kill-server'], { stdio: 'ignore' });

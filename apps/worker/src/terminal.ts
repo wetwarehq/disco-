@@ -1,6 +1,6 @@
 import { ActivityRequestError, connectActivity, loginActivity, requestActivity } from './activity-login.js';
 
-type TerminalSnapshot = { name: string; text: string; updatedAt: string };
+type TerminalSnapshot = { id: string; name: string; text: string; updatedAt: string };
 type TerminalResponse = { sessions: TerminalSnapshot[] };
 
 const dialog = document.querySelector<HTMLDialogElement>('#modal')!;
@@ -22,17 +22,21 @@ function render(): void {
     status.textContent = 'No terminals running in this channel';
     return;
   }
-  const selectedName = select.value;
+  const selectedId = select.value;
+  const nameCounts = new Map<string, number>();
+  for (const snapshot of snapshots) nameCounts.set(snapshot.name, (nameCounts.get(snapshot.name) ?? 0) + 1);
   select.replaceChildren(
     ...snapshots.map((snapshot) => {
       const option = document.createElement('option');
-      option.value = snapshot.name;
-      option.textContent = snapshot.name;
+      option.value = snapshot.id;
+      const label = snapshot.id.split('/')[0] ?? '';
+      option.textContent =
+        nameCounts.get(snapshot.name)! > 1 ? `${snapshot.name} (${label.slice(0, 6)})` : snapshot.name;
       return option;
     }),
   );
-  const active = snapshots.find((snapshot) => snapshot.name === selectedName) ?? snapshots[0]!;
-  select.value = active.name;
+  const active = snapshots.find((snapshot) => snapshot.id === selectedId) ?? snapshots[0]!;
+  select.value = active.id;
   select.disabled = false;
   output.textContent = active.text;
   output.scrollTop = output.scrollHeight;

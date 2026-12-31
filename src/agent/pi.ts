@@ -1,5 +1,15 @@
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  constants,
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
 import { spawnCommand, type AgentRun, type Command } from './run.js';
@@ -8,6 +18,29 @@ export type { AgentRun, Command, PiRun } from './run.js';
 
 export function tmuxLabel(sessionDir: string): string {
   return createHash('sha256').update(sessionDir).digest('hex').slice(0, 12);
+}
+
+function writeFileNoFollow(path: string, content: string): void {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (fstatSync(descriptor).isFile() && readFileSync(descriptor, 'utf8') === content) return;
+  } catch {} finally {
+    if (descriptor !== undefined) {
+      try {
+        closeSync(descriptor);
+      } catch {}
+    }
+  }
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, path);
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch {}
+  }
 }
 
 /**
@@ -22,21 +55,19 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
   mkdirSync(work, { recursive: true });
   mkdirSync(session, { recursive: true });
   const systemPath = join(session, 'system.md');
-  if (!existsSync(systemPath) || readFileSync(systemPath, 'utf8') !== run.prompt.system) {
-    writeFileSync(systemPath, run.prompt.system);
-  }
+  writeFileNoFollow(systemPath, run.prompt.system);
   const terminalChannel = run.terminal?.channel;
-  const snapshotDir = terminalChannel && /^\d{1,24}$/.test(terminalChannel)
-    ? resolve(rt.dataDir, 'terminals', terminalChannel)
-    : undefined;
-  const terminalLabel = snapshotDir ? tmuxLabel(session) : undefined;
+  const terminalLabel =
+    terminalChannel !== undefined && /^\d{1,24}$/.test(terminalChannel) ? tmuxLabel(session) : undefined;
+  const snapshotDir =
+    terminalChannel !== undefined && terminalLabel !== undefined
+      ? resolve(rt.dataDir, 'terminals', terminalChannel, terminalLabel)
+      : undefined;
   const terminalPath = join(session, 'tmux.js');
   if (snapshotDir) {
     mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
     const terminalExtension = readFileSync(new URL('./tmux-extension.js', import.meta.url), 'utf8');
-    if (!existsSync(terminalPath) || readFileSync(terminalPath, 'utf8') !== terminalExtension) {
-      writeFileSync(terminalPath, terminalExtension);
-    }
+    writeFileNoFollow(terminalPath, terminalExtension);
   }
   const inBox = Boolean(rt.sandboxImage);
   const sessionPath = inBox ? '/session' : session;

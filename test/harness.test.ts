@@ -1,5 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -52,7 +63,7 @@ describe('piCommand', () => {
     const hostRun = run({ session: 'terminal-host', terminal: { channel: '123' } });
     const hostSession = join(dataDir, 'sessions', hostRun.session);
     const hostLabel = tmuxLabel(hostSession);
-    const hostSnapshotDir = join(dataDir, 'terminals', '123');
+    const hostSnapshotDir = join(dataDir, 'terminals', '123', hostLabel);
     const hostCommand = piCommand(runtime(), hostRun);
     expect(hostCommand.args).toContain('-e');
     expect(hostCommand.args).toContain(`${hostSession}/tmux.js`);
@@ -65,13 +76,14 @@ describe('piCommand', () => {
     const dockerRun = run({ session: 'terminal-docker', terminal: { channel: '123' } });
     const dockerSession = join(dataDir, 'sessions', dockerRun.session);
     const dockerLabel = tmuxLabel(dockerSession);
+    const dockerSnapshotDir = join(dataDir, 'terminals', '123', dockerLabel);
     const dockerCommand = piCommand(runtime({ sandboxImage: 'disco-pi' }), dockerRun);
     const extensionIndex = dockerCommand.args.indexOf('-e', dockerCommand.args.indexOf('--append-system-prompt') + 2);
     expect(dockerCommand.args[extensionIndex + 1]).toBe('/session/tmux.js');
     expect(dockerCommand.args).toContain('DISCO_TMUX_LABEL');
     expect(dockerCommand.env.DISCO_TMUX_LABEL).toBe(dockerLabel);
     expect(dockerCommand.env.DISCO_TMUX_SNAPSHOT_DIR).toBe('/terminals');
-    expect(dockerCommand.args).toContain(`${hostSnapshotDir}:/terminals`);
+    expect(dockerCommand.args).toContain(`${dockerSnapshotDir}:/terminals`);
     expect(dockerCommand.args).toContain('DISCO_TMUX_SNAPSHOT_DIR=/terminals');
 
     const regularHost = piCommand(runtime(), run({ session: 'regular-host' }));
@@ -84,6 +96,29 @@ describe('piCommand', () => {
     const invalidChannel = piCommand(runtime(), run({ session: 'invalid-channel', terminal: { channel: '../123' } }));
     expect(invalidChannel.args).not.toContain('-e');
     expect(invalidChannel.env).not.toHaveProperty('DISCO_TMUX_SNAPSHOT_DIR');
+  });
+
+  it('replaces a planted tmux extension symlink without changing its target', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'disco-pi-symlink-'));
+    try {
+      const sessionPath = join(directory, 'session');
+      const outsidePath = join(directory, 'outside.js');
+      const extensionPath = join(sessionPath, 'tmux.js');
+      mkdirSync(sessionPath);
+      writeFileSync(outsidePath, 'outside content');
+      symlinkSync(outsidePath, extensionPath);
+
+      piCommand(
+        runtime({ dataDir: directory }),
+        run({ sessionPath, terminal: { channel: '123' } }),
+      );
+
+      expect(lstatSync(extensionPath).isSymbolicLink()).toBe(false);
+      expect(readFileSync(extensionPath, 'utf8')).toContain('registerTmuxTool');
+      expect(readFileSync(outsidePath, 'utf8')).toBe('outside content');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('keeps GitHub, alphaXiv and X credentials out of the child environment', () => {
@@ -385,8 +420,9 @@ describe('ephemeral runHarness', () => {
     const runner = async (_rt: Runtime, input: AgentRun) => {
       label = tmuxLabel(input.sessionPath!);
       execFileSync('tmux', ['-L', label, 'new-session', '-d', '-s', 'main']);
-      snapshotPath = join(dataDir, 'terminals', '123', 'main.txt');
-      mkdirSync(join(dataDir, 'terminals', '123'), { recursive: true });
+      const snapshotDir = join(dataDir, 'terminals', '123', label);
+      snapshotPath = join(snapshotDir, 'main.txt');
+      mkdirSync(snapshotDir, { recursive: true });
       writeFileSync(snapshotPath, 'terminal snapshot');
       return 'done';
     };
@@ -395,6 +431,27 @@ describe('ephemeral runHarness', () => {
     ).resolves.toBe('done');
     expect(() => execFileSync('tmux', ['-L', label, 'has-session'], { stdio: 'ignore' })).toThrow();
     expect(existsSync(snapshotPath)).toBe(false);
+  });
+
+  it.each([false, true])('removes Docker terminal snapshots for ephemeral=%s', async (ephemeral) => {
+    let snapshotDir = '';
+    const runner = async (_rt: Runtime, input: AgentRun) => {
+      const sessionPath = input.sessionPath ?? join(dataDir, 'sessions', input.session);
+      snapshotDir = join(dataDir, 'terminals', '123', tmuxLabel(sessionPath));
+      mkdirSync(snapshotDir, { recursive: true });
+      writeFileSync(join(snapshotDir, 'main.txt'), 'terminal snapshot');
+      return 'done';
+    };
+    await expect(
+      runHarness(
+        runtime({ sandboxImage: 'disco-pi' }),
+        'pi',
+        run({ ephemeral, terminal: { channel: '123' } }),
+        { pi: runner },
+      ),
+    ).resolves.toBe('done');
+    expect(snapshotDir).not.toBe('');
+    expect(existsSync(snapshotDir)).toBe(false);
   });
 });
 

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
@@ -40,6 +40,32 @@ export async function withFallback(
   }
 }
 
+async function cleanupTerminal(
+  rt: Runtime,
+  name: HarnessName,
+  run: AgentRun,
+  sessionPath: string,
+  ephemeral: boolean,
+): Promise<void> {
+  const channel = run.terminal?.channel;
+  if (name !== 'pi' || !channel || !/^\d{1,24}$/.test(channel)) return;
+  const label = tmuxLabel(sessionPath);
+  const snapshotDir = join(rt.dataDir, 'terminals', channel, label);
+  if (rt.sandboxImage) {
+    rmSync(snapshotDir, { recursive: true, force: true });
+    return;
+  }
+  if (!ephemeral) return;
+  await new Promise<void>((resolve) => {
+    try {
+      execFile('tmux', ['-L', label, 'kill-server'], { timeout: 5000 }, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+  rmSync(snapshotDir, { recursive: true, force: true });
+}
+
 export async function runHarness(
   rt: Runtime,
   name: HarnessName,
@@ -47,7 +73,14 @@ export async function runHarness(
   runners: Partial<Record<HarnessName, HarnessRunner>> = {},
 ): Promise<string> {
   const execute = runners[name] ?? (name === 'agy' ? runAgy : runPi);
-  if (!run.ephemeral) return execute(rt, run);
+  if (!run.ephemeral) {
+    const sessionPath = run.sessionPath ?? resolve(rt.dataDir, 'sessions', run.session);
+    try {
+      return await execute(rt, run);
+    } finally {
+      await cleanupTerminal(rt, name, run, sessionPath, false);
+    }
+  }
 
   const tempDir = resolve(rt.dataDir, 'tmp');
   mkdirSync(tempDir, { recursive: true, mode: 0o700 });
@@ -60,60 +93,7 @@ export async function runHarness(
     chmodSync(workPath, 0o700);
     return await execute(rt, { ...run, workPath, sessionPath });
   } finally {
-    const tmuxSessionPath = sessionPath;
-    const terminalChannel = run.terminal?.channel;
-    if (
-      name === 'pi' &&
-      !rt.sandboxImage &&
-      tmuxSessionPath &&
-      terminalChannel &&
-      /^\d{1,24}$/.test(terminalChannel)
-    ) {
-      await new Promise<void>((resolve) => {
-        const removeSnapshots = (names: string[]) => {
-          for (const session of names) {
-            try {
-              unlinkSync(join(rt.dataDir, 'terminals', terminalChannel, `${session}.txt`));
-            } catch {}
-          }
-        };
-        const killServer = (names: string[]) => {
-          try {
-            execFile(
-              'tmux',
-              ['-L', tmuxLabel(tmuxSessionPath), 'kill-server'],
-              { timeout: 5000 },
-              () => {
-                removeSnapshots(names);
-                resolve();
-              },
-            );
-          } catch {
-            removeSnapshots(names);
-            resolve();
-          }
-        };
-        try {
-          execFile(
-            'tmux',
-            ['-L', tmuxLabel(tmuxSessionPath), 'list-sessions', '-F', '#{session_name}'],
-            { timeout: 5000 },
-            (error, stdout) => {
-              const names =
-                !error && stdout
-                  ? stdout
-                      .trim()
-                      .split('\n')
-                      .filter((session) => /^[A-Za-z0-9_-]{1,32}$/.test(session))
-                  : [];
-              killServer(names);
-            },
-          );
-        } catch {
-          killServer([]);
-        }
-      });
-    }
+    if (sessionPath) await cleanupTerminal(rt, name, run, sessionPath, true);
     if (workPath) rmSync(workPath, { recursive: true, force: true });
     if (sessionPath) rmSync(sessionPath, { recursive: true, force: true });
   }
