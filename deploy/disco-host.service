@@ -9,7 +9,7 @@ RuntimeDirectory=disco-host
 RuntimeDirectoryMode=0750
 StateDirectory=disco-host
 StateDirectoryMode=0700
-ExecStart=/usr/bin/node /opt/disco/deploy/host-runner.mjs --socket /run/disco-host/host.sock --state /var/lib/disco-host --config /etc/disco/fleet.json
+ExecStart=/usr/bin/node /usr/local/lib/disco-host/host-runner.mjs --socket /run/disco-host/host.sock --state /var/lib/disco-host --config /etc/disco/fleet.json
 Restart=always
 RestartSec=5
 
