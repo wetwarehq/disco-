@@ -23,15 +23,16 @@
       #key {
         position: fixed;
         z-index: 1;
+        display: grid;
+        place-items: center;
         right: max(0.5rem, env(safe-area-inset-right));
         bottom: max(0.5rem, env(safe-area-inset-bottom));
         width: 44px;
         height: 44px;
-        border: 0;
         border-radius: 50%;
         background: #2b2d31cc;
         font-size: 1.25rem;
-        cursor: pointer;
+        text-decoration: none;
       }
       #app { position: fixed; inset: 0; border: 0; width: 100%; height: 100%; }
     </style>
@@ -41,6 +42,6 @@
   <body>
     <main id="status">Loading Activity…</main>
     <iframe id="app" title="Published app" allow="autoplay; fullscreen; camera; microphone; display-capture; clipboard-write; gamepad; xr-spatial-tracking; screen-wake-lock; accelerometer; gyroscope" allowfullscreen hidden></iframe>
-    <button id="key" type="button" aria-label="Add an agent key" title="Add an agent key" hidden>🔑</button>
+    <a id="key" rel="noreferrer" aria-label="Add an agent key" title="Add an agent key" hidden>🔑</a>
   </body>
 </html>
