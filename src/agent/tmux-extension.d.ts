@@ -13,6 +13,17 @@ interface TmuxToolApi {
 }
 
 export function isTmuxKey(key: string): boolean;
+export function sshxSocketUrl(reader: string): string;
+export function sshxZeros(secret: string): Promise<Uint8Array>;
+export function cborEncode(value: unknown): Uint8Array;
+export function cborDecode(input: Uint8Array | ArrayBuffer): unknown;
+interface SshxSocket {
+  binaryType: string;
+  send(data: Uint8Array): void;
+  close(): void;
+  addEventListener(type: 'message', listener: (event: { data: ArrayBuffer | Uint8Array }) => void): void;
+  addEventListener(type: 'error' | 'close', listener: () => void): void;
+}
 export function registerTmuxTool(
   pi: TmuxToolApi,
   options?: {
@@ -22,6 +33,7 @@ export function registerTmuxTool(
     server?: string;
     invoke?: (args: string[]) => Promise<string>;
     spawn?: typeof import('node:child_process').spawn;
+    connect?: (url: string) => SshxSocket;
   },
 ): void;
 declare const tmuxExtension: (pi: TmuxToolApi) => void;

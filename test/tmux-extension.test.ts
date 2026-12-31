@@ -5,7 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import { isTmuxKey, registerTmuxTool } from '../src/agent/tmux-extension.js';
+import {
+  cborDecode,
+  cborEncode,
+  isTmuxKey,
+  registerTmuxTool,
+  sshxSocketUrl,
+  sshxZeros,
+} from '../src/agent/tmux-extension.js';
 
 type TmuxTool = {
   execute(
@@ -53,6 +60,38 @@ function tool(options: Parameters<typeof registerTmuxTool>[1] = {}): TmuxTool {
   return registered;
 }
 
+type Connect = NonNullable<NonNullable<Parameters<typeof registerTmuxTool>[1]>['connect']>;
+
+function fakeSshxServer(reply: 'ok' | 'invalidAuth' = 'ok') {
+  const urls: string[] = [];
+  const received: Array<Record<string, unknown>> = [];
+  const connect: Connect = (url) => {
+    urls.push(url);
+    const listeners = new Map<string, Array<(event?: { data: Uint8Array }) => void>>();
+    const emit = (type: string, message?: unknown) =>
+      queueMicrotask(() => {
+        for (const listener of listeners.get(type) ?? []) {
+          listener(message === undefined ? undefined : { data: cborEncode(message) });
+        }
+      });
+    emit('message', { hello: [1, 'main'] });
+    return {
+      binaryType: 'blob',
+      send(data: Uint8Array) {
+        const message = cborDecode(data) as Record<string, unknown>;
+        received.push(message);
+        if ('authenticate' in message && reply === 'invalidAuth') emit('message', { invalidAuth: [] });
+        if ('create' in message) emit('message', { shells: [[7, { x: 0, y: 0, rows: 24, cols: 80 }]] });
+      },
+      close: vi.fn(),
+      addEventListener(type: string, listener: (event?: { data: Uint8Array }) => void) {
+        listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+      },
+    } as unknown as ReturnType<Connect>;
+  };
+  return { connect, urls, received };
+}
+
 function text(result: Awaited<ReturnType<TmuxTool['execute']>>): string {
   return result.content[0]?.text ?? '';
 }
@@ -86,13 +125,11 @@ describe('tmux extension', () => {
     const calls: string[][] = [];
     const children: FakeChild[] = [];
     const spawnCalls: string[][] = [];
+    const sshx = fakeSshxServer();
     const spawn = ((command: string, args: readonly string[]) => {
       expect(command).toBe('sshx');
       const child = fakeChild(20_000 + children.length);
-      const output =
-        children.length === 0
-          ? 'Read-only link: https://sshx.io/s/test#reader-key Writable link: https://sshx.io/s/test#reader-key,editor-key\n'
-          : 'https://sshx.io/s/test#reader-key,editor-key\n';
+      const output = 'https://sshx.io/s/test#reader-key,editor-key\n';
       children.push(child);
       queueMicrotask(() => child.stdout.end(output));
       spawnCalls.push([...args]);
@@ -107,6 +144,7 @@ describe('tmux extension', () => {
         return '';
       },
       spawn,
+      connect: sshx.connect,
     });
 
     try {
@@ -115,8 +153,14 @@ describe('tmux extension', () => {
       expect(text(first)).not.toContain('editor-key');
       const scriptPath = join(sessionDir, 'sshx', 'main.sh');
       expect(readFileSync(scriptPath, 'utf8')).toBe(
-        '#!/bin/sh\nexec tmux -L "$DISCO_TMUX_LABEL" attach -r -t \'=main\'\n',
+        '#!/bin/sh\ntmux -L "$DISCO_TMUX_LABEL" attach -f read-only,ignore-size -t \'=main\'\nkill -TERM "$PPID"\n',
       );
+      expect(sshx.urls[0]).toBe('wss://sshx.io/api/s/test');
+      expect(sshx.received.slice(0, 3)).toEqual([
+        { authenticate: [await sshxZeros('reader-key'), await sshxZeros('editor-key')] },
+        { create: [0, 0] },
+        { move: [7, { x: 0, y: 0, rows: 50, cols: 200 }] },
+      ]);
       expect(statSync(scriptPath).mode & 0o777).toBe(0o700);
       expect(readFileSync(join(sessionDir, 'sshx', 'main.pid'), 'utf8')).toBe('20000\n');
       expect(spawnCalls[0]).toEqual([
@@ -144,6 +188,44 @@ describe('tmux extension', () => {
         ['has-session', '-t', '=main'],
         ['kill-session', '-t', '=main'],
       ]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('derives sshx keys and frames like the sshx client', async () => {
+    expect([...(await sshxZeros('test'))]).toEqual([
+      198, 3, 249, 238, 65, 10, 224, 98, 253, 73, 148, 1, 138, 3, 108, 143,
+    ]);
+    const auth = { authenticate: [new Uint8Array([1, 2]), null] };
+    expect(cborDecode(cborEncode(auth))).toEqual(auth);
+    expect(cborDecode(cborEncode({ users: [[1, { name: 'a', cursor: [-3, 500], focus: null, canWrite: true }]] }))).toEqual({
+      users: [[1, { name: 'a', cursor: [-3, 500], focus: null, canWrite: true }]],
+    });
+    expect(sshxSocketUrl('https://disco.test/ensemble/sshx/s/abc#k')).toBe('wss://disco.test/ensemble/sshx/api/s/abc');
+    expect(sshxSocketUrl('http://localhost:8051/s/abc#k')).toBe('ws://localhost:8051/api/s/abc');
+  });
+
+  it('fails the share and stops sshx when the terminal cannot be created', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'disco-sshx-denied-'));
+    const child = fakeChild(30_000);
+    const spawn = (() => {
+      queueMicrotask(() => child.stdout.end('https://sshx.io/s/test#reader-key,editor-key\n'));
+      return child;
+    }) as unknown as NonNullable<Parameters<typeof registerTmuxTool>[1]>['spawn'];
+    const registered = tool({
+      label: 'test-label',
+      sessionDir: directory,
+      invoke: async () => '',
+      spawn,
+      connect: fakeSshxServer('invalidAuth').connect,
+    });
+    try {
+      const result = await registered.execute('denied', { action: 'share', session: 'main' });
+      expect(result.isError).toBe(true);
+      expect(text(result)).toBe('sshx rejected the terminal key');
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(existsSync(join(directory, 'sshx', 'main.pid'))).toBe(false);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

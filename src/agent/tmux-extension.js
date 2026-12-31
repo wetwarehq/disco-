@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { argon2, createCipheriv, randomUUID } from 'node:crypto';
 import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import {
   constants,
@@ -105,17 +105,206 @@ function isSshxProcess(pid, scriptPath) {
   }
 }
 
-function parseSshxReaderUrl(output) {
-  const clean = output.replace(ANSI_ESCAPE, '');
-  const labelled = /(?:Read-only link|Reader(?: link| URL)?|Viewer(?: link| URL)?):\s*(https?:\/\/[^\s]+)/i.exec(
-    clean,
-  );
-  if (labelled) return labelled[1]?.replace(/[),.;]+$/, '') ?? null;
-  const url = /https?:\/\/[^\s]+/.exec(clean)?.[0]?.replace(/[),.;]+$/, '');
-  if (!url) return null;
-  const fragment = url.indexOf('#');
-  const editorKey = url.indexOf(',', fragment);
-  return fragment >= 0 && editorKey > fragment + 1 ? url.slice(0, editorKey) : null;
+const SSHX_SALT = 'This is a non-random salt for sshx.io, since we want to stretch the security of 83-bit keys!';
+const SSHX_ROWS = 50;
+const SSHX_COLS = 200;
+
+function parseSshxUrl(output) {
+  const match = /(https?:\/\/[^\s#]+)#([^,\s#]+),([^\s,#]+)/.exec(output.replace(ANSI_ESCAPE, ''));
+  if (!match) return null;
+  return { reader: `${match[1]}#${match[2]}`, key: match[2], password: match[3] };
+}
+
+export function sshxSocketUrl(reader) {
+  const url = new URL(reader);
+  const match = /^(.*)\/s\/([^/]+)$/.exec(url.pathname);
+  if (!match) throw new Error('unexpected sshx session URL');
+  url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
+  url.pathname = `${match[1]}/api/s/${match[2]}`;
+  url.search = '';
+  url.hash = '';
+  return url.toString();
+}
+
+export function sshxZeros(secret) {
+  return new Promise((resolve, reject) => {
+    argon2(
+      'argon2id',
+      { message: secret, nonce: SSHX_SALT, parallelism: 1, tagLength: 16, memory: 19 * 1024, passes: 2 },
+      (error, key) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        const cipher = createCipheriv('aes-128-ctr', key, Buffer.alloc(16));
+        resolve(new Uint8Array(Buffer.concat([cipher.update(Buffer.alloc(16)), cipher.final()])));
+      },
+    );
+  });
+}
+
+function cborHead(out, major, value) {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error('unsupported cbor value');
+  if (value < 24) out.push((major << 5) | value);
+  else if (value < 0x100) out.push((major << 5) | 24, value);
+  else if (value < 0x10000) out.push((major << 5) | 25, value >> 8, value & 0xff);
+  else if (value < 0x100000000) {
+    out.push((major << 5) | 26, (value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff);
+  } else throw new Error('unsupported cbor value');
+}
+
+export function cborEncode(value) {
+  const out = [];
+  const put = (item) => {
+    if (item === null) out.push(0xf6);
+    else if (typeof item === 'boolean') out.push(item ? 0xf5 : 0xf4);
+    else if (typeof item === 'number') {
+      if (item >= 0) cborHead(out, 0, item);
+      else cborHead(out, 1, -1 - item);
+    } else if (typeof item === 'string') {
+      const bytes = Buffer.from(item, 'utf8');
+      cborHead(out, 3, bytes.length);
+      for (const byte of bytes) out.push(byte);
+    } else if (item instanceof Uint8Array) {
+      cborHead(out, 2, item.length);
+      for (const byte of item) out.push(byte);
+    } else if (Array.isArray(item)) {
+      cborHead(out, 4, item.length);
+      for (const entry of item) put(entry);
+    } else if (typeof item === 'object') {
+      const entries = Object.entries(item);
+      cborHead(out, 5, entries.length);
+      for (const [key, entry] of entries) {
+        put(key);
+        put(entry);
+      }
+    } else throw new Error('unsupported cbor value');
+  };
+  put(value);
+  return Uint8Array.from(out);
+}
+
+export function cborDecode(input) {
+  const data = input instanceof Uint8Array ? input : new Uint8Array(input);
+  let offset = 0;
+  const byte = () => {
+    if (offset >= data.length) throw new Error('truncated cbor');
+    return data[offset++];
+  };
+  const argument = (info) => {
+    if (info < 24) return info;
+    const size = { 24: 1, 25: 2, 26: 4, 27: 8 }[info];
+    if (!size) throw new Error('unsupported cbor length');
+    let value = 0n;
+    for (let index = 0; index < size; index += 1) value = (value << 8n) | BigInt(byte());
+    return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value;
+  };
+  const count = (info) => {
+    const value = argument(info);
+    if (typeof value !== 'number' || value > data.length - offset) throw new Error('invalid cbor length');
+    return value;
+  };
+  const read = () => {
+    const head = byte();
+    const major = head >> 5;
+    const info = head & 31;
+    switch (major) {
+      case 0:
+        return argument(info);
+      case 1: {
+        const value = argument(info);
+        return typeof value === 'bigint' ? -1n - value : -1 - value;
+      }
+      case 2:
+      case 3: {
+        const length = count(info);
+        const bytes = data.subarray(offset, offset + length);
+        offset += length;
+        return major === 2 ? bytes.slice() : Buffer.from(bytes).toString('utf8');
+      }
+      case 4: {
+        const length = count(info);
+        const items = [];
+        for (let index = 0; index < length; index += 1) items.push(read());
+        return items;
+      }
+      case 5: {
+        const length = count(info);
+        const map = Object.create(null);
+        for (let index = 0; index < length; index += 1) {
+          const key = read();
+          if (typeof key !== 'string' && typeof key !== 'number') throw new Error('unsupported cbor map key');
+          map[String(key)] = read();
+        }
+        return map;
+      }
+      case 7:
+        if (info === 20) return false;
+        if (info === 21) return true;
+        if (info === 22 || info === 23) return null;
+        throw new Error('unsupported cbor simple value');
+      default:
+        throw new Error('unsupported cbor type');
+    }
+  };
+  const value = read();
+  if (offset !== data.length) throw new Error('trailing cbor data');
+  return value;
+}
+
+async function createSshxShell(share, connect, timeoutMs) {
+  const [zeros, writeZeros] = await Promise.all([sshxZeros(share.key), sshxZeros(share.password)]);
+  await new Promise((resolve, reject) => {
+    let socket;
+    let authenticated = false;
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        socket?.close();
+      } catch {}
+      if (error) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(() => finish(new Error('sshx timed out before creating a terminal')), timeoutMs);
+    const send = (message) => socket.send(cborEncode(message));
+    try {
+      socket = connect(sshxSocketUrl(share.reader));
+      socket.binaryType = 'arraybuffer';
+    } catch {
+      finish(new Error('sshx terminal connection failed'));
+      return;
+    }
+    socket.addEventListener('message', (event) => {
+      let message;
+      try {
+        message = cborDecode(new Uint8Array(event.data));
+      } catch {
+        finish(new Error('sshx sent an invalid message'));
+        return;
+      }
+      if (!message || typeof message !== 'object') return;
+      try {
+        if ('invalidAuth' in message) finish(new Error('sshx rejected the terminal key'));
+        else if ('error' in message) finish(new Error('sshx refused to create a terminal'));
+        else if ('hello' in message && !authenticated) {
+          authenticated = true;
+          send({ authenticate: [zeros, writeZeros] });
+          send({ create: [0, 0] });
+        } else if (authenticated && Array.isArray(message.shells) && message.shells.length > 0) {
+          const sid = message.shells[0]?.[0];
+          if (typeof sid === 'number') send({ move: [sid, { x: 0, y: 0, rows: SSHX_ROWS, cols: SSHX_COLS }] });
+          finish();
+        }
+      } catch {
+        finish(new Error('sshx terminal connection failed'));
+      }
+    });
+    socket.addEventListener('error', () => finish(new Error('sshx terminal connection failed')));
+    socket.addEventListener('close', () => finish(new Error('sshx closed before creating a terminal')));
+  });
 }
 
 function textResult(text, isError = false) {
@@ -129,6 +318,7 @@ export function registerTmuxTool(pi, options = {}) {
   const sshxServer = options.server ?? process.env.DISCO_SSHX_SERVER;
   const invoke = options.invoke ?? ((args) => execTmux(label, args));
   const spawnSshx = options.spawn ?? nodeSpawn;
+  const connect = options.connect ?? ((url) => new WebSocket(url));
   const activeShares = new Map();
 
   function sharePaths(session) {
@@ -210,15 +400,24 @@ export function registerTmuxTool(pi, options = {}) {
           }
         }
       };
+      let parsed = false;
       const onData = (chunk) => {
+        if (parsed) return;
         output = (output + String(chunk)).slice(-16_384);
-        const url = parseSshxReaderUrl(output);
-        if (!url) return;
+        const share = parseSshxUrl(output);
+        if (!share) return;
+        parsed = true;
+        output = '';
+        clearTimeout(timer);
+        child.stdout?.removeListener?.('data', onData);
         if (!Number.isSafeInteger(child.pid) || child.pid < 1) {
           finish(new Error('sshx did not provide a process id'));
           return;
         }
-        finish(undefined, url);
+        createSshxShell(share, connect, 10_000).then(
+          () => finish(undefined, share.reader),
+          (error) => finish(error),
+        );
       };
       const timer = setTimeout(() => finish(new Error('sshx timed out before publishing a reader URL')), 12_000);
       child.stdout?.on('data', onData);
@@ -310,7 +509,7 @@ export function registerTmuxTool(pi, options = {}) {
             await invoke(['has-session', '-t', `=${session}`]);
             writeFileNoFollow(
               paths.scriptPath,
-              `#!/bin/sh\nexec tmux -L "$DISCO_TMUX_LABEL" attach -r -t '=${session}'\n`,
+              `#!/bin/sh\ntmux -L "$DISCO_TMUX_LABEL" attach -f read-only,ignore-size -t '=${session}'\nkill -TERM "$PPID"\n`,
               0o700,
             );
             output = await startShare(session, paths);
