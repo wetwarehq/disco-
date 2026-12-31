@@ -137,14 +137,6 @@ function promptBlock(set: OptionSet, position: number): string {
 export function imageFileName(position: number, contentType: string): string {
   return `option-${position}.${contentType.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`;
 }
-type RollMessagePayload = {
-  content: string;
-  allowedMentions: { parse: [] };
-  components?: ActionRowBuilder<ButtonBuilder>[];
-  files?: { attachment: Buffer; name: string }[];
-  embeds?: EmbedBuilder[];
-};
-
 function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
   return [
     new ActionRowBuilder<ButtonBuilder>().addComponents(
