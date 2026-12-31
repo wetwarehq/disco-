@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
@@ -20,6 +21,16 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
   if (!existsSync(systemPath) || readFileSync(systemPath, 'utf8') !== run.prompt.system) {
     writeFileSync(systemPath, run.prompt.system);
   }
+  const terminalLabel = run.terminal
+    ? createHash('sha256').update(session).digest('hex').slice(0, 12)
+    : undefined;
+  const terminalPath = join(session, 'tmux.js');
+  if (run.terminal) {
+    const terminalExtension = readFileSync(new URL('./tmux-extension.js', import.meta.url), 'utf8');
+    if (!existsSync(terminalPath) || readFileSync(terminalPath, 'utf8') !== terminalExtension) {
+      writeFileSync(terminalPath, terminalExtension);
+    }
+  }
   const inBox = Boolean(rt.sandboxImage);
   const sessionPath = inBox ? '/session' : session;
   const piArgs = [
@@ -29,6 +40,7 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
     ...(!run.ephemeral ? ['--continue'] : []),
     '--no-approve',
     '--append-system-prompt', `${sessionPath}/system.md`,
+    ...(run.terminal ? ['-e', `${sessionPath}/tmux.js`] : []),
     ...(run.effort !== undefined ? ['--thinking', run.effort] : []),
     '--', run.prompt.user,
   ];
@@ -36,6 +48,7 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     OPENROUTER_API_KEY: rt.openrouterApiKey,
+    ...(terminalLabel ? { DISCO_TMUX_LABEL: terminalLabel } : {}),
   };
   if (!inBox) return { cmd: rt.piBin, args: piArgs, env, cwd: work };
   return {
@@ -48,6 +61,7 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
       '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
       '-e', 'HOME=/tmp',
       '-e', 'OPENROUTER_API_KEY',
+      ...(terminalLabel ? ['-e', 'DISCO_TMUX_LABEL'] : []),
       '-v', `${work}:/workspace`,
       '-v', `${session}:/session`,
       rt.sandboxImage!,

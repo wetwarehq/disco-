@@ -149,7 +149,7 @@ describe('route', () => {
 
     const engineering = route(env({ text: 'implement a function' }), fleet, true)!;
     expect(engineering.task).toBe('engineering');
-    expect(engineering.model).toBe('openrouter/~x-ai/grok-latest');
+    expect(engineering.model).toBe('openrouter/~moonshotai/kimi-latest');
 
     const simulation = route(env({ text: 'make a three.js world', task: 'simulation' }), fleet, true)!;
     expect(simulation.task).toBe('simulation');
@@ -370,7 +370,7 @@ describe('route', () => {
     expect(loadFleet(path).defaults.models).toEqual({
       conversation: 'openrouter/~google/gemini-helium-latest',
       planning: 'openrouter/~google/gemini-neon-latest',
-      engineering: 'openrouter/~x-ai/grok-latest',
+      engineering: 'openrouter/~moonshotai/kimi-latest',
       simulation: 'openrouter/~openai/gpt-astra-latest',
       representation: 'openrouter/~anthropic/claude-opus-latest',
     });
@@ -397,7 +397,7 @@ describe('route', () => {
     expect(loadFleet(path).defaults.models).toEqual({
       conversation: 'custom-research',
       planning: 'openrouter/~google/gemini-neon-latest',
-      engineering: 'openrouter/~x-ai/grok-latest',
+      engineering: 'openrouter/~moonshotai/kimi-latest',
       simulation: 'custom-simulation',
       representation: 'openrouter/~anthropic/claude-opus-latest',
     });
