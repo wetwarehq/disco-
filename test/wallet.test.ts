@@ -63,6 +63,7 @@ function start(client: WalletClient, over: { allowedUsers?: string[]; pairingTtl
 }
 
 beforeEach(() => {
+  service = undefined as unknown as WalletService;
   dir = mkdtempSync(join(tmpdir(), 'wallet-'));
   dbPath = join(dir, 'wallet.db');
 });
@@ -200,6 +201,46 @@ describe('integrations.wallet', () => {
     });
     expect(() => parseFleet({ bots, integrations: { wallet: { allowedUsers: ['mc'] } } })).toThrow('allowedUsers');
     expect(() => parseFleet({ bots, integrations: { wallet: [] } })).toThrow('must be an object');
+  });
+});
+
+describe('integrations.host', () => {
+  const bots = [{ name: 'disco', tokenEnv: 'TOKEN' }];
+
+  it('validates allowedUsers and defaults the socket path', () => {
+    expect(parseFleet({ bots, integrations: { host: { allowedUsers: [USER] } } }).integrations?.host).toEqual({
+      allowedUsers: [USER],
+      socket: '/run/disco-host/host.sock',
+      passkey: { origin: 'https://apps.getwetware.xyz', rpId: 'apps.getwetware.xyz' },
+    });
+    expect(
+      parseFleet({ bots, integrations: { host: { allowedUsers: [USER], socket: ' /tmp/host.sock ' } } }).integrations
+        ?.host,
+    ).toEqual({
+      allowedUsers: [USER],
+      socket: '/tmp/host.sock',
+      passkey: { origin: 'https://apps.getwetware.xyz', rpId: 'apps.getwetware.xyz' },
+    });
+    expect(
+      parseFleet({
+        bots,
+        integrations: { host: { allowedUsers: [USER], passkey: { origin: 'https://term.getwetware.xyz', rpId: 'getwetware.xyz' } } },
+      }).integrations?.host?.passkey,
+    ).toEqual({ origin: 'https://term.getwetware.xyz', rpId: 'getwetware.xyz' });
+    expect(() => parseFleet({ bots, integrations: { host: { allowedUsers: ['mc'] } } })).toThrow('allowedUsers');
+    expect(() => parseFleet({ bots, integrations: { host: {} } })).toThrow('allowedUsers');
+    expect(() => parseFleet({ bots, integrations: { host: { allowedUsers: [USER], socket: ' ' } } })).toThrow('socket');
+    expect(() => parseFleet({ bots, integrations: { host: { allowedUsers: [USER], passkey: [] } } })).toThrow('passkey');
+    expect(
+      () => parseFleet({ bots, integrations: { host: { allowedUsers: [USER], passkey: { origin: 'http://apps.getwetware.xyz' } } } }),
+    ).toThrow('HTTPS origin');
+    expect(
+      () => parseFleet({ bots, integrations: { host: { allowedUsers: [USER], passkey: { origin: 'https://apps.getwetware.xyz/path' } } } }),
+    ).toThrow('HTTPS origin');
+    expect(
+      () => parseFleet({ bots, integrations: { host: { allowedUsers: [USER], passkey: { rpId: 'other.example' } } } }),
+    ).toThrow('rpId');
+    expect(() => parseFleet({ bots, integrations: { host: [] } })).toThrow('must be an object');
   });
 });
 

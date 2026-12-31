@@ -34,6 +34,22 @@ export interface WalletIntegrationConfig {
   chains?: Record<string, ChainConfig>;
 }
 
+export interface HostPasskeyConfig {
+  /** HTTPS origin that hosts the approval Activity page. */
+  origin?: string;
+  /** WebAuthn relying-party hostname; must match or parent the origin hostname. */
+  rpId?: string;
+}
+
+export interface HostIntegrationConfig {
+  /** Discord user IDs that may approve host commands; nobody when empty. */
+  allowedUsers: string[];
+  /** Unix socket for the privileged host runner. */
+  socket?: string;
+  /** WebAuthn policy for host command approval. */
+  passkey?: HostPasskeyConfig;
+}
+
 export type TaskModels = Partial<Record<Task, string>>;
 export const DEFAULT_SPEC_OWNERS = ['wetwarehq', 'wetwareorg'] as const;
 type LegacyTaskModels = TaskModels & { research?: string };
@@ -144,6 +160,7 @@ export interface FleetConfig {
     sheaf?: Partial<SheafConfig>;
     updates?: UpdatesConfig;
     wallet?: WalletIntegrationConfig;
+    host?: HostIntegrationConfig;
     keys?: KeysIntegrationConfig;
     improve?: ImproveIntegrationConfig;
     taste?: TasteConfig;
@@ -493,6 +510,51 @@ export function parseFleet(raw: unknown): FleetConfig {
   }
   validateAutoInvest(walletIntegration?.autoinvest, walletIntegration?.maxPaymentUsd ?? 50);
   validateChains(walletIntegration?.chains);
+  const hostIntegration = r.integrations?.host;
+  if (
+    hostIntegration !== undefined &&
+    (!hostIntegration || typeof hostIntegration !== 'object' || Array.isArray(hostIntegration))
+  ) {
+    throw new Error('fleet: "integrations.host" must be an object');
+  }
+  if (
+    hostIntegration !== undefined &&
+    (!Array.isArray(hostIntegration.allowedUsers) ||
+      hostIntegration.allowedUsers.some((id) => typeof id !== 'string' || !/^\d+$/.test(id)))
+  ) {
+    throw new Error('fleet: "integrations.host.allowedUsers" must contain Discord user IDs (digits)');
+  }
+  if (
+    hostIntegration?.socket !== undefined &&
+    (typeof hostIntegration.socket !== 'string' || !hostIntegration.socket.trim())
+  ) {
+    throw new Error('fleet: "integrations.host.socket" must be a non-empty string');
+  }
+  const hostPasskey = hostIntegration?.passkey;
+  if (hostPasskey !== undefined && (!hostPasskey || typeof hostPasskey !== 'object' || Array.isArray(hostPasskey))) {
+    throw new Error('fleet: "integrations.host.passkey" must be an object');
+  }
+  const hostOrigin = hostPasskey?.origin ?? 'https://apps.getwetware.xyz';
+  let hostOriginUrl: URL;
+  try {
+    if (typeof hostOrigin !== 'string' || !hostOrigin.trim()) throw new Error('invalid origin');
+    hostOriginUrl = new URL(hostOrigin.trim());
+  } catch {
+    throw new Error('fleet: "integrations.host.passkey.origin" must be an HTTPS origin');
+  }
+  if (hostOriginUrl.protocol !== 'https:' || hostOriginUrl.origin !== hostOrigin.trim()) {
+    throw new Error('fleet: "integrations.host.passkey.origin" must be an HTTPS origin');
+  }
+  const hostRpId = hostPasskey?.rpId ?? 'apps.getwetware.xyz';
+  const normalizedRpId = typeof hostRpId === 'string' ? hostRpId.trim().toLowerCase() : '';
+  if (
+    !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(
+      normalizedRpId,
+    ) ||
+    (hostOriginUrl.hostname !== normalizedRpId && !hostOriginUrl.hostname.endsWith(`.${normalizedRpId}`))
+  ) {
+    throw new Error('fleet: "integrations.host.passkey.rpId" must be the origin hostname or a parent domain');
+  }
   const tasteIntegration = r.integrations?.taste;
   validateTaste(tasteIntegration);
   const improveIntegration = r.integrations?.improve;
@@ -620,6 +682,15 @@ export function parseFleet(raw: unknown): FleetConfig {
     ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
     ...(updatesIntegration !== undefined ? { updates: updatesIntegration } : {}),
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
+    ...(hostIntegration !== undefined
+      ? {
+          host: {
+            allowedUsers: [...hostIntegration.allowedUsers],
+            socket: hostIntegration.socket?.trim() || '/run/disco-host/host.sock',
+            passkey: { origin: hostOrigin.trim(), rpId: normalizedRpId },
+          },
+        }
+      : {}),
     ...(keysIntegration !== undefined ? { keys: keysIntegration } : {}),
     ...(improveIntegration !== undefined ? { improve: improveIntegration } : {}),
     ...(tasteIntegration !== undefined ? { taste: tasteIntegration } : {}),

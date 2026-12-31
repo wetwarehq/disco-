@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark">
+    <title>Host command approval</title>
+    <link rel="stylesheet" href="/key.css">
+    <script type="module" src="/host.js"></script>
+  </head>
+  <body>
+    <dialog id="modal" aria-labelledby="title">
+      <main>
+        <h1 id="title">Host command</h1>
+        <p id="description">Review the command before approving it with your passkey.</p>
+        <pre id="command"></pre>
+        <p id="keys"></p>
+        <p id="expires"></p>
+        <button id="action" type="button" disabled>Approve with passkey</button>
+        <p id="status" role="status" aria-live="polite"></p>
+        <pre id="result" hidden></pre>
+      </main>
+    </dialog>
+  </body>
+</html>

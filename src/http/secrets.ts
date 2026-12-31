@@ -31,7 +31,7 @@ const PROTECTED_NAMES = new Set([
 ]);
 const PROTECTED_PREFIXES = ['DISCORD_TOKEN', 'DISCO_WALLET_', 'OPENBAO_', 'KEYSTORE_'];
 
-function protectedName(name: string): boolean {
+export function protectedName(name: string): boolean {
   return PROTECTED_NAMES.has(name) || PROTECTED_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 

@@ -62,6 +62,7 @@ import { PAIRING_TTL_MS, formatWalletInfo, type WalletService } from '../tools/w
 import { formatPaymentRequest, formatPaymentResult, type PaymentResult } from '../tools/wallet/payments.js';
 import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { AutoInvestService, InvestRequest } from '../tools/wallet/autoinvest/index.js';
+import type { HostRecord, HostService } from '../host/service.js';
 import type { ResearchOptions } from '../tools/research.js';
 import type { AnalyzeRunners } from '../tools/analyze.js';
 import type { AnalyseInput, AnalyseRunOptions, AnalyseStage, PublishedNotebook } from '../tools/analyse.js';
@@ -181,6 +182,51 @@ function paymentButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
       new ButtonBuilder().setCustomId(`pay:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
     ),
   ];
+}
+
+function hostButtons(id: string): ActionRowBuilder<ButtonBuilder>[] {
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`host:deny:${id}`).setLabel('Deny').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(`host:enroll:${id}`)
+        .setLabel('Set up passkey')
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+}
+
+function escapeHostCode(value: string): string {
+  return value.replace(/```/g, '``\u200b`');
+}
+
+function hostRequestContent(request: HostRecord, origin: string): string {
+  const header = `**Host command requested** (runs as root, expires <t:${Math.floor(request.expiresAt / 1000)}:R>)\n\`\`\`sh\n`;
+  const suffix = '\n```';
+  const command = escapeHostCode(request.command);
+  const keys = request.keys.length ? `\nKeys: ${request.keys.join(', ')}` : '';
+  const passkey = `\nApprove with your passkey: ${origin}/host/${request.id}`;
+  const available = Math.max(0, 2000 - header.length - suffix.length - keys.length - passkey.length);
+  const visibleCommand =
+    command.length > available
+      ? `${command.slice(0, Math.max(0, available - 1))}…`
+      : command;
+  return `${header}${visibleCommand}${suffix}${keys}${passkey}`;
+}
+
+function hostResultContent(record: HostRecord): string {
+  const result = record.result!;
+  const state = result.error ? 'runner error' : result.timedOut ? 'timed out' : `exit code ${result.code ?? 'unknown'}`;
+  const signal = result.signal ? `, signal ${result.signal}` : '';
+  const truncated = result.truncated ? ', output truncated to the last 64 KiB' : '';
+  const header = `Host command approved by passkey (${state}${signal}${truncated}).\nfull output: \`disco host status ${record.id}\`\n\n\`\`\`text\n`;
+  const suffix = '\n```';
+  const body = escapeHostCode(
+    result.error ? `Error: ${result.error}${result.output ? `\n${result.output}` : ''}` : result.output,
+  );
+  const available = Math.max(0, 2000 - header.length - suffix.length);
+  const tail = available === 0 ? '' : body.slice(-available);
+  return `${header}${tail}${suffix}`;
 }
 
 function investButtons(id: string, approve = 'Approve and buy'): ActionRowBuilder<ButtonBuilder>[] {
@@ -605,6 +651,7 @@ export class BotClient implements DiscordBridge {
     private investigate: ((subject: string, options?: ResearchOptions) => Promise<ParsedTextResult>) | null = null,
     private runEvents: ((input: EventsCommandInput) => Promise<EventsCommandResult>) | null = null,
     private taste: TasteService = new TasteService({ dbPath: ':memory:' }),
+    private host: HostService | null = null,
   ) {
     this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
       this.rollModalOrigins.delete(sessionId);
@@ -814,6 +861,10 @@ export class BotClient implements DiscordBridge {
         }
         if (interaction.customId.startsWith('pay:')) {
           void this.handlePaymentButton(interaction).catch((error) => this.interactionError(interaction, error));
+          return;
+        }
+        if (interaction.customId.startsWith('host:')) {
+          void this.handleHostButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
         }
         if (!interaction.customId.startsWith('launch:')) return;
@@ -2555,6 +2606,34 @@ export class BotClient implements DiscordBridge {
     return payment;
   }
 
+  async requestHost(channelId: string, command: string, keys: string[]): Promise<HostRecord> {
+    if (!this.host || !this.client.user) throw new Error('host commands are not configured');
+    const channel = await this.client.channels.fetch(channelId);
+    if (!channel?.isSendable() || channel.isDMBased()) {
+      throw new Error('Host commands can only be requested in a server channel.');
+    }
+    const request = this.host.request(command, keys, this.client.user.id, channelId);
+    const message = await channel.send({
+      content: hostRequestContent(request, this.host.origin.replace(/\/+$/, '')),
+      components: hostButtons(request.id),
+      allowedMentions: { parse: [] },
+    });
+    this.host.setMessage(request.id, message.id);
+    return request;
+  }
+
+  async editHostRequest(record: HostRecord): Promise<void> {
+    if (!record.channelId || !record.messageId || !record.result) return;
+    const channel = await this.client.channels.fetch(record.channelId);
+    if (!channel?.isSendable() || channel.isDMBased()) return;
+    const message = await channel.messages.fetch(record.messageId);
+    await message.edit({
+      content: hostResultContent(record),
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+  }
+
   /** Posts a ticker purchase this bot wants to make; an allowed person must approve it. */
   async requestInvest(channelId: string, request: InvestRequest): Promise<InvestRecord> {
     if (!this.wallet || !this.client.user) throw new Error('/wallet is not enabled on this daemon.');
@@ -2667,6 +2746,54 @@ export class BotClient implements DiscordBridge {
       content: `${content}\nThe file could not be attached here.`,
       allowedMentions: { parse: [] },
     });
+  }
+
+  private async handleHostButton(interaction: ButtonInteraction): Promise<void> {
+    const match = /^host:(deny|enroll):([0-9a-f-]{36})$/.exec(interaction.customId);
+    if (!match) return;
+    const action = match[1]!;
+    const id = match[2]!;
+    const refuse = (content: string) =>
+      interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    if (!this.host) {
+      await refuse('Host commands are not configured.');
+      return;
+    }
+    if (!this.host.isAllowed(interaction.user.id)) {
+      await refuse('This account is not allowed to manage host commands.');
+      return;
+    }
+    if (interaction.guildId === null) {
+      await refuse('Host command controls are only available in a server channel.');
+      return;
+    }
+    if (action === 'enroll') {
+      try {
+        const token = this.host.issueEnrollToken(interaction.user.id);
+        await interaction.reply({
+          content: `One-time passkey setup link (10 min, only for you): ${this.host.origin.replace(/\/+$/, '')}/host/enroll#t=${token}`,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+      } catch (error) {
+        await refuse(errorMessage(error));
+      }
+      return;
+    }
+    if (action === 'deny') {
+      try {
+        this.host.deny(id, interaction.user.id);
+      } catch (error) {
+        await refuse(errorMessage(error));
+        return;
+      }
+      await interaction.update({
+        content: `Host command denied by <@${interaction.user.id}>.`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
   }
 
   private async handleChatInput(interaction: ChatInputCommandInteraction): Promise<void> {

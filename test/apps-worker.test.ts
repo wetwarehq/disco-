@@ -542,4 +542,74 @@ describe('disco-apps worker', () => {
     expect(csp).toContain('frame-ancestors https://discord.com https://*.discord.com');
     expect(csp).not.toContain('discordsays');
   });
+
+  it('serves host passkey pages only as top-level documents', async () => {
+    const assetFetch = vi.fn(async (_request: RequestInfo | URL) => new Response('<main>host approval</main>'));
+    const env = {
+      BUCKET: new MemoryBucket(),
+      PUBLISH_TOKEN: 'secret',
+      DISCO_URL: 'https://disco.test',
+      DISCORD_CLIENT_ID: '42',
+      ASSETS: { fetch: assetFetch },
+    } satisfies Env;
+    const response = await handle(new Request('https://apps.test/host/enroll'), env);
+    expect(await response.text()).toBe('<main>host approval</main>');
+    expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(assetFetch.mock.calls[0]![0]).toMatchObject({ url: 'https://apps.test/host' });
+    expect((await handle(new Request('https://apps.test/host/not-a-uuid'), env)).status).toBe(404);
+    expect((await handle(new Request('https://apps.test/api/host/not-a-route'), env)).status).toBe(404);
+    expect((await handle(new Request('https://apps.test/host/enroll', { method: 'POST' }), env)).status).toBe(405);
+  });
+
+  it('proxies host passkey JSON and only forwards the trusted client IP', async () => {
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ status: 'done', result: { output: 'ok' } }));
+    const env = {
+      BUCKET: new MemoryBucket(),
+      PUBLISH_TOKEN: 'secret',
+      DISCO_URL: 'https://disco.test',
+      DISCORD_CLIENT_ID: '42',
+      UPSTREAM_FETCH: upstream,
+    } satisfies Env;
+    const id = '123e4567-e89b-42d3-a456-426614174000';
+    const body = '{"credentialId":"proof"}';
+    const response = await handle(
+      new Request(`https://apps.test/api/host/requests/${id}/approve`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '203.0.113.7',
+          'x-client-ip': 'spoofed',
+        },
+        body,
+      }),
+      env,
+    );
+    expect(await response.json()).toEqual({ status: 'done', result: { output: 'ok' } });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(url).toBe(`https://disco.test/activity/host/requests/${id}/approve`);
+    expect(init).toMatchObject({ method: 'POST', body });
+    expect(Object.fromEntries(new Headers(init!.headers))).toEqual({
+      authorization: 'Bearer secret',
+      'content-type': 'application/json',
+      'x-client-ip': '203.0.113.7',
+    });
+
+    const status = await handle(new Request(`https://apps.test/api/host/requests/${id}`), env);
+    expect(status.status).toBe(200);
+    expect(upstream.mock.calls[1]![0]).toBe(`https://disco.test/activity/host/requests/${id}`);
+    expect(upstream.mock.calls[1]![1]).toMatchObject({ method: 'GET' });
+    const oversized = await handle(
+      new Request('https://apps.test/api/host/enroll', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: 'x'.repeat(17 * 1024),
+      }),
+      env,
+    );
+    expect(oversized.status).toBe(413);
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
 });

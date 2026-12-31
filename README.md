@@ -226,6 +226,19 @@ A chain of another family needs an adapter in `src/tools/wallet/chains.ts`. Paym
 
 `/wallet connect`, `/wallet status` and `/wallet disconnect` link your own wallet over WalletConnect v2. List the Discord user IDs that may use it in `integrations.wallet.allowedUsers`; nobody can link a wallet while it is empty. Replies are visible only to the person who ran the command. Session keys stay on the host in `${DATA_DIR}/wallet.db` (mode `0600`). Disco asks for one account on Base and message signing only, not permission to send transactions. Portions © 2025 Reown, Inc. All Rights Reserved.
 
+## Host commands
+
+`disco host run "command" --channel ID [--key NAME]...` posts a root host command request; it runs only after a user approves it with a WebAuthn passkey at the Activity site. `disco host status ID` shows its result. Configure `integrations.host` in `fleet.json`:
+
+```json
+"host": {
+  "allowedUsers": ["<discord id>"],
+  "passkey": { "origin": "https://apps.getwetware.xyz", "rpId": "apps.getwetware.xyz" }
+}
+```
+
+Use the Discord card's **Set up passkey** button to get a one-time enrollment link. The first passkey is trust-on-first-use, so set it up right after deploying. The root runner verifies the passkey itself before executing any command. Command output is posted in the channel, so printing secrets exposes them to everyone who can read it. The runner is root, and the `disco` user can reach its socket; `disco` is already in the Docker group and therefore root-equivalent on the host. A compromised `disco` process cannot run an unapproved command, but it can change saved-key values passed to an approved command.
+
 After verifying the `keystore loaded` log and service behavior, remove the secret lines from `/etc/disco/env` and delete `/var/lib/disco/secrets.env`, then restart `disco` again so the sealed values take effect. The systemd unit imports `/etc/credstore/disco.keystore.key` into `CREDENTIALS_DIRECTORY`; for other launchers, set `KEYSTORE_KEY_FILE`. `KEYSTORE_FILE` overrides the default `${DATA_DIR}/keystore.sealed` path.
 
 ### OpenBao secret store (`P==BQP` lattice envelopes)

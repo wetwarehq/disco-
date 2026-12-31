@@ -26,6 +26,8 @@ Usage:
   disco improve ["goal"] [--repo owner/repo] [--mode introspect|apply] [--path PREFIX] [--dialect D]
   disco wallet pay URL --channel ID
   disco wallet invest TICKER --usd USD --channel ID
+  disco host run "command" --channel ID [--key NAME]...
+  disco host status ID
   disco events ["context"] [--people P] [--location L] [--time T] [--no-scrape] [--no-auto-retrieve]
   disco event <list|view|create|update|guests|invite|add-guest|guest-status|calendar> [event] [--name N] [--start S] [--end E] [--timezone TZ] [--location L] [--meeting-url U] [--description D] [--visibility V] [--capacity N] [--filter F] [--status S] [--emails E] [--email E] [--guest G] [--message M]
   disco news [poll|status]
@@ -122,6 +124,8 @@ positional_two=
 positional_three=
 wallet_budget=
 wallet_max_hops=
+host_keys_json=
+host_keys_count=0
 
 json_str() {
   printf '%s' "$1" |
@@ -241,6 +245,17 @@ while [ "$#" -gt 0 ]; do
         --usd|--budget) wallet_budget=$2 ;;
         --max-hops) wallet_max_hops=$2 ;;
       esac
+      shift 2
+      ;;
+    --key)
+      [ "$command" = host ] && [ "$#" -ge 2 ] || { printf '%s\n' 'disco: --key requires a value for host run' >&2; exit 2; }
+      encoded_key=$(json_str "$2")
+      if [ "$host_keys_count" -eq 0 ]; then
+        host_keys_json="[${encoded_key}]"
+      else
+        host_keys_json="${host_keys_json%]},${encoded_key}]"
+      fi
+      host_keys_count=$((host_keys_count + 1))
       shift 2
       ;;
     --out)
@@ -445,6 +460,15 @@ case "$command" in
     esac
     expected_count=2
     ;;
+  host)
+    [ "$positional_count" -eq 2 ] || { usage >&2; exit 2; }
+    case "$positional_one" in
+      run) [ -n "$channel" ] || { usage >&2; exit 2; } ;;
+      status) [ "$host_keys_count" -eq 0 ] || { usage >&2; exit 2; } ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    expected_count=2
+    ;;
   ensemble)
     [ "$positional_count" -ge 1 ] && [ "$positional_count" -le 2 ] || { usage >&2; exit 2; }
     case "$positional_one" in
@@ -609,6 +633,16 @@ case "$command" in
       append_arg ticker "$positional_two"
       append_arg budget_usd "$wallet_budget"
       [ -z "$wallet_max_hops" ] || append_arg max_hops "$wallet_max_hops"
+    fi
+    ;;
+  host)
+    if [ "$positional_one" = run ]; then
+      append_arg op run
+      append_arg command "$positional_two"
+      [ "$host_keys_count" -eq 0 ] || append_json_arg keys "$host_keys_json"
+    else
+      append_arg op status
+      append_arg id "$positional_two"
     fi
     ;;
   ensemble)
