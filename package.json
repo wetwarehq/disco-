@@ -9,7 +9,7 @@
     "node": ">=24.7.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && mkdir -p dist/scripts dist/agent && cp scripts/water_roll.py dist/scripts/water_roll.py && cp src/agent/tmux-extension.js dist/agent/tmux-extension.js",
+    "build": "tsc -p tsconfig.build.json && mkdir -p dist/agent && cp src/agent/tmux-extension.js dist/agent/tmux-extension.js",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
