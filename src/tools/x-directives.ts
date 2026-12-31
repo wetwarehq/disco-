@@ -236,10 +236,12 @@ export async function executeXDirectives(
   directives: XDirective[],
   options: {
     log?: (message: string, extra: object) => void;
+    signal?: AbortSignal;
   } = {},
 ): Promise<string[]> {
   const outputs: string[] = [];
   for (const directive of directives) {
+    if (options.signal?.aborted) break;
     try {
       if (directive.op === 'post') {
         const res = await client.post(directive.text, {

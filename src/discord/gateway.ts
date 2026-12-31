@@ -4280,7 +4280,10 @@ export class BotClient implements DiscordBridge {
   }
 
   onThreadDeleted(listener: (threadId: string) => void): void {
-    this.client.on(Events.ThreadDelete, (thread) => listener(thread.id));
+    this.client.on(Events.Raw, (packet) => {
+      const payload = packet as { t?: unknown; d?: { id?: unknown } };
+      if (payload.t === 'THREAD_DELETE' && typeof payload.d?.id === 'string') listener(payload.d.id);
+    });
   }
 
   async typing(channelId: string): Promise<void> {

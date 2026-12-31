@@ -110,13 +110,15 @@ describe('sendVoiceRollPayload', () => {
 });
 
 describe('thread delete notifications', () => {
-  it('notifies the listener with the deleted thread id', async () => {
+  it('notifies once from the raw event for a deleted thread', async () => {
     const client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
     const listener = vi.fn();
     client.onThreadDeleted(listener);
 
     client.client.emit(Events.ThreadDelete, { id: 'deleted-thread' } as never);
+    client.client.emit(Events.Raw, { t: 'THREAD_DELETE', d: { id: 'deleted-thread' } });
 
+    expect(listener).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledWith('deleted-thread');
     await client.destroy();
   });
