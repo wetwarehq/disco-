@@ -31,6 +31,7 @@ function showApp(id: string, context?: { channelId?: string | null; instanceId?:
 
 const SDK_READY_TIMEOUT_MS = 10_000;
 const CHANNEL_FETCH_TIMEOUT_MS = 8_000;
+const AUTHORIZE_TIMEOUT_MS = 60_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -66,25 +67,34 @@ async function start(): Promise<void> {
     const key = document.querySelector<HTMLAnchorElement>('#key')!;
     key.href = `/key${window.location.search}`;
     key.hidden = false;
+    const notice = document.querySelector<HTMLElement>('#notice')!;
     let opening = false;
     key.addEventListener('click', (event) => {
       event.preventDefault();
       if (opening) return;
       opening = true;
+      notice.textContent = 'Logging in with Discord…';
+      notice.hidden = false;
       ready
         .then(() =>
-          sdk.commands.authorize({
-            client_id: window.DISCORD_CLIENT_ID,
-            response_type: 'code',
-            state: '',
-            prompt: 'none',
-            scope: ['identify'],
-          }),
+          withTimeout(
+            sdk.commands.authorize({
+              client_id: window.DISCORD_CLIENT_ID,
+              response_type: 'code',
+              state: '',
+              prompt: 'none',
+              scope: ['identify'],
+            }),
+            AUTHORIZE_TIMEOUT_MS,
+            'Discord did not answer.',
+          ),
         )
         .then(({ code }) => window.location.assign(`/key${window.location.search}#code=${encodeURIComponent(code)}`))
-        .catch(() => {
+        .catch((error: unknown) => {
           opening = false;
-          key.title = 'Discord login failed. Try again.';
+          const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+          const detail = [code, message].filter((part) => typeof part === 'string' || typeof part === 'number').join(': ');
+          notice.textContent = `Discord login failed${detail ? ` (${detail})` : ''}. Press 🔑 to try again.`;
         });
     });
     try {
