@@ -691,7 +691,7 @@ export function parseFleet(raw: unknown): FleetConfig {
       models: {
         conversation: configuredModels?.conversation ?? 'openrouter/~google/gemini-helium-latest',
         planning: configuredModels?.planning ?? 'openrouter/~google/gemini-neon-latest',
-        engineering: configuredModels?.engineering ?? 'openrouter/~x-ai/grok-latest',
+        engineering: configuredModels?.engineering ?? 'openrouter/~moonshotai/kimi-latest',
         simulation: configuredModels?.simulation ?? 'openrouter/~openai/gpt-astra-latest',
         representation: configuredModels?.representation ?? 'openrouter/~anthropic/claude-opus-latest',
       },

@@ -1,15 +1,36 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agyCommand, agyModel, parseAgy } from '../src/agent/agy.js';
-import { piCommand } from '../src/agent/pi.js';
+import { ensureTerminalBox, piCommand, terminalBoxName, tmuxLabel } from '../src/agent/pi.js';
 import { cleanEphemeralDirs, HARNESSES, runHarness, type HarnessName } from '../src/agent/harness.js';
-import type { AgentRun } from '../src/agent/run.js';
+import { spawnCommand, type AgentRun } from '../src/agent/run.js';
 import { parseFleet, type Runtime } from '../src/fleet/config.js';
 import { route } from '../src/router/rules.js';
 
 const dataDir = mkdtempSync(join(tmpdir(), 'disco-agy-'));
+const hasTmux = (() => {
+  try {
+    execFileSync('tmux', ['-V'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 const runtime = (over: Partial<Runtime> = {}): Runtime => ({
   dataDir,
   waterPath: '/opt/disco/vendor/water',
@@ -38,7 +59,414 @@ const run = (over: Partial<AgentRun> = {}): AgentRun => ({
   ...over,
 });
 
+type DockerResult = { stdout: string; stderr: string };
+type DockerExec = NonNullable<Parameters<typeof ensureTerminalBox>[4]>;
+type DockerExecOptions = Parameters<DockerExec>[2];
+
+function dockerExecFake(handler: (args: string[], options: DockerExecOptions) => Promise<DockerResult>): DockerExec {
+  return (async (file, args, options) => {
+    if (file !== 'docker') throw new Error(`unexpected executable: ${file}`);
+    return handler(args, options);
+  }) as DockerExec;
+}
+
+function expectedCreateArgs(image: string, name: string, work: string, session: string): string[] {
+  return [
+    'run',
+    '-d',
+    '--name',
+    name,
+    '--label',
+    'disco.terminal=1',
+    '--init',
+    '--memory',
+    '2g',
+    '--cpus',
+    '1.5',
+    '--pids-limit',
+    '512',
+    '--cap-drop',
+    'ALL',
+    '--security-opt',
+    'no-new-privileges',
+    '--user',
+    `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
+    '-e',
+    'HOME=/tmp',
+    '-v',
+    `${work}:/workspace`,
+    '-v',
+    `${session}:/session`,
+    '-w',
+    '/workspace',
+    '--entrypoint',
+    'sleep',
+    image,
+    'infinity',
+  ];
+}
+
 describe('piCommand', () => {
+  it('adds the tmux extension and session label only for terminal runs on host and Docker', () => {
+    const hostRun = run({ session: 'terminal-host', terminal: true });
+    const hostSession = join(dataDir, 'sessions', hostRun.session);
+    const hostLabel = tmuxLabel(hostSession);
+    const hostCommand = piCommand(runtime({ sshxServer: 'https://sshx.test' }), hostRun);
+    expect(hostCommand.args).toContain('-e');
+    expect(hostCommand.args).toContain(`${hostSession}/tmux.js`);
+    expect(hostCommand.env.DISCO_TMUX_LABEL).toBe(hostLabel);
+    expect(hostCommand.env.DISCO_SESSION_DIR).toBe(hostSession);
+    expect(hostCommand.env.DISCO_SSHX_SERVER).toBe('https://sshx.test');
+    expect(readFileSync(`${hostSession}/tmux.js`, 'utf8')).toBe(
+      readFileSync(new URL('../src/agent/tmux-extension.js', import.meta.url), 'utf8'),
+    );
+
+    const dockerRun = run({ session: 'terminal-docker', terminal: true });
+    const dockerSession = join(dataDir, 'sessions', dockerRun.session);
+    const dockerLabel = tmuxLabel(dockerSession);
+    const dockerCommand = piCommand(
+      runtime({ sandboxImage: 'disco-pi', sshxServer: 'https://sshx.test' }),
+      dockerRun,
+    );
+    const extensionIndex = dockerCommand.args.indexOf('-e', dockerCommand.args.indexOf('--append-system-prompt') + 2);
+    expect(dockerCommand.args[extensionIndex + 1]).toBe('/session/tmux.js');
+    expect(dockerCommand.args).toContain('DISCO_TMUX_LABEL');
+    expect(dockerCommand.env.DISCO_TMUX_LABEL).toBe(dockerLabel);
+    expect(dockerCommand.env.DISCO_SESSION_DIR).toBe('/session');
+    expect(dockerCommand.env.DISCO_SSHX_SERVER).toBe('https://sshx.test');
+    expect(dockerCommand.args).toContain('DISCO_SESSION_DIR=/session');
+    expect(dockerCommand.args).toContain('DISCO_SSHX_SERVER');
+
+    const regularHost = piCommand(runtime(), run({ session: 'regular-host' }));
+    expect(regularHost.args).not.toContain('-e');
+    expect(regularHost.env).not.toHaveProperty('DISCO_TMUX_LABEL');
+    expect(regularHost.env).not.toHaveProperty('DISCO_SESSION_DIR');
+    const regularDocker = piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ session: 'regular-docker' }));
+    expect(regularDocker.args).not.toContain('DISCO_TMUX_LABEL');
+    expect(regularDocker.env).not.toHaveProperty('DISCO_TMUX_LABEL');
+    expect(regularDocker.env).not.toHaveProperty('DISCO_SESSION_DIR');
+  });
+
+  it('passes TMUX_TMPDIR through to host Pi only when configured', () => {
+    const previous = process.env.TMUX_TMPDIR;
+    process.env.TMUX_TMPDIR = '/tmp/disco-tmux-test';
+    try {
+      expect(piCommand(runtime(), run()).env.TMUX_TMPDIR).toBe('/tmp/disco-tmux-test');
+      expect(
+        piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ terminal: true })).env,
+      ).not.toHaveProperty('TMUX_TMPDIR');
+    } finally {
+      if (previous === undefined) delete process.env.TMUX_TMPDIR;
+      else process.env.TMUX_TMPDIR = previous;
+    }
+  });
+
+  it('passes Docker endpoint settings to the host Docker CLI, not into containers', () => {
+    const previous = process.env.DOCKER_HOST;
+    process.env.DOCKER_HOST = 'tcp://docker.test:2376';
+    try {
+      const persistent = piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ terminal: true }));
+      const temporary = piCommand(
+        runtime({ sandboxImage: 'disco-pi' }),
+        run({ terminal: true, ephemeral: true }),
+      );
+
+      expect(persistent.env.DOCKER_HOST).toBe('tcp://docker.test:2376');
+      expect(temporary.env.DOCKER_HOST).toBe('tcp://docker.test:2376');
+      expect(persistent.args).not.toContain('DOCKER_HOST');
+      expect(temporary.args).not.toContain('DOCKER_HOST');
+    } finally {
+      if (previous === undefined) delete process.env.DOCKER_HOST;
+      else process.env.DOCKER_HOST = previous;
+    }
+  });
+
+  it('uses docker exec for persistent terminal turns and keeps other Docker turns ephemeral', () => {
+    const work = join(dataDir, 'work', 'persistent-terminal');
+    const session = join(dataDir, 'sessions', 'persistent-terminal');
+    const input = run({ workPath: work, sessionPath: session, terminal: true });
+    const image = 'disco-pi:test';
+    const command = piCommand(runtime({ sandboxImage: image, sshxServer: 'https://sshx.test' }), input);
+    const name = terminalBoxName(work, session);
+    const expectedName = `disco-pi-${createHash('sha256').update(`${work}\0${session}`).digest('hex').slice(0, 12)}`;
+    const turnWrapper = command.args[command.args.indexOf('-c') + 1]!;
+    expect(turnWrapper).toMatch(/^echo \$\$ > \/tmp\/disco-turn-[0-9a-f-]{36}\.pid; exec pi "\$@"$/);
+    const piArgs = [
+      '--print',
+      '--model',
+      input.model,
+      '--session-dir',
+      '/session',
+      '--continue',
+      '--no-approve',
+      '--append-system-prompt',
+      '/session/system.md',
+      '-e',
+      '/session/tmux.js',
+      '--',
+      input.prompt.user,
+    ];
+
+    expect(name).toBe(expectedName);
+    expect(command.cmd).toBe('docker');
+    expect(command.args).toEqual([
+      'exec',
+      '-i',
+      '-w',
+      '/workspace',
+      '-e',
+      'OPENROUTER_API_KEY',
+      '-e',
+      'DISCO_TMUX_LABEL',
+      '-e',
+      'DISCO_SESSION_DIR=/session',
+      '-e',
+      'DISCO_SSHX_SERVER',
+      name,
+      'sh',
+      '-c',
+      turnWrapper,
+      'pi',
+      ...piArgs,
+    ]);
+    expect(command.env.OPENROUTER_API_KEY).toBe('openrouter-key');
+    expect(command.env.DISCO_TMUX_LABEL).toBe(tmuxLabel(session));
+    expect(command.env.DISCO_SESSION_DIR).toBe('/session');
+    expect(command.env.DISCO_SSHX_SERVER).toBe('https://sshx.test');
+    expect(command.stop).toBeTypeOf('function');
+
+    for (const otherRun of [run({ terminal: true, ephemeral: true }), run()]) {
+      const other = piCommand(runtime({ sandboxImage: image }), otherRun);
+      expect(other.args.slice(0, 3)).toEqual(['run', '--rm', '-i']);
+      expect(other.args).not.toContain('OPENROUTER_API_KEY=openrouter-key');
+      expect(other.stop).toBeUndefined();
+    }
+  });
+
+  it('uses a unique PID file and stop target for each persistent turn', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'disco-pi-turn-stop-'));
+    const fakeDocker = join(directory, 'docker');
+    const callsPath = join(directory, 'calls');
+    const envPath = join(directory, 'env');
+    const originalPath = process.env.PATH;
+    const originalDockerHost = process.env.DOCKER_HOST;
+    writeFileSync(
+      fakeDocker,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${callsPath}'\nprintf '%s\\n' "$DOCKER_HOST" >> '${envPath}'\n`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${directory}${process.platform === 'win32' ? ';' : ':'}${originalPath ?? ''}`;
+    process.env.DOCKER_HOST = 'tcp://docker-stop.test:2376';
+    try {
+      const commands = [
+        piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ session: 'pid-first', terminal: true })),
+        piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ session: 'pid-second', terminal: true })),
+      ];
+      const pidFiles = commands.map((command) => {
+        const wrapper = command.args[command.args.indexOf('-c') + 1]!;
+        const match = wrapper.match(/\/tmp\/disco-turn-[0-9a-f-]{36}\.pid/);
+        if (!match) throw new Error('persistent turn wrapper has no unique PID file');
+        return match[0];
+      });
+
+      expect(pidFiles[0]).not.toBe(pidFiles[1]);
+      commands.forEach((command) => command.stop?.());
+
+      const deadline = Date.now() + 5_000;
+      let calls: string[] = [];
+      let stopEnvs: string[] = [];
+      while (Date.now() < deadline) {
+        calls = existsSync(callsPath) ? readFileSync(callsPath, 'utf8').trim().split('\n').filter(Boolean) : [];
+        stopEnvs = existsSync(envPath) ? readFileSync(envPath, 'utf8').trim().split('\n').filter(Boolean) : [];
+        if (calls.length >= 2 && stopEnvs.length >= 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+
+      expect(calls).toHaveLength(2);
+      expect(stopEnvs).toEqual(['tcp://docker-stop.test:2376', 'tcp://docker-stop.test:2376']);
+      for (const pidFile of pidFiles) {
+        expect(calls.some((call) => call.includes(`cat '${pidFile}'`) && call.includes(`rm -f '${pidFile}'`))).toBe(
+          true,
+        );
+      }
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      if (originalDockerHost === undefined) delete process.env.DOCKER_HOST;
+      else process.env.DOCKER_HOST = originalDockerHost;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('calls Command.stop when spawnCommand is aborted', async () => {
+    const controller = new AbortController();
+    let stopCalls = 0;
+    const command = {
+      cmd: process.execPath,
+      args: ['-e', 'setTimeout(() => {}, 30000)'],
+      env: process.env,
+      cwd: process.cwd(),
+      stop: () => {
+        stopCalls += 1;
+      },
+    };
+    const result = spawnCommand(command, 'pi', controller.signal, 60_000);
+    setTimeout(() => controller.abort(), 50);
+    await expect(result).rejects.toThrow('pi exited');
+    expect(stopCalls).toBe(1);
+  });
+
+  it('creates a missing persistent terminal container without the model key', async () => {
+    const image = 'disco-pi:test';
+    const imageId = 'sha256:current';
+    const name = terminalBoxName('/work', '/session');
+    const calls: string[][] = [];
+    const fake = dockerExecFake(async (args) => {
+      calls.push(args);
+      if (args[0] === 'inspect') {
+        throw Object.assign(new Error('container inspect failed'), { stderr: `Error: No such object: ${name}` });
+      }
+      if (args[0] === 'image') return { stdout: `${imageId}\n`, stderr: '' };
+      return { stdout: 'container-id\n', stderr: '' };
+    });
+
+    await ensureTerminalBox(runtime({ sandboxImage: image, openrouterApiKey: 'secret-key' }), name, '/work', '/session', fake);
+
+    expect(calls).toEqual([
+      ['inspect', '-f', '{{.Image}} {{.State.Running}}', name],
+      ['image', 'inspect', '-f', '{{.Id}}', image],
+      expectedCreateArgs(image, name, '/work', '/session'),
+    ]);
+    expect(JSON.stringify(calls[2])).not.toContain('OPENROUTER_API_KEY');
+    expect(JSON.stringify(calls[2])).not.toContain('secret-key');
+  });
+
+  it('pulls an uncached sandbox image before creating a persistent terminal container', async () => {
+    const image = 'disco-pi:test';
+    const imageId = 'sha256:pulled';
+    const name = terminalBoxName('/work', '/session');
+    const calls: { args: string[]; options: DockerExecOptions }[] = [];
+    let imageInspections = 0;
+    const fake = dockerExecFake(async (args, options) => {
+      calls.push({ args, options });
+      if (args[0] === 'inspect') {
+        throw Object.assign(new Error('container inspect failed'), { stderr: `Error: No such object: ${name}` });
+      }
+      if (args[0] === 'image') {
+        imageInspections += 1;
+        if (imageInspections === 1) {
+          throw Object.assign(new Error('image inspect failed'), { stderr: `Error: No such image: ${image}` });
+        }
+        return { stdout: `${imageId}\n`, stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    await ensureTerminalBox(runtime({ sandboxImage: image }), name, '/work', '/session', fake);
+
+    expect(calls.map(({ args }) => args)).toEqual([
+      ['inspect', '-f', '{{.Image}} {{.State.Running}}', name],
+      ['image', 'inspect', '-f', '{{.Id}}', image],
+      ['pull', image],
+      ['image', 'inspect', '-f', '{{.Id}}', image],
+      expectedCreateArgs(image, name, '/work', '/session'),
+    ]);
+    expect(calls[2]?.options.timeout).toBe(10 * 60_000);
+  });
+
+  it('reuses a running persistent terminal container with the current image', async () => {
+    const image = 'disco-pi:test';
+    const imageId = 'sha256:current';
+    const name = terminalBoxName('/work', '/session');
+    const calls: string[][] = [];
+    const fake = dockerExecFake(async (args) => {
+      calls.push(args);
+      return args[0] === 'inspect'
+        ? { stdout: `${imageId} true\n`, stderr: '' }
+        : { stdout: `${imageId}\n`, stderr: '' };
+    });
+
+    await ensureTerminalBox(runtime({ sandboxImage: image }), name, '/work', '/session', fake);
+
+    expect(calls).toEqual([
+      ['inspect', '-f', '{{.Image}} {{.State.Running}}', name],
+      ['image', 'inspect', '-f', '{{.Id}}', image],
+    ]);
+  });
+
+  it.each([
+    ['stale image', 'sha256:old true'],
+    ['stopped container', 'sha256:current false'],
+  ])('recreates a persistent terminal container with a %s', async (_label, containerState) => {
+    const image = 'disco-pi:test';
+    const imageId = 'sha256:current';
+    const name = terminalBoxName('/work', '/session');
+    const calls: string[][] = [];
+    const fake = dockerExecFake(async (args) => {
+      calls.push(args);
+      if (args[0] === 'inspect') return { stdout: `${containerState}\n`, stderr: '' };
+      if (args[0] === 'image') return { stdout: `${imageId}\n`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+
+    await ensureTerminalBox(runtime({ sandboxImage: image }), name, '/work', '/session', fake);
+
+    expect(calls).toEqual([
+      ['inspect', '-f', '{{.Image}} {{.State.Running}}', name],
+      ['image', 'inspect', '-f', '{{.Id}}', image],
+      ['rm', '-f', name],
+      expectedCreateArgs(image, name, '/work', '/session'),
+    ]);
+  });
+
+  it('accepts a concurrently-created running terminal container', async () => {
+    const image = 'disco-pi:test';
+    const imageId = 'sha256:current';
+    const name = terminalBoxName('/work', '/session');
+    let inspections = 0;
+    const fake = dockerExecFake(async (args) => {
+      if (args[0] === 'inspect') {
+        inspections += 1;
+        if (inspections === 1) {
+          throw Object.assign(new Error('container inspect failed'), { stderr: `Error: No such object: ${name}` });
+        }
+        return { stdout: `${imageId} true\n`, stderr: '' };
+      }
+      if (args[0] === 'image') return { stdout: `${imageId}\n`, stderr: '' };
+      if (args[0] === 'run') {
+        throw Object.assign(new Error('docker run failed'), { stderr: 'Conflict: name is already in use' });
+      }
+      throw new Error('unexpected docker command');
+    });
+
+    await expect(ensureTerminalBox(runtime({ sandboxImage: image }), name, '/work', '/session', fake)).resolves.toBe(
+      undefined,
+    );
+  });
+
+  it('replaces a planted tmux extension symlink without changing its target', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'disco-pi-symlink-'));
+    try {
+      const sessionPath = join(directory, 'session');
+      const outsidePath = join(directory, 'outside.js');
+      const extensionPath = join(sessionPath, 'tmux.js');
+      mkdirSync(sessionPath);
+      writeFileSync(outsidePath, 'outside content');
+      symlinkSync(outsidePath, extensionPath);
+
+      piCommand(
+        runtime({ dataDir: directory }),
+        run({ sessionPath, terminal: true }),
+      );
+
+      expect(lstatSync(extensionPath).isSymbolicLink()).toBe(false);
+      expect(readFileSync(extensionPath, 'utf8')).toContain('registerTmuxTool');
+      expect(readFileSync(outsidePath, 'utf8')).toBe('outside content');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps GitHub, alphaXiv and X credentials out of the child environment', () => {
     const rt = runtime({
       githubToken: 'github-secret',
@@ -330,6 +758,19 @@ describe('ephemeral runHarness', () => {
       'agent failed',
     );
     expect(paths.every((path) => !existsSync(path))).toBe(true);
+  });
+
+  it.skipIf(!hasTmux)('kills the host tmux server after an ephemeral Pi terminal run', async () => {
+    let label = '';
+    const runner = async (_rt: Runtime, input: AgentRun) => {
+      label = tmuxLabel(input.sessionPath!);
+      execFileSync('tmux', ['-L', label, 'new-session', '-d', '-s', 'main']);
+      return 'done';
+    };
+    await expect(
+      runHarness(runtime(), 'pi', run({ ephemeral: true, terminal: true }), { pi: runner }),
+    ).resolves.toBe('done');
+    expect(() => execFileSync('tmux', ['-L', label, 'has-session'], { stdio: 'ignore' })).toThrow();
   });
 });
 

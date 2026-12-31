@@ -1,8 +1,20 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import {
+  constants,
+  chmodSync,
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
 import { runAgy } from './agy.js';
-import { runPi } from './pi.js';
+import { runPi, tmuxLabel } from './pi.js';
 import type { AgentRun } from './run.js';
 
 export type HarnessName = 'pi' | 'agy';
@@ -39,6 +51,67 @@ export async function withFallback(
   }
 }
 
+function readSshxPid(path: string): number | undefined {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (!fstatSync(descriptor).isFile()) return undefined;
+    const value = readFileSync(descriptor, 'utf8').trim();
+    if (!/^[1-9]\d*$/.test(value)) return undefined;
+    const pid = Number(value);
+    return Number.isSafeInteger(pid) ? pid : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) {
+      try {
+        closeSync(descriptor);
+      } catch {}
+    }
+  }
+}
+
+function isSshxProcess(pid: number, scriptPath: string): boolean {
+  try {
+    const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+    const shellIndex = args.indexOf('--shell');
+    return basename(args[0] ?? '') === 'sshx' && shellIndex >= 0 && args[shellIndex + 1] === scriptPath;
+  } catch {
+    return false;
+  }
+}
+
+function killSshxProcesses(sessionPath: string): void {
+  const directory = join(sessionPath, 'sshx');
+  let entries: string[];
+  try {
+    entries = readdirSync(directory);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const match = /^([A-Za-z0-9_-]{1,32})\.pid$/.exec(entry);
+    if (!match) continue;
+    const pid = readSshxPid(join(directory, entry));
+    if (pid && isSshxProcess(pid, join(directory, `${match[1]}.sh`))) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {}
+    }
+  }
+}
+
+async function killTmuxServer(sessionPath: string): Promise<void> {
+  const label = tmuxLabel(sessionPath);
+  await new Promise<void>((resolve) => {
+    try {
+      execFile('tmux', ['-L', label, 'kill-server'], { timeout: 5000 }, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export async function runHarness(
   rt: Runtime,
   name: HarnessName,
@@ -59,6 +132,10 @@ export async function runHarness(
     chmodSync(workPath, 0o700);
     return await execute(rt, { ...run, workPath, sessionPath });
   } finally {
+    if (sessionPath && name === 'pi' && run.terminal && !rt.sandboxImage) {
+      killSshxProcesses(sessionPath);
+      await killTmuxServer(sessionPath);
+    }
     if (workPath) rmSync(workPath, { recursive: true, force: true });
     if (sessionPath) rmSync(sessionPath, { recursive: true, force: true });
   }

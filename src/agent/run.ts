@@ -6,6 +6,7 @@ export interface Command {
   args: string[];
   env: NodeJS.ProcessEnv;
   cwd: string;
+  stop?: () => void;
 }
 
 export interface AgentRun {
@@ -20,6 +21,7 @@ export interface AgentRun {
   prompt: { system: string; user: string };
   signal?: AbortSignal;
   ephemeral?: boolean;
+  terminal?: boolean;
   onActivity?: (chunk: string) => void;
 }
 
@@ -36,7 +38,18 @@ export function spawnCommand(
     const child = spawn(c.cmd, c.args, { cwd: c.cwd, env: c.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
-    const kill = () => child.kill('SIGTERM');
+    let stopping = false;
+    const kill = () => {
+      if (stopping) return;
+      stopping = true;
+      try {
+        child.kill('SIGTERM');
+      } finally {
+        try {
+          c.stop?.();
+        } catch {}
+      }
+    };
     const timer = setTimeout(kill, timeoutMs);
     const cleanup = () => {
       clearTimeout(timer);
