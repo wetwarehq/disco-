@@ -136,12 +136,12 @@ export async function ensureTerminalBox(
   }
 }
 
-function stopTerminalTurn(name: string): void {
+function stopTerminalTurn(name: string, env: NodeJS.ProcessEnv): void {
   try {
     execFile(
       'docker',
       ['exec', name, 'sh', '-c', 'kill -TERM "$(cat /tmp/disco-turn.pid)" 2>/dev/null'],
-      { timeout: 10_000 },
+      { timeout: 10_000, env },
       () => undefined,
     );
   } catch {}
@@ -203,9 +203,23 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
     ...(run.effort !== undefined ? ['--thinking', run.effort] : []),
     '--', run.prompt.user,
   ];
+  const dockerClientEnv: NodeJS.ProcessEnv = {};
+  if (inBox) {
+    const clientKeys = [
+      'DOCKER_HOST',
+      'DOCKER_CONTEXT',
+      'DOCKER_CONFIG',
+      'DOCKER_TLS_VERIFY',
+      'DOCKER_CERT_PATH',
+    ] as const;
+    for (const key of clientKeys) {
+      if (process.env[key] !== undefined) dockerClientEnv[key] = process.env[key];
+    }
+  }
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
+    ...dockerClientEnv,
     OPENROUTER_API_KEY: rt.openrouterApiKey,
     ...(terminalLabel ? { DISCO_TMUX_LABEL: terminalLabel } : {}),
     ...(terminalLabel ? { DISCO_SESSION_DIR: sessionPath } : {}),
@@ -238,7 +252,7 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
       ],
       env,
       cwd: work,
-      stop: () => stopTerminalTurn(boxName),
+      stop: () => stopTerminalTurn(boxName, env),
     };
   }
   return {

@@ -161,6 +161,26 @@ describe('piCommand', () => {
     }
   });
 
+  it('passes Docker endpoint settings to the host Docker CLI, not into containers', () => {
+    const previous = process.env.DOCKER_HOST;
+    process.env.DOCKER_HOST = 'tcp://docker.test:2376';
+    try {
+      const persistent = piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ terminal: true }));
+      const temporary = piCommand(
+        runtime({ sandboxImage: 'disco-pi' }),
+        run({ terminal: true, ephemeral: true }),
+      );
+
+      expect(persistent.env.DOCKER_HOST).toBe('tcp://docker.test:2376');
+      expect(temporary.env.DOCKER_HOST).toBe('tcp://docker.test:2376');
+      expect(persistent.args).not.toContain('DOCKER_HOST');
+      expect(temporary.args).not.toContain('DOCKER_HOST');
+    } finally {
+      if (previous === undefined) delete process.env.DOCKER_HOST;
+      else process.env.DOCKER_HOST = previous;
+    }
+  });
+
   it('uses docker exec for persistent terminal turns and keeps other Docker turns ephemeral', () => {
     const work = join(dataDir, 'work', 'persistent-terminal');
     const session = join(dataDir, 'sessions', 'persistent-terminal');
