@@ -19,13 +19,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-async function harness(
-  options: {
-    userId?: string;
-    exchangeOk?: boolean;
-    now?: () => number;
-  } = {},
-) {
+async function harness(options: { userId?: string; exchangeOk?: boolean; now?: () => number } = {}) {
   const keys = generateKeys(MASTER_KEM);
   const directory = mkdtempSync(join(tmpdir(), 'disco-activity-keys-'));
   const privateKeyPath = join(directory, 'private.key');
@@ -52,7 +46,6 @@ async function harness(
       : Response.json({ id: options.userId ?? OWNER }),
   );
   const log = vi.fn();
-  const sessions = new KeySessions(options.now);
   const server: Server = createHttpServer({
     fleet: parseFleet(base),
     answer: vi.fn(),
@@ -63,7 +56,7 @@ async function harness(
       allowedUsers: [OWNER],
       openbao: { addr: 'http://openbao.test', mount: 'secret', path: 'disco', token: 'bao' },
       privateKeyPath,
-      sessions,
+      sessions: new KeySessions(options.now),
       fetchImpl: discordFetch,
       log,
     },
@@ -84,15 +77,13 @@ async function harness(
       headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
     });
-  const get = (path: string, headers: Record<string, string> = {}) =>
-    realFetch(`${url}${path}`, { headers: { authorization: `Bearer ${TOKEN}`, ...headers } });
   const login = async () => {
     const response = await post('/activity/keys/session', { code: 'code' });
     return (await response.json()) as { session: string; publicKey: typeof keys.publicKey };
   };
   const save = async (session: string, name: string, value: string, extra: object = {}) =>
     post('/activity/keys', { name, record: await browserSeal(keys.publicKey, name, value), ...extra }, { 'x-key-session': session });
-  return { keys, records, discordFetch, log, sessions, post, get, login, save };
+  return { keys, records, discordFetch, log, post, login, save };
 }
 
 const realFetch = globalThis.fetch;

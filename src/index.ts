@@ -1385,7 +1385,6 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
   const keys = fleet.integrations?.keys;
   const keysOpenBao = openBaoConfigFromEnv();
   const keysPrivateKeyPath = privateKeyPath(process.env);
-  const keySessions = new KeySessions();
   const activityKeys =
     rt.appsToken && rt.discordClientSecret && keys?.clientId && keys.allowedUsers?.length && keysOpenBao && keysPrivateKeyPath
       ? {
@@ -1395,7 +1394,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
           allowedUsers: keys.allowedUsers,
           openbao: keysOpenBao,
           privateKeyPath: keysPrivateKeyPath,
-          sessions: keySessions,
+          sessions: new KeySessions(),
           log,
         }
       : undefined;
