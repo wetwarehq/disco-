@@ -157,12 +157,14 @@ describe('activity keys', () => {
     expect(h.records.size).toBe(0);
   });
 
-  it('limits logins per client', () => {
+  it('limits logins per client and in total', () => {
     let now = 0;
     const sessions = new KeySessions(() => now);
     for (let i = 0; i < 20; i++) expect(sessions.takeLoginSlot('a')).toBe(true);
     expect(sessions.takeLoginSlot('a')).toBe(false);
     expect(sessions.takeLoginSlot('b')).toBe(true);
+    for (let i = 0; i < 179; i++) expect(sessions.takeLoginSlot(`c${i}`)).toBe(true);
+    expect(sessions.takeLoginSlot('d')).toBe(false);
     now = 60_000;
     expect(sessions.takeLoginSlot('a')).toBe(true);
   });

@@ -8,6 +8,8 @@ const DISCORD_API = 'https://discord.com/api/v10';
 const SESSION_TTL_MS = 5 * 60_000;
 const MAX_SESSIONS = 100;
 const MAX_LOGINS_PER_MINUTE = 20;
+/** Keeps a distributed flood from getting the bot's own address rate limited by Discord. */
+const MAX_TOTAL_LOGINS_PER_MINUTE = 200;
 const LOGIN_WINDOW_MS = 60_000;
 const MAX_CODE_BODY = 4 * 1024;
 const DISCORD_TIMEOUT_MS = 8_000;
@@ -22,12 +24,18 @@ export class KeySessions {
 
   constructor(private now: () => number = Date.now) {}
 
-  /** Counted per client, so one caller cannot use up everyone's logins. */
+  /** Counted per client first, so one caller cannot use up everyone's logins. */
   takeLoginSlot(client: string): boolean {
     const now = this.now();
-    for (const [key, times] of this.logins) if (now - times.at(-1)! >= LOGIN_WINDOW_MS) this.logins.delete(key);
-    const recent = (this.logins.get(client) ?? []).filter((at) => now - at < LOGIN_WINDOW_MS);
-    if (recent.length >= MAX_LOGINS_PER_MINUTE) return false;
+    let total = 0;
+    for (const [key, times] of this.logins) {
+      const live = times.filter((at) => now - at < LOGIN_WINDOW_MS);
+      if (live.length > 0) this.logins.set(key, live);
+      else this.logins.delete(key);
+      total += live.length;
+    }
+    const recent = this.logins.get(client) ?? [];
+    if (recent.length >= MAX_LOGINS_PER_MINUTE || total >= MAX_TOTAL_LOGINS_PER_MINUTE) return false;
     this.logins.set(client, [...recent, now]);
     return true;
   }
