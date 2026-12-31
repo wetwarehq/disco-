@@ -764,19 +764,7 @@ export class BotClient implements DiscordBridge {
       }
     });
     this.client.on(Events.InteractionCreate, (interaction) => {
-      if (interaction.isModalSubmit()) {
-        if (interaction.customId.startsWith('roll:')) {
-          void this.handleRollHeadingModal(interaction).catch((error) =>
-            this.interactionError(interaction, error),
-          );
-        }
-        return;
-      }
       if (interaction.isButton()) {
-        if (interaction.customId.startsWith('roll:')) {
-          void this.handleRollButton(interaction).catch((error) => this.interactionError(interaction, error));
-          return;
-        }
         if (interaction.customId.startsWith('taste:')) {
           void this.handleTasteButton(interaction).catch((error) => this.interactionError(interaction, error));
           return;
@@ -1037,29 +1025,7 @@ export class BotClient implements DiscordBridge {
       this.bot.name,
       this.speech,
       (userId, userName, text) => {
-        const voiceName = this.bot.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const withoutName = text.replace(new RegExp(`^\\s*@?${voiceName}[,\\s:]+`, 'i'), '');
-        const storyText = rollStoryCommand(text) ?? rollStoryCommand(withoutName);
-        if (storyText !== null) {
-          const scene = storyText.trim() || undefined;
-          const send = async (payload: RollMessagePayload) => {
-            await sendVoiceRollPayload(
-              () => this.sendRollPayload(channel.id, payload),
-              () => session.say(payload.content),
-              (error) =>
-                log('roll voice text send failed', { bot: this.bot.name, error: errorMessage(error) }),
-            );
-          };
-          void this.runRollGuard(userId, () => this.startRollStory(send, userId, scene))
-            .then(async (retryAfter) => {
-              if (retryAfter !== null) {
-                await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
-              }
-            })
-            .catch((error) => log('roll story failed', { bot: this.bot.name, error: errorMessage(error) }));
-        } else {
-          this.onMessage(voiceEnvelope(this.bot.name, channel.guild.id, channel.id, userId, userName, text), true);
-        }
+        this.onMessage(voiceEnvelope(this.bot.name, channel.guild.id, channel.id, userId, userName, text), true);
       },
       this.onError,
     );
@@ -1073,35 +1039,6 @@ export class BotClient implements DiscordBridge {
       throw err;
     }
     await say(`Listening in **${channel.name}**. Say my name if others are in the call. Tell me \`leave\` when done.`);
-  }
-
-  private async startRollStory(
-    send: (payload: RollMessagePayload) => Promise<unknown>,
-    readerId: string,
-    scene: string | undefined,
-  ): Promise<void> {
-    const say = (content: string) => send({ content, allowedMentions: { parse: [] } });
-    if (!scene) {
-      await say('Give me a scene to roll.');
-      return;
-    }
-    if (!this.rollStory) {
-      await say('The water roll is unavailable.');
-      return;
-    }
-    const result = await this.rollStory.start(readerId, scene);
-    if (result.status === 'staging') {
-      await send(rollStagePayload(result.sessionId, result.concept, result.stagings));
-      return;
-    }
-    if (result.status === 'no-dynamic-body') {
-      await say('Nothing in that scene moves; describe something in motion.');
-      return;
-    }
-    await send(rollBeatPayload(result.sessionId, result.beat));
-    if (result.closing) {
-      await send(rollClosingPayload(result.closing));
-    }
   }
 
   async optionScope(channelId: string): Promise<OptionScope> {
