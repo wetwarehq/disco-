@@ -430,7 +430,7 @@ export function registerTmuxTool(pi, options = {}) {
     name: 'tmux',
     label: 'tmux',
     description:
-      'Start and drive persistent terminal sessions. The `share` action returns a read-only sshx link for humans; humans steer through normal Discord messages. Sessions persist across turns on the host, but end with the turn in the Docker sandbox. For Ctrl or Meta keys (for example C-c), or tmux keys such as Enter, Escape, Up, Down, Tab, and BSpace, pass the key in `keys` and set `enter` to false.',
+      'Start and drive persistent terminal sessions. The `share` action returns a read-only sshx link for humans; humans steer through normal Discord messages. Sessions and shared links persist across turns, except in temporary runs. For Ctrl or Meta keys (for example C-c), or tmux keys such as Enter, Escape, Up, Down, Tab, and BSpace, pass the key in `keys` and set `enter` to false.',
     parameters: {
       type: 'object',
       properties: {

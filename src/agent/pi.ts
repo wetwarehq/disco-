@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import {
   constants,
   closeSync,
@@ -11,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import type { Runtime } from '../fleet/config.js';
 import { spawnCommand, type AgentRun, type Command } from './run.js';
 
@@ -18,6 +20,123 @@ export type { AgentRun, Command, PiRun } from './run.js';
 
 export function tmuxLabel(sessionDir: string): string {
   return createHash('sha256').update(sessionDir).digest('hex').slice(0, 12);
+}
+
+export function terminalBoxName(work: string, session: string): string {
+  return `disco-pi-${createHash('sha256').update(work).update('\0').update(session).digest('hex').slice(0, 12)}`;
+}
+
+type ExecFileAsync = (
+  file: string,
+  args: string[],
+  options: { encoding: 'utf8'; maxBuffer: number; timeout: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+const execFileAsync = promisify(execFile) as ExecFileAsync;
+
+function execErrorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const stderr = 'stderr' in error && typeof error.stderr === 'string' ? error.stderr : '';
+  return `${error.message} ${stderr}`;
+}
+
+async function inspectTerminalBox(
+  name: string,
+  execFileImpl: ExecFileAsync,
+): Promise<{ imageId: string; running: boolean } | undefined> {
+  try {
+    const result = await execFileImpl(
+      'docker',
+      ['inspect', '-f', '{{.Image}} {{.State.Running}}', name],
+      { encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 10_000 },
+    );
+    const [imageId, running] = result.stdout.trim().split(/\s+/);
+    if (!imageId || (running !== 'true' && running !== 'false')) {
+      throw new Error('docker inspect returned unexpected terminal container state');
+    }
+    return { imageId, running: running === 'true' };
+  } catch (error) {
+    if (/no such (?:object|container)/i.test(execErrorText(error))) return undefined;
+    throw error;
+  }
+}
+
+function createTerminalBoxArgs(rt: Runtime, name: string, work: string, session: string): string[] {
+  const user = `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`;
+  return [
+    'run',
+    '-d',
+    '--name',
+    name,
+    '--label',
+    'disco.terminal=1',
+    '--init',
+    '--memory',
+    '2g',
+    '--cpus',
+    '1.5',
+    '--pids-limit',
+    '512',
+    '--cap-drop',
+    'ALL',
+    '--security-opt',
+    'no-new-privileges',
+    '--user',
+    user,
+    '-e',
+    'HOME=/tmp',
+    '-v',
+    `${work}:/workspace`,
+    '-v',
+    `${session}:/session`,
+    '-w',
+    '/workspace',
+    '--entrypoint',
+    'sleep',
+    rt.sandboxImage!,
+    'infinity',
+  ];
+}
+
+export async function ensureTerminalBox(
+  rt: Runtime,
+  name: string,
+  work: string,
+  session: string,
+  execFileImpl: ExecFileAsync = execFileAsync,
+): Promise<void> {
+  if (!rt.sandboxImage) throw new Error('sandbox image is required for a terminal container');
+  const options = { encoding: 'utf8' as const, maxBuffer: 1024 * 1024, timeout: 10_000 };
+  const existing = await inspectTerminalBox(name, execFileImpl);
+  const imageResult = await execFileImpl(
+    'docker',
+    ['image', 'inspect', '-f', '{{.Id}}', rt.sandboxImage],
+    options,
+  );
+  const imageId = imageResult.stdout.trim();
+  if (!imageId) throw new Error('docker image inspect returned an empty image id');
+  if (existing?.running && existing.imageId === imageId) return;
+  if (existing) await execFileImpl('docker', ['rm', '-f', name], options);
+
+  try {
+    await execFileImpl('docker', createTerminalBoxArgs(rt, name, work, session), options);
+  } catch (error) {
+    if (!/already in use/i.test(execErrorText(error))) throw error;
+    const concurrent = await inspectTerminalBox(name, execFileImpl);
+    if (concurrent?.running && concurrent.imageId === imageId) return;
+    throw error;
+  }
+}
+
+function stopTerminalTurn(name: string): void {
+  try {
+    execFile(
+      'docker',
+      ['exec', name, 'sh', '-c', 'kill -TERM "$(cat /tmp/disco-turn.pid)" 2>/dev/null'],
+      { timeout: 10_000 },
+      () => undefined,
+    );
+  } catch {}
 }
 
 function writeFileNoFollow(path: string, content: string, mode = 0o600): void {
@@ -86,6 +205,34 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
     ...(!inBox && process.env.TMUX_TMPDIR ? { TMUX_TMPDIR: process.env.TMUX_TMPDIR } : {}),
   };
   if (!inBox) return { cmd: rt.piBin, args: piArgs, env, cwd: work };
+  if (run.terminal && !run.ephemeral) {
+    const boxName = terminalBoxName(work, session);
+    return {
+      cmd: 'docker',
+      args: [
+        'exec',
+        '-i',
+        '-w',
+        '/workspace',
+        '-e',
+        'OPENROUTER_API_KEY',
+        '-e',
+        'DISCO_TMUX_LABEL',
+        '-e',
+        'DISCO_SESSION_DIR=/session',
+        ...(rt.sshxServer ? ['-e', 'DISCO_SSHX_SERVER'] : []),
+        boxName,
+        'sh',
+        '-c',
+        'echo $$ > /tmp/disco-turn.pid; exec pi "$@"',
+        'pi',
+        ...piArgs,
+      ],
+      env,
+      cwd: work,
+      stop: () => stopTerminalTurn(boxName),
+    };
+  }
   return {
     cmd: 'docker',
     args: [
@@ -110,5 +257,13 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
 }
 
 export function runPi(rt: Runtime, run: AgentRun, timeoutMs = 30 * 60_000): Promise<string> {
-  return spawnCommand(piCommand(rt, run), 'pi', run.signal, timeoutMs, run.onActivity);
+  const work = run.workPath ?? resolve(rt.dataDir, 'work', run.workdir);
+  const session = run.sessionPath ?? resolve(rt.dataDir, 'sessions', run.session);
+  const command = piCommand(rt, run);
+  if (rt.sandboxImage && run.terminal && !run.ephemeral) {
+    return ensureTerminalBox(rt, terminalBoxName(work, session), work, session).then(() =>
+      spawnCommand(command, 'pi', run.signal, timeoutMs, run.onActivity),
+    );
+  }
+  return spawnCommand(command, 'pi', run.signal, timeoutMs, run.onActivity);
 }
