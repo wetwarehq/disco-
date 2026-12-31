@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { executeHostDirectives, parseHostDirectives } from '../src/host/directives.js';
+import { executeHostDirectives, formatHostStatus, parseHostDirectives } from '../src/host/directives.js';
 import { HostError, type HostRecord } from '../src/host/service.js';
 
 const record = (extra: Partial<HostRecord> = {}): HostRecord =>
@@ -54,6 +54,7 @@ describe('host directives', () => {
     expect(outputs[2]).toBe('Host command request failed.');
     expect(outputs[3]).toContain('done (exit code 0)');
     expect(outputs[3]).not.toContain('up ``` 1');
+    expect(outputs[3]).toBe(formatHostStatus(done));
     expect(outputs[4]).toContain('was not found');
   });
 });

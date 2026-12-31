@@ -92,7 +92,7 @@ export function parseHostDirectives(text: string): { visible: string; directives
   return { visible: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(), directives, malformed };
 }
 
-function formatStatus(record: HostRecord): string {
+export function formatHostStatus(record: HostRecord): string {
   const result = record.result;
   if (!result) return `Host command \`${record.id}\`: ${record.status}.`;
   const state = result.error
@@ -119,7 +119,7 @@ export async function executeHostDirectives(
     try {
       if (directive.op === 'status') {
         const record = host.status(directive.id);
-        outputs.push(record ? formatStatus(record) : `Host request \`${directive.id}\` was not found.`);
+        outputs.push(record ? formatHostStatus(record) : `Host request \`${directive.id}\` was not found.`);
         continue;
       }
       const record = await host.request(options.channelId, directive.command, directive.keys);

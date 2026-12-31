@@ -24,6 +24,7 @@ describe('COMMANDS', () => {
       'analyse',
       'explore',
       'wallet',
+      'host',
       'events',
       'emote',
       'news',
@@ -150,7 +151,20 @@ describe('COMMANDS', () => {
     ]);
     expect(COMMANDS[9]!.options?.map((option) => option.name)).toEqual(['start', 'stop']);
     expect(COMMANDS[10]!.options?.map((option) => option.name)).toEqual(['pay', 'invest', 'retrieve', 'balance', 'receive', 'connect', 'status', 'disconnect']);
-    expect(COMMANDS[11]!.options).toMatchObject([
+    const host = COMMANDS[11]!;
+    expect(host.options?.map((option) => option.name)).toEqual(['run', 'status']);
+    const run = host.options?.find((option) => option.name === 'run');
+    if (!run || run.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing host run subcommand');
+    expect(run.options).toMatchObject([
+      { name: 'command', type: ApplicationCommandOptionType.String, required: true, max_length: 1500 },
+      { name: 'keys', type: ApplicationCommandOptionType.String, max_length: 500 },
+    ]);
+    const status = host.options?.find((option) => option.name === 'status');
+    if (!status || status.type !== ApplicationCommandOptionType.Subcommand) throw new Error('missing host status subcommand');
+    expect(status.options).toMatchObject([
+      { name: 'id', type: ApplicationCommandOptionType.String, required: true, max_length: 100 },
+    ]);
+    expect(COMMANDS[12]!.options).toMatchObject([
       { name: 'context', type: ApplicationCommandOptionType.String, max_length: 4000 },
       { name: 'people', type: ApplicationCommandOptionType.String, max_length: 2000 },
       { name: 'location', type: ApplicationCommandOptionType.String, max_length: 500 },
@@ -169,7 +183,7 @@ describe('registerCommands', () => {
       set: vi.fn(),
     };
     await registerCommands(registrar);
-    expect(registrar.create).toHaveBeenCalledTimes(16);
+    expect(registrar.create).toHaveBeenCalledTimes(17);
     expect(registrar.set).not.toHaveBeenCalled();
   });
 
@@ -179,7 +193,7 @@ describe('registerCommands', () => {
       .mockResolvedValue({});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await registerCommands({ create });
-    expect(create).toHaveBeenCalledTimes(16);
+    expect(create).toHaveBeenCalledTimes(17);
     expect(log).toHaveBeenCalledTimes(1);
   });
 
@@ -229,7 +243,7 @@ describe('registerCommands', () => {
       ['old-memory'],
       ['old-improve'],
     ]);
-    expect(create).toHaveBeenCalledTimes(16);
+    expect(create).toHaveBeenCalledTimes(17);
   });
 });
 

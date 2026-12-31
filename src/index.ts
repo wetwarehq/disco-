@@ -694,7 +694,17 @@ const bots = new Map(
 );
 if (hostService) {
   updateHostCard = async (record) => {
-    await bots.get(firstBotName)?.editHostRequest(record);
+    for (const [botName, bot] of bots) {
+      try {
+        if (await bot.editHostRequest(record)) return;
+      } catch (error) {
+        log('host card update failed', {
+          bot: botName,
+          requestId: record.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   };
 }
 const rsiGitHub = rt.githubToken ? new GitHubReader(rt.githubToken) : null;
