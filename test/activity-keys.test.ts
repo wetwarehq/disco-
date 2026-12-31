@@ -170,6 +170,12 @@ describe('activity keys', () => {
   });
 
   it('validates its config', () => {
+    const configured = parseFleet({
+      ...base,
+      integrations: { keys: { clientId: '42', allowedUsers: [OWNER] } },
+    });
+    expect(configured.integrations?.keys?.clientId).toBe('42');
+    expect(configured.integrations?.keys?.allowedUsers).toEqual([OWNER]);
     expect(() => parseFleet({ ...base, integrations: { keys: { allowedUsers: ['mc'] } } })).toThrow(/keys.allowedUsers/);
     expect(() => parseFleet({ ...base, integrations: { keys: { clientId: 'x' } } })).toThrow(/keys.clientId/);
   });

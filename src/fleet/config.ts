@@ -620,6 +620,7 @@ export function parseFleet(raw: unknown): FleetConfig {
     ...(sheafIntegration !== undefined ? { sheaf: sheafIntegration } : {}),
     ...(updatesIntegration !== undefined ? { updates: updatesIntegration } : {}),
     ...(walletIntegration !== undefined ? { wallet: walletIntegration } : {}),
+    ...(keysIntegration !== undefined ? { keys: keysIntegration } : {}),
     ...(improveIntegration !== undefined ? { improve: improveIntegration } : {}),
     ...(tasteIntegration !== undefined ? { taste: tasteIntegration } : {}),
     ...(recurseIntegration !== undefined ? { recurse: recurseIntegration } : {}),
