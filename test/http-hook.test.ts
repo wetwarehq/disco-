@@ -236,7 +236,6 @@ describe('POST /hook', () => {
     );
     expect(status.status).toBe(200);
     expect(await status.json()).toMatchObject({
-      output: 'Host command h1: done (exit code 0).\nuid=0',
       request: {
         command: 'id',
         keys: ['FOO_TOKEN'],
@@ -245,6 +244,8 @@ describe('POST /hook', () => {
         result: { code: 0, output: 'uid=0' },
       },
     });
+    const textStatus = await postHook(url, { cmd: 'host', args: { op: 'status', id: 'h1' } }, { accept: 'text/plain' });
+    expect(await textStatus.text()).toBe('Host command h1: done (exit code 0).\nuid=0');
     expect(hostStatus).toHaveBeenCalledWith('h1');
   });
 
