@@ -349,6 +349,23 @@ async function proxyKeys(request: Request, env: Env, pathname: string): Promise<
   });
 }
 
+async function proxyTerminals(request: Request, env: Env, url: URL): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+  const channel = url.searchParams.get('channel') ?? '';
+  if (!/^\d{1,24}$/.test(channel)) return json({ error: 'invalid channel' }, 400);
+  const headers = new Headers({ authorization: `Bearer ${env.PUBLISH_TOKEN}` });
+  const session = request.headers.get('x-key-session');
+  if (session !== null) headers.set('x-key-session', session);
+  const fetchImpl = env.UPSTREAM_FETCH ?? fetch;
+  const upstreamUrl = new URL('/activity/terminals', env.DISCO_URL);
+  upstreamUrl.searchParams.set('channel', channel);
+  const upstream = await fetchImpl(upstreamUrl.toString(), { method: 'GET', headers });
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: { ...JSON_HEADERS, 'cache-control': 'no-store' },
+  });
+}
+
 /** Published apps share this origin, so the key form is its own document that no app can frame. */
 const KEY_PAGE_CSP = [
   "default-src 'none'",
@@ -363,6 +380,22 @@ const KEY_PAGE_CSP = [
 async function serveKeyPage(request: Request, env: Env): Promise<Response> {
   if (!env.ASSETS) return json({ error: 'key page unavailable' }, 500);
   const asset = await env.ASSETS.fetch(new Request(new URL('/key', request.url)));
+  if (!asset.ok) return asset;
+  const html = (await asset.text()).replace('__DISCORD_CLIENT_ID__', env.DISCORD_CLIENT_ID);
+  return new Response(html, {
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-security-policy': KEY_PAGE_CSP,
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
+async function serveTerminalPage(request: Request, env: Env): Promise<Response> {
+  if (!env.ASSETS) return json({ error: 'terminal page unavailable' }, 500);
+  const asset = await env.ASSETS.fetch(new Request(new URL('/terminal', request.url)));
   if (!asset.ok) return asset;
   const html = (await asset.text()).replace('__DISCORD_CLIENT_ID__', env.DISCORD_CLIENT_ID);
   return new Response(html, {
@@ -479,8 +512,15 @@ export async function handle(request: Request, env: Env): Promise<Response> {
         request.method === 'GET' || request.method === 'HEAD'
           ? await serveKeyPage(request, env)
           : methodNotAllowed('GET, HEAD');
+    } else if (pathname === '/terminal' || pathname === '/terminal.html') {
+      response =
+        request.method === 'GET' || request.method === 'HEAD'
+          ? await serveTerminalPage(request, env)
+          : methodNotAllowed('GET, HEAD');
     } else if (pathname === '/api/keys' || pathname === '/api/keys/session') {
       response = await proxyKeys(request, env, pathname);
+    } else if (pathname === '/api/terminals') {
+      response = await proxyTerminals(request, env, url);
     } else if (pathname.startsWith('/a/')) {
       response =
         request.method === 'GET' || request.method === 'HEAD'

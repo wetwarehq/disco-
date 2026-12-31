@@ -56,6 +56,9 @@ async function start(): Promise<void> {
     const key = document.querySelector<HTMLAnchorElement>('#key')!;
     key.href = `/key${window.location.search}`;
     key.hidden = false;
+    const terminal = document.querySelector<HTMLAnchorElement>('#terminal')!;
+    terminal.href = `/terminal${window.location.search}`;
+    terminal.hidden = false;
     try {
       const sdk = new DiscordSDK(window.DISCORD_CLIENT_ID);
       await withTimeout(sdk.ready(), SDK_READY_TIMEOUT_MS, 'Activity SDK timed out.');

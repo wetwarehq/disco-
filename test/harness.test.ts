@@ -1,16 +1,24 @@
-import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { agyCommand, agyModel, parseAgy } from '../src/agent/agy.js';
-import { piCommand } from '../src/agent/pi.js';
+import { piCommand, tmuxLabel } from '../src/agent/pi.js';
 import { cleanEphemeralDirs, HARNESSES, runHarness, type HarnessName } from '../src/agent/harness.js';
 import type { AgentRun } from '../src/agent/run.js';
 import { parseFleet, type Runtime } from '../src/fleet/config.js';
 import { route } from '../src/router/rules.js';
 
 const dataDir = mkdtempSync(join(tmpdir(), 'disco-agy-'));
+const hasTmux = (() => {
+  try {
+    execFileSync('tmux', ['-V'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 const runtime = (over: Partial<Runtime> = {}): Runtime => ({
   dataDir,
   waterPath: '/opt/disco/vendor/water',
@@ -41,25 +49,30 @@ const run = (over: Partial<AgentRun> = {}): AgentRun => ({
 
 describe('piCommand', () => {
   it('adds the tmux extension and session label only for terminal runs on host and Docker', () => {
-    const hostRun = run({ session: 'terminal-host', terminal: true });
+    const hostRun = run({ session: 'terminal-host', terminal: { channel: '123' } });
     const hostSession = join(dataDir, 'sessions', hostRun.session);
-    const hostLabel = createHash('sha256').update(hostSession).digest('hex').slice(0, 12);
+    const hostLabel = tmuxLabel(hostSession);
+    const hostSnapshotDir = join(dataDir, 'terminals', '123');
     const hostCommand = piCommand(runtime(), hostRun);
     expect(hostCommand.args).toContain('-e');
     expect(hostCommand.args).toContain(`${hostSession}/tmux.js`);
     expect(hostCommand.env.DISCO_TMUX_LABEL).toBe(hostLabel);
+    expect(hostCommand.env.DISCO_TMUX_SNAPSHOT_DIR).toBe(hostSnapshotDir);
     expect(readFileSync(`${hostSession}/tmux.js`, 'utf8')).toBe(
       readFileSync(new URL('../src/agent/tmux-extension.js', import.meta.url), 'utf8'),
     );
 
-    const dockerRun = run({ session: 'terminal-docker', terminal: true });
+    const dockerRun = run({ session: 'terminal-docker', terminal: { channel: '123' } });
     const dockerSession = join(dataDir, 'sessions', dockerRun.session);
-    const dockerLabel = createHash('sha256').update(dockerSession).digest('hex').slice(0, 12);
+    const dockerLabel = tmuxLabel(dockerSession);
     const dockerCommand = piCommand(runtime({ sandboxImage: 'disco-pi' }), dockerRun);
     const extensionIndex = dockerCommand.args.indexOf('-e', dockerCommand.args.indexOf('--append-system-prompt') + 2);
     expect(dockerCommand.args[extensionIndex + 1]).toBe('/session/tmux.js');
     expect(dockerCommand.args).toContain('DISCO_TMUX_LABEL');
     expect(dockerCommand.env.DISCO_TMUX_LABEL).toBe(dockerLabel);
+    expect(dockerCommand.env.DISCO_TMUX_SNAPSHOT_DIR).toBe('/terminals');
+    expect(dockerCommand.args).toContain(`${hostSnapshotDir}:/terminals`);
+    expect(dockerCommand.args).toContain('DISCO_TMUX_SNAPSHOT_DIR=/terminals');
 
     const regularHost = piCommand(runtime(), run({ session: 'regular-host' }));
     expect(regularHost.args).not.toContain('-e');
@@ -67,6 +80,10 @@ describe('piCommand', () => {
     const regularDocker = piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ session: 'regular-docker' }));
     expect(regularDocker.args).not.toContain('DISCO_TMUX_LABEL');
     expect(regularDocker.env).not.toHaveProperty('DISCO_TMUX_LABEL');
+
+    const invalidChannel = piCommand(runtime(), run({ session: 'invalid-channel', terminal: { channel: '../123' } }));
+    expect(invalidChannel.args).not.toContain('-e');
+    expect(invalidChannel.env).not.toHaveProperty('DISCO_TMUX_SNAPSHOT_DIR');
   });
 
   it('keeps GitHub, alphaXiv and X credentials out of the child environment', () => {
@@ -360,6 +377,24 @@ describe('ephemeral runHarness', () => {
       'agent failed',
     );
     expect(paths.every((path) => !existsSync(path))).toBe(true);
+  });
+
+  it.skipIf(!hasTmux)('kills the host tmux server after an ephemeral Pi terminal run', async () => {
+    let label = '';
+    let snapshotPath = '';
+    const runner = async (_rt: Runtime, input: AgentRun) => {
+      label = tmuxLabel(input.sessionPath!);
+      execFileSync('tmux', ['-L', label, 'new-session', '-d', '-s', 'main']);
+      snapshotPath = join(dataDir, 'terminals', '123', 'main.txt');
+      mkdirSync(join(dataDir, 'terminals', '123'), { recursive: true });
+      writeFileSync(snapshotPath, 'terminal snapshot');
+      return 'done';
+    };
+    await expect(
+      runHarness(runtime(), 'pi', run({ ephemeral: true, terminal: { channel: '123' } }), { pi: runner }),
+    ).resolves.toBe('done');
+    expect(() => execFileSync('tmux', ['-L', label, 'has-session'], { stdio: 'ignore' })).toThrow();
+    expect(existsSync(snapshotPath)).toBe(false);
   });
 });
 

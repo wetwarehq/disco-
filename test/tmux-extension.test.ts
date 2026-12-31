@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -66,20 +66,24 @@ describe('tmux extension', () => {
   it.skipIf(!hasTmux)('runs new, send, read, list, and kill against a real tmux server', async () => {
     const label = randomBytes(6).toString('hex');
     const work = mkdtempSync(join(tmpdir(), 'disco-tmux-'));
-    const registered = tool({ label, cwd: work });
+    const snapshots = join(work, 'snapshots');
+    const registered = tool({ label, cwd: work, snapshotDir: snapshots });
     const session = 'roundtrip';
     try {
       expect(text(await registered.execute('empty-list', { action: 'list' }))).toBe('[]');
       expect((await registered.execute('new', { action: 'new', session })).isError).toBeUndefined();
+      expect(readFileSync(join(snapshots, `${session}.txt`), 'utf8')).toBeDefined();
       const sent = await registered.execute('send', {
         action: 'send',
         session,
         keys: 'echo hi-$((1+1))',
       });
       expect(text(sent)).toContain('hi-2');
+      expect(readFileSync(join(snapshots, `${session}.txt`), 'utf8')).toContain('hi-2');
       expect(text(await registered.execute('read', { action: 'read', session, lines: 200 }))).toContain('hi-2');
       expect(text(await registered.execute('list', { action: 'list' }))).toBe('["roundtrip"]');
       expect((await registered.execute('kill', { action: 'kill', session })).isError).toBeUndefined();
+      expect(existsSync(join(snapshots, `${session}.txt`))).toBe(false);
       expect(text(await registered.execute('list', { action: 'list' }))).toBe('[]');
     } finally {
       try {

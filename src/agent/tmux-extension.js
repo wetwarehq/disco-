@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const MAX_OUTPUT_CHARS = 20_000;
 const TMUX_KEY_NAMES = new Set(['Enter', 'Escape', 'Up', 'Down', 'Tab', 'BSpace']);
@@ -25,6 +28,29 @@ function execTmux(label, args) {
   });
 }
 
+function noServer(error) {
+  return /no server running|error connecting to .*no such file or directory/i.test(error.message ?? '');
+}
+
+function sessionNames(output) {
+  return output
+    .trim()
+    .split('\n')
+    .filter((name) => /^[A-Za-z0-9_-]{1,32}$/.test(name));
+}
+
+function atomicSnapshot(path, text) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, text, { mode: 0o600 });
+    renameSync(temporary, path);
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch {}
+  }
+}
+
 function validSession(session) {
   if (typeof session !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(session)) {
     throw new Error('session must match /^[A-Za-z0-9_-]{1,32}$/');
@@ -39,7 +65,54 @@ function textResult(text, isError = false) {
 export function registerTmuxTool(pi, options = {}) {
   const label = options.label ?? process.env.DISCO_TMUX_LABEL;
   const cwd = options.cwd ?? process.cwd();
+  const snapshotDir = options.snapshotDir ?? process.env.DISCO_TMUX_SNAPSHOT_DIR;
   const invoke = options.invoke ?? ((args) => execTmux(label, args));
+  let snapshotTimer;
+  let refreshingSnapshots = false;
+
+  async function refreshSnapshots() {
+    if (!snapshotDir || refreshingSnapshots) return;
+    refreshingSnapshots = true;
+    try {
+      let names;
+      try {
+        names = sessionNames(await invoke(['list-sessions', '-F', '#{session_name}']));
+      } catch (error) {
+        if (!noServer(error)) return;
+        names = [];
+      }
+      mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+      const live = new Set(names);
+      for (const entry of readdirSync(snapshotDir, { withFileTypes: true })) {
+        const match = /^([A-Za-z0-9_-]{1,32})\.txt$/.exec(entry.name);
+        if (entry.isFile() && match && !live.has(match[1])) {
+          try {
+            unlinkSync(join(snapshotDir, entry.name));
+          } catch {}
+        }
+      }
+      for (const name of names) {
+        try {
+          const pane = await invoke(['capture-pane', '-p', '-J', '-t', name, '-S', '-200']);
+          atomicSnapshot(join(snapshotDir, `${name}.txt`), pane);
+        } catch {
+          try {
+            unlinkSync(join(snapshotDir, `${name}.txt`));
+          } catch {}
+        }
+      }
+      if (names.length > 0 && !snapshotTimer) {
+        snapshotTimer = setInterval(() => void refreshSnapshots(), 1000);
+        snapshotTimer.unref?.();
+      } else if (names.length === 0 && snapshotTimer) {
+        clearInterval(snapshotTimer);
+        snapshotTimer = undefined;
+      }
+    } catch {}
+    finally {
+      refreshingSnapshots = false;
+    }
+  }
 
   pi.registerTool({
     name: 'tmux',
@@ -60,9 +133,10 @@ export function registerTmuxTool(pi, options = {}) {
       additionalProperties: false,
     },
     async execute(_toolCallId, params) {
+      let output;
+      let failure;
       try {
         const session = validSession(params.session ?? 'main');
-        let output;
         switch (params.action) {
           case 'new': {
             const args = ['new-session', '-d', '-s', session, '-x', '200', '-y', '50', '-c', cwd];
@@ -97,13 +171,7 @@ export function registerTmuxTool(pi, options = {}) {
             break;
           }
           case 'list': {
-            try {
-              output = await invoke(['list-sessions', '-F', '#{session_name}']);
-            } catch (error) {
-              if (/no server running|error connecting to .*no such file or directory/i.test(error.message)) output = '';
-              else throw error;
-            }
-            output = JSON.stringify(output.trim() ? output.trim().split('\n') : []);
+            output = JSON.stringify(await listSessions());
             break;
           }
           case 'kill':
@@ -113,12 +181,22 @@ export function registerTmuxTool(pi, options = {}) {
           default:
             throw new Error(`unknown tmux action: ${params.action}`);
         }
-        return textResult(output.trimEnd());
       } catch (error) {
-        return textResult(error.message || String(error), true);
+        failure = error.message || String(error);
       }
+      await refreshSnapshots();
+      return failure ? textResult(failure, true) : textResult(output.trimEnd());
     },
   });
+
+  async function listSessions() {
+    try {
+      return sessionNames(await invoke(['list-sessions', '-F', '#{session_name}']));
+    } catch (error) {
+      if (noServer(error)) return [];
+      throw error;
+    }
+  }
 }
 
 export default function tmuxExtension(pi) {

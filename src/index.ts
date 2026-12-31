@@ -792,7 +792,7 @@ async function answerInner(
           prompt,
           signal: stop.signal,
           ephemeral: true,
-          terminal: r.task === 'engineering',
+          ...(r.task === 'engineering' ? { terminal: { channel: e.channelId } } : {}),
           onActivity,
         }),
       r.model,
@@ -977,7 +977,7 @@ async function answerInner(
         effort: r.effort,
         prompt,
         signal: stop.signal,
-        terminal: r.task === 'engineering',
+        ...(r.task === 'engineering' ? { terminal: { channel: e.channelId } } : {}),
         onActivity,
       }),
     r.model,
@@ -1385,6 +1385,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
   const keys = fleet.integrations?.keys;
   const keysOpenBao = openBaoConfigFromEnv();
   const keysPrivateKeyPath = privateKeyPath(process.env);
+  const keySessions = new KeySessions();
   const activityKeys =
     rt.appsToken && rt.discordClientSecret && keys?.clientId && keys.allowedUsers?.length && keysOpenBao && keysPrivateKeyPath
       ? {
@@ -1394,8 +1395,17 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
           allowedUsers: keys.allowedUsers,
           openbao: keysOpenBao,
           privateKeyPath: keysPrivateKeyPath,
-          sessions: new KeySessions(),
+          sessions: keySessions,
           log,
+        }
+      : undefined;
+  const activityTerminals =
+    rt.appsToken && keys?.allowedUsers?.length
+      ? {
+          token: rt.appsToken,
+          allowedUsers: keys.allowedUsers,
+          sessions: keySessions,
+          dataDir: rt.dataDir,
         }
       : undefined;
   httpServer = createHttpServer({
@@ -1439,6 +1449,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       : {}),
     ...(secrets ? { secrets } : {}),
     ...(activityKeys ? { activityKeys } : {}),
+    ...(activityTerminals ? { activityTerminals } : {}),
     hook: {
       token: rt.hookToken,
       research: researchRunner,

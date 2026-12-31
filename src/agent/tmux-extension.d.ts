@@ -19,6 +19,7 @@ export function registerTmuxTool(
     label?: string;
     cwd?: string;
     invoke?: (args: string[]) => Promise<string>;
+    snapshotDir?: string;
   },
 ): void;
 declare const tmuxExtension: (pi: TmuxToolApi) => void;

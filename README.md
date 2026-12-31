@@ -39,7 +39,7 @@ Set `effort` on a channel, persona, bot, or in `defaults`; the first non-`auto` 
 - Set `harness` to `pi` or `agy` in `defaults`, a bot, or a channel binding; precedence is channel, then bot, then defaults, then `pi`.
 - `agy` runs Google's Antigravity CLI against OpenRouter's Gemini-compatible API. `AGY_BIN` defaults to `agy`; `AGY_BASE_URL` defaults to `https://openrouter.ai/api`. Telemetry is disabled in each agy session's settings.
 - With `PI_SANDBOX_IMAGE` set, either harness runs in the Docker sandbox image.
-- Pi engineering turns include a `tmux` tool for starting and driving persistent terminal sessions; host sessions persist across turns, while Docker sessions end with the turn. The default engineering model is OpenRouter Kimi latest (`openrouter/~moonshotai/kimi-latest`).
+- Pi engineering turns include a `tmux` tool for starting and driving terminal sessions; host sessions persist across turns, while Docker sessions end with the turn. The default engineering model is OpenRouter Kimi latest (`openrouter/~moonshotai/kimi-latest`). The 🖥 button in the Discord Activity opens a read-only, channel-scoped viewer that refreshes terminal snapshots every second.
 - Simulation and representation turns use `FRONTEND_SANDBOX_IMAGE`, which defaults to `PI_SANDBOX_IMAGE`. If neither is set, frontend generation fails closed without running a harness. Each frontend turn gets a fresh environment under `DATA_DIR/tmp`; only `public-app/` is saved as a snapshot in `DATA_DIR/frontends/<workdir>` and seeded into the next frontend turn. All other files are discarded.
 
 ## Temp mode
@@ -118,7 +118,7 @@ The 🔑 button in the Activity opens a form that adds a key to the OpenBao stor
 "integrations": { "keys": { "clientId": "<Discord application ID>", "allowedUsers": ["<your ID>"] } }
 ```
 
-It needs `APPS_PUBLISH_TOKEN`, OpenBao, and the application's client secret stored as `DISCORD_CLIENT_SECRET_DISCO`; without them the endpoints return 404. Names must end in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`. Protected names are refused, and an existing key is never replaced: use the keystore CLI to rotate one. Restart `disco` to load new keys.
+The terminal viewer uses the same `integrations.keys.allowedUsers` list. Activity login also requires `APPS_PUBLISH_TOKEN`, OpenBao, and the application's client secret stored as `DISCORD_CLIENT_SECRET_DISCO`; without this configuration, Activity login is unavailable. Names must end in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`. Protected names are refused, and an existing key is never replaced: use the keystore CLI to rotate one. Restart `disco` to load new keys.
 
 The Activity iframe allows autoplay, fullscreen, camera and microphone, display capture, clipboard write, gamepad, XR spatial tracking, screen wake lock, accelerometer and gyroscope; build generated apps mobile-first with safe-area-aware `100dvh` layouts, Pointer Events, 44px tap targets, WebGL2 by default and reduced-motion support.
 

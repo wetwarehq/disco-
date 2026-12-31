@@ -1,5 +1,5 @@
-import { DiscordSDK } from '@discord/embedded-app-sdk';
-import { seal, type PublicKeyJson } from './seal.js';
+import { ActivityRequestError, connectActivity, loginActivity, requestActivity } from './activity-login.js';
+import { seal } from './seal.js';
 
 const dialog = document.querySelector<HTMLDialogElement>('#modal')!;
 const form = document.querySelector<HTMLFormElement>('#form')!;
@@ -9,9 +9,6 @@ const save = document.querySelector<HTMLButtonElement>('#save')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const clientId = document.querySelector<HTMLMetaElement>('meta[name="discord-client-id"]')!.content;
 
-const REQUEST_TIMEOUT_MS = 15_000;
-const SDK_READY_TIMEOUT_MS = 10_000;
-
 const MESSAGES: Record<string, string> = {
   'not allowed': 'Your Discord account is not on the list of people who can add keys.',
   'not found': 'Adding keys is not set up on this server.',
@@ -20,45 +17,17 @@ const MESSAGES: Record<string, string> = {
   'invalid value': 'The key has a space, line break or unsupported character in it.',
   exists: 'A key with that name already exists. It was not changed.',
   'too many logins': 'Too many login attempts. Wait a minute and try again.',
+  'discord login failed': 'Discord login could not be confirmed. Close this and try again.',
 };
 
-let sdk: DiscordSDK | null = null;
-let login: { session: string; publicKey: PublicKeyJson } | null = null;
-
-class RequestError extends Error {}
-
-async function post<T>(path: string, body: unknown, session?: string): Promise<T> {
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...(session ? { 'x-key-session': session } : {}) },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  const result = (await response.json().catch(() => ({}))) as { error?: string };
-  if (!response.ok) {
-    if (response.status === 401) login = null;
-    throw new RequestError(MESSAGES[result.error ?? ''] ?? 'The key was not saved. Try again.');
-  }
-  return result as T;
-}
+let sdk: Awaited<ReturnType<typeof connectActivity>> | null = null;
+let login: { session: string; publicKey: import('./seal.js').PublicKeyJson } | null = null;
 
 async function authenticate(): Promise<NonNullable<typeof login>> {
   if (login) return login;
-  if (!sdk) throw new RequestError('Open this page from the Activity in Discord.');
+  if (!sdk) throw new ActivityRequestError(400, 'not in activity', 'Open this page from the Activity in Discord.');
   status.textContent = 'Waiting for Discord login…';
-  let code: string;
-  try {
-    ({ code } = await sdk.commands.authorize({
-      client_id: clientId,
-      response_type: 'code',
-      state: '',
-      prompt: 'none',
-      scope: ['identify'],
-    }));
-  } catch {
-    throw new RequestError('Discord login was cancelled.');
-  }
-  login = await post<NonNullable<typeof login>>('/api/keys/session', { code });
+  login = await loginActivity(sdk, clientId);
   return login;
 }
 
@@ -67,7 +36,11 @@ async function submit(): Promise<void> {
   const value = valueInput.value.trim();
   const { session, publicKey } = await authenticate();
   status.textContent = 'Encrypting and saving…';
-  await post('/api/keys', { name, record: await seal(publicKey, name, value) }, session);
+  await requestActivity('/api/keys', {
+    method: 'POST',
+    body: { name, record: await seal(publicKey, name, value) },
+    session,
+  });
   valueInput.value = '';
   nameInput.value = '';
   status.textContent = `${name} is saved. Disco will use it after its next restart.`;
@@ -78,7 +51,11 @@ form.addEventListener('submit', (event) => {
   save.disabled = true;
   submit()
     .catch((error: unknown) => {
-      status.textContent = error instanceof RequestError ? error.message : 'The key was not saved. Try again.';
+      if (error instanceof ActivityRequestError && error.status === 401) login = null;
+      status.textContent =
+        error instanceof ActivityRequestError
+          ? MESSAGES[error.code] ?? error.message
+          : 'The key was not saved. Try again.';
     })
     .finally(() => {
       save.disabled = false;
@@ -101,12 +78,7 @@ async function start(): Promise<void> {
     status.textContent = 'Open this page from the Activity in Discord.';
     return;
   }
-  const candidate = new DiscordSDK(clientId);
-  await Promise.race([
-    candidate.ready(),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), SDK_READY_TIMEOUT_MS)),
-  ]);
-  sdk = candidate;
+  sdk = await connectActivity(clientId);
   save.disabled = false;
   status.textContent = '';
 }

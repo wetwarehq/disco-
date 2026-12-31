@@ -525,6 +525,45 @@ describe('disco-apps worker', () => {
     expect(upstream).toHaveBeenCalledTimes(2);
   });
 
+  it('proxies read-only terminal snapshots with the Activity session', async () => {
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ sessions: [] }));
+    const env = {
+      BUCKET: new MemoryBucket(),
+      PUBLISH_TOKEN: 'secret',
+      DISCO_URL: 'https://disco.test',
+      DISCORD_CLIENT_ID: '42',
+      UPSTREAM_FETCH: upstream,
+    } satisfies Env;
+    const response = await handle(
+      req('/api/terminals?channel=123', {
+        headers: { authorization: 'Bearer caller', 'x-key-session': 'session' },
+      }),
+      env,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(url).toBe('https://disco.test/activity/terminals?channel=123');
+    expect(init?.method).toBe('GET');
+    expect(Object.fromEntries(new Headers(init?.headers))).toEqual({
+      authorization: 'Bearer secret',
+      'x-key-session': 'session',
+    });
+    expect(await response.json()).toEqual({ sessions: [] });
+    expect(
+      (
+        await handle(
+          req('/api/terminals?channel=../..', {
+            headers: { 'x-key-session': 'session' },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(400);
+    expect((await handle(req('/api/terminals', { method: 'POST' }), env)).status).toBe(405);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
   it('serves the key form so that published apps cannot frame it', async () => {
     const env = {
       BUCKET: new MemoryBucket(),
@@ -538,5 +577,9 @@ describe('disco-apps worker', () => {
     const csp = response.headers.get('content-security-policy');
     expect(csp).toContain('frame-ancestors https://discord.com https://*.discord.com');
     expect(csp).not.toContain('discordsays');
+    const terminal = await handle(new Request('https://apps.test/terminal'), env);
+    expect(await terminal.text()).toBe('<meta content="42">');
+    expect(terminal.headers.get('content-security-policy')).toBe(csp);
+    expect(terminal.headers.get('cache-control')).toBe('no-store');
   });
 });

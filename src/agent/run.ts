@@ -20,7 +20,7 @@ export interface AgentRun {
   prompt: { system: string; user: string };
   signal?: AbortSignal;
   ephemeral?: boolean;
-  terminal?: boolean;
+  terminal?: { channel: string };
   onActivity?: (chunk: string) => void;
 }
 
