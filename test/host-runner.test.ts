@@ -43,7 +43,7 @@ describe('host runner', () => {
     const runnerProcess = spawn(
       process.execPath,
       [runnerPath, '--socket', socketPath, '--state', stateDir, '--config', configPath],
-      { env: { ...process.env, LEAK: 'runner-only' }, stdio: 'ignore' },
+      { env: { ...process.env, LEAK: 'runner-only', DISCO_HOST_TIMEOUT_MS: '500' }, stdio: 'ignore' },
     );
     child = runnerProcess;
     await waitForSocket(socketPath, runnerProcess);
@@ -241,6 +241,21 @@ describe('host runner', () => {
       });
     expect(rsaResult).toMatchObject({ code: 0 });
     expect(String(rsaResult.output)).toContain('rs256');
+
+    const orphanPidPath = join(directory, 'orphaned-child.pid');
+    const orphaned = request(`setsid sh -c 'echo $$ > ${orphanPidPath}; exec sleep 6' & sleep 30`);
+    const startedAt = Date.now();
+    const orphanedResult = await send({
+      op: 'run',
+      request: orphaned,
+      env: {},
+      assertion: assertion(rsa, rsaId, orphaned, { counter: 2 }),
+    });
+    try {
+      process.kill(Number(readFileSync(orphanPidPath, 'utf8')), 'SIGKILL');
+    } catch {}
+    expect(orphanedResult.timedOut).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
 
   it('rejects malformed JSON', async () => {

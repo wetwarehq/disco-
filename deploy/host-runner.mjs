@@ -21,7 +21,9 @@ const DEFAULT_ORIGIN = 'https://host.getwetware.xyz';
 const DEFAULT_RP_ID = 'host.getwetware.xyz';
 const OUTPUT_LIMIT = 64 * 1024;
 const REQUEST_LIMIT = 64 * 1024;
-const TIMEOUT_MS = 600_000;
+const configuredTimeoutMs = Number(process.env.DISCO_HOST_TIMEOUT_MS);
+const TIMEOUT_MS =
+  Number.isSafeInteger(configuredTimeoutMs) && configuredTimeoutMs > 0 ? configuredTimeoutMs : 600_000;
 const SUPPORTED_ALGS = new Set([-7, -8, -257]);
 const children = new Set();
 
@@ -416,6 +418,28 @@ function execute(command, env) {
     let truncated = false;
     let timedOut = false;
     let spawnError;
+    let settled = false;
+    let timer;
+    let closeFallbackTimer;
+    const finish = (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(closeFallbackTimer);
+      children.delete(child);
+      const result = spawnError
+        ? {
+            code: null,
+            signal: null,
+            timedOut,
+            truncated,
+            output: output.toString('utf8'),
+            error: spawnError.message,
+          }
+        : { code, signal, timedOut, truncated, output: output.toString('utf8') };
+      log('host command exit', { command, code: result.code });
+      resolveRun(result);
+    };
     const append = (chunk) => {
       const incoming = Buffer.from(chunk);
       if (incoming.length > OUTPUT_LIMIT) {
@@ -434,31 +458,21 @@ function execute(command, env) {
       spawnError = error;
     });
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       timedOut = true;
       if (child.pid !== undefined) {
         try {
           process.kill(-child.pid, 'SIGKILL');
         } catch {}
       }
+      closeFallbackTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(child.exitCode, child.signalCode);
+      }, 2_000);
     }, TIMEOUT_MS);
 
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      children.delete(child);
-      const result = spawnError
-        ? {
-            code: null,
-            signal: null,
-            timedOut,
-            truncated,
-            output: output.toString('utf8'),
-            error: spawnError.message,
-          }
-        : { code, signal, timedOut, truncated, output: output.toString('utf8') };
-      log('host command exit', { command, code: result.code });
-      resolveRun(result);
-    });
+    child.on('close', finish);
   });
 }
 
