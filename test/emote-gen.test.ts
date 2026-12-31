@@ -281,7 +281,6 @@ describe('/emote name:<slug> slash command', () => {
       true,
       null,
       null,
-      null,
       () => false,
       null,
       null,
