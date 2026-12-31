@@ -38,6 +38,7 @@ export interface Env {
   PUBLISH_TOKEN: string;
   DISCO_URL: string;
   DISCORD_CLIENT_ID: string;
+  HOST_HOSTNAME?: string;
   ENSEMBLE_UPSTREAM_URL?: string;
   ASSETS?: Fetcher;
   NOTEBOOK_ROOMS?: NotebookRoomNamespaceLike;
@@ -48,6 +49,7 @@ const MAX_APP_BYTES = 25 * 1024 * 1024;
 const MAX_CHANNEL_BODY_BYTES = 16 * 1024;
 const MAX_BOOK_BODY_BYTES = 1024;
 const MAX_KEY_BODY_BYTES = 32 * 1024;
+const MAX_HOST_BODY_BYTES = 16 * 1024;
 const APP_ID = /^[a-z0-9-]{1,80}$/;
 const BOOK_ID = /^[a-z0-9]{16,40}$/;
 const CHANNEL_ID = /^\d{1,25}$/;
@@ -349,6 +351,54 @@ async function proxyKeys(request: Request, env: Env, pathname: string): Promise<
   });
 }
 
+async function proxyHost(request: Request, env: Env, pathname: string): Promise<Response> {
+  const validPath =
+    /^\/api\/host\/requests\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      pathname,
+    ) ||
+    /^\/api\/host\/requests\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/approve$/i.test(
+      pathname,
+    ) ||
+    pathname === '/api/host/enroll/start' ||
+    pathname === '/api/host/enroll';
+  if (!validPath) return json({ error: 'not found' }, 404);
+  const isGet = /^\/api\/host\/requests\/[0-9a-f-]{36}$/i.test(pathname);
+  if (isGet ? request.method !== 'GET' : request.method !== 'POST') {
+    return methodNotAllowed(isGet ? 'GET' : 'POST');
+  }
+
+  let body: Uint8Array | undefined;
+  if (!isGet) {
+    if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
+      return json({ error: 'expected JSON' }, 400);
+    }
+    try {
+      body = await readBounded(request, MAX_HOST_BODY_BYTES);
+    } catch (error) {
+      if (error instanceof BodyTooLarge) return json({ error: 'body too large' }, 413);
+      return json({ error: 'invalid request body' }, 400);
+    }
+  }
+
+  const headers = new Headers({
+    authorization: `Bearer ${env.PUBLISH_TOKEN}`,
+    'content-type': 'application/json',
+  });
+  const client = request.headers.get('cf-connecting-ip');
+  if (client !== null) headers.set('x-client-ip', client);
+  const fetchImpl = env.UPSTREAM_FETCH ?? fetch;
+  const upstream = await fetchImpl(new URL(pathname.replace('/api/', '/activity/'), env.DISCO_URL).toString(), {
+    method: request.method,
+    headers,
+    ...(body ? { body: new TextDecoder().decode(body) } : {}),
+  });
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: { ...JSON_HEADERS, 'cache-control': 'no-store' },
+  });
+}
+
 /** Published apps share this origin, so the key form is its own document that no app can frame. */
 const KEY_PAGE_CSP = [
   "default-src 'none'",
@@ -358,6 +408,15 @@ const KEY_PAGE_CSP = [
   "base-uri 'none'",
   "form-action 'none'",
   'frame-ancestors https://discord.com https://*.discord.com',
+].join('; ');
+const HOST_PAGE_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
 ].join('; ');
 
 async function serveKeyPage(request: Request, env: Env): Promise<Response> {
@@ -374,6 +433,26 @@ async function serveKeyPage(request: Request, env: Env): Promise<Response> {
       'x-content-type-options': 'nosniff',
     },
   });
+}
+
+async function serveHostPage(request: Request, env: Env): Promise<Response> {
+  if (!env.ASSETS) return json({ error: 'host page unavailable' }, 500);
+  const asset = await env.ASSETS.fetch(new Request(new URL('/host', request.url)));
+  if (!asset.ok) return asset;
+  return new Response(await asset.text(), {
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-security-policy': HOST_PAGE_CSP,
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
+async function serveStaticAsset(request: Request, env: Env, pathname: string): Promise<Response> {
+  if (!env.ASSETS) return json({ error: 'asset unavailable' }, 500);
+  return env.ASSETS.fetch(new Request(new URL(pathname, request.url), request));
 }
 
 async function serveShell(request: Request, env: Env): Promise<Response> {
@@ -465,6 +544,13 @@ async function proxyEnsemble(request: Request, env: Env, url: URL): Promise<Resp
 export async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
+  const isHostHostname = env.HOST_HOSTNAME !== undefined && url.hostname === env.HOST_HOSTNAME.toLowerCase();
+  const isHostPage =
+    pathname === '/host/enroll' ||
+    /^\/host\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(pathname);
+  const isHostRoute = pathname === '/host' || pathname.startsWith('/host/') || pathname.startsWith('/api/host/');
+  const isHostSurface = isHostPage || pathname.startsWith('/api/host/') || pathname === '/host.js' || pathname === '/key.css';
+  if (isHostHostname ? !isHostSurface : isHostRoute) return json({ error: 'not found' }, 404);
   try {
     let response: Response;
     if (ENSEMBLE_PROXY_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
@@ -479,6 +565,21 @@ export async function handle(request: Request, env: Env): Promise<Response> {
         request.method === 'GET' || request.method === 'HEAD'
           ? await serveKeyPage(request, env)
           : methodNotAllowed('GET, HEAD');
+    } else if (pathname === '/host.js' || pathname === '/key.css') {
+      response =
+        request.method === 'GET' || request.method === 'HEAD'
+          ? await serveStaticAsset(request, env, pathname)
+          : methodNotAllowed('GET, HEAD');
+    } else if (
+      pathname === '/host/enroll' ||
+      /^\/host\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(pathname)
+    ) {
+      response =
+        request.method === 'GET' || request.method === 'HEAD'
+          ? await serveHostPage(request, env)
+          : methodNotAllowed('GET, HEAD');
+    } else if (pathname.startsWith('/api/host/')) {
+      response = await proxyHost(request, env, pathname);
     } else if (pathname === '/api/keys' || pathname === '/api/keys/session') {
       response = await proxyKeys(request, env, pathname);
     } else if (pathname.startsWith('/a/')) {

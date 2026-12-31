@@ -1,0 +1,17 @@
+[Unit]
+Description=Disco privileged host command runner
+After=network-online.target
+
+[Service]
+User=root
+Group=disco
+RuntimeDirectory=disco-host
+RuntimeDirectoryMode=0750
+StateDirectory=disco-host
+StateDirectoryMode=0700
+ExecStart=/usr/bin/node /usr/local/lib/disco-host/host-runner.mjs --socket /run/disco-host/host.sock --state /var/lib/disco-host --config /etc/disco/fleet.json
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

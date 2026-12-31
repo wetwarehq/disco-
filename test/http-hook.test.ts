@@ -16,6 +16,8 @@ import type { RubricDef, RubricResult } from '../src/tools/rubrics.js';
 import type { AnalyzeRunners } from '../src/tools/analyze.js';
 import type { LinearOps } from '../src/tools/linear-ops.js';
 import type { RecurseRequest, RecurseThreadOpener } from '../src/tools/recurse.js';
+import { HostError } from '../src/host/service.js';
+import type { HostRecord } from '../src/host/service.js';
 
 const hookToken = 'test-hook-token';
 const httpToken = 'test-http-token';
@@ -187,6 +189,93 @@ describe('POST /hook', () => {
     expect(response.status).toBe(202);
     expect(await response.json()).toMatchObject({ payment: { id: 'p1', status: 'pending' } });
     expect(requestPayment).toHaveBeenCalledExactlyOnceWith(defaultChannel, terms.url);
+  });
+
+  it('requests host commands and returns status records', async () => {
+    const request: HostRecord = {
+      id: 'h1',
+      command: 'id',
+      keys: ['FOO_TOKEN'],
+      requestedBy: '1',
+      status: 'pending',
+      createdAt: 10,
+      expiresAt: 20,
+    };
+    const complete: HostRecord = {
+      ...request,
+      status: 'done',
+      approvedBy: '2',
+      result: { code: 0, signal: null, timedOut: false, truncated: false, output: 'uid=0' },
+    };
+    const requestHost = vi.fn(async () => request);
+    const hostStatus = vi.fn((id: string) => (id === 'h1' ? complete : undefined));
+    const { url } = await listen({ hook: { requestHost, hostStatus } });
+    const args = { op: 'run', command: 'id', keys: 'FOO_TOKEN, BAR_KEY' };
+    expect((await postHook(url, { cmd: 'host', args })).status).toBe(400);
+    const response = await postHook(
+      url,
+      { cmd: 'host', args, channel: defaultChannel },
+      { accept: 'application/json' },
+    );
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      request: { id: 'h1', status: 'pending', expiresAt: 20 },
+      output: 'Waiting for approval in Discord: h1',
+    });
+    expect(requestHost).toHaveBeenCalledExactlyOnceWith(defaultChannel, 'id', ['FOO_TOKEN', 'BAR_KEY']);
+
+    await jsonError(
+      await postHook(url, { cmd: 'host', args: { op: 'status', id: 'missing' } }),
+      404,
+      'host request not found',
+    );
+    const status = await postHook(
+      url,
+      { cmd: 'host', args: { op: 'status', id: 'h1' } },
+      { accept: 'application/json' },
+    );
+    expect(status.status).toBe(200);
+    expect(await status.json()).toMatchObject({
+      request: {
+        command: 'id',
+        keys: ['FOO_TOKEN'],
+        status: 'done',
+        approvedBy: '2',
+        result: { code: 0, output: 'uid=0' },
+      },
+    });
+    const textStatus = await postHook(url, { cmd: 'host', args: { op: 'status', id: 'h1' } }, { accept: 'text/plain' });
+    expect(await textStatus.text()).toBe('Host command h1: done (exit code 0).\nuid=0');
+    expect(hostStatus).toHaveBeenCalledWith('h1');
+  });
+
+  it('returns 503 when host commands are not configured and maps HostError to 400', async () => {
+    const { url } = await listen();
+    await jsonError(
+      await postHook(url, { cmd: 'host', args: { op: 'run', command: 'id' }, channel: defaultChannel }),
+      503,
+      'host commands are not configured',
+    );
+    await jsonError(
+      await postHook(url, { cmd: 'host', args: { op: 'status', id: 'h1' } }),
+      503,
+      'host commands are not configured',
+    );
+    const configured = await listen({
+      hook: {
+        requestHost: async () => {
+          throw new HostError('invalid command');
+        },
+      },
+    });
+    await jsonError(
+      await postHook(
+        configured.url,
+        { cmd: 'host', args: { op: 'run', command: 'id', keys: ['FOO_KEY'] }, channel: defaultChannel },
+      ),
+      400,
+      'invalid command',
+    );
   });
 
   it('asks for approval of a wallet invest run in the given channel', async () => {

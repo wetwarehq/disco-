@@ -124,6 +124,37 @@ describe.skipIf(!available)('bin/disco', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it('sends host run and status operations with repeated keys', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-host-'));
+    tempDirs.push(tempDir);
+    const { url, requests } = await listen();
+    const command = 'printf "%s" "$OPENROUTER_API_KEY"';
+    const run = await runCli(url, tempDir, [
+      'host',
+      'run',
+      command,
+      '--channel',
+      '123456789012345678',
+      '--key',
+      'OPENROUTER_API_KEY',
+      '--key',
+      'CUSTOM_TOKEN',
+      '--json',
+    ]);
+    expect(run.code).toBe(0);
+    expect(requests[0]!.body).toMatchObject({
+      cmd: 'host',
+      channel: '123456789012345678',
+      args: { op: 'run', command, keys: ['OPENROUTER_API_KEY', 'CUSTOM_TOKEN'] },
+    });
+    expect((await runCli(url, tempDir, ['host', 'run', 'id'])).code).toBe(2);
+
+    const status = await runCli(url, tempDir, ['host', 'status', 'request-id', '--json']);
+    expect(status.code).toBe(0);
+    expect(requests[1]!.body).toMatchObject({ cmd: 'host', args: { op: 'status', id: 'request-id' } });
+    expect(requests).toHaveLength(2);
+  });
+
   it('parses recurse feature, source, and optional repository arguments', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'disco-cli-recurse-'));
     tempDirs.push(tempDir);

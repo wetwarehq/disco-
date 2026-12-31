@@ -52,6 +52,7 @@ import { WalletError } from '../tools/wallet/policy.js';
 import { formatUsdc } from '../tools/wallet/payments.js';
 import type { InvestRecord, PaymentRecord } from '../tools/wallet/store.js';
 import type { InvestRequest } from '../tools/wallet/autoinvest/index.js';
+import { HostError, type HostRecord } from '../host/service.js';
 import { isRecurseSource, type RecurseService, type RecurseThread } from '../tools/recurse.js';
 import type { ImproveMode, ImproveService, ImproveThread } from '../tools/improve.js';
 import type { BackgroundRsiService } from '../tools/background-rsi.js';
@@ -104,6 +105,8 @@ export interface HookDeps {
   builds: HookBuilds | null;
   requestPayment?: ((channelId: string, url: string) => Promise<PaymentRecord>) | null;
   requestInvest?: ((channelId: string, request: InvestRequest) => Promise<InvestRecord>) | null;
+  requestHost?: ((channelId: string, command: string, keys: string[]) => Promise<HostRecord>) | null;
+  hostStatus?: ((id: string) => HostRecord | undefined) | null;
   recurse: HookRecurse | null;
   openRecurseThread: HookRecurseThread | null;
   improve?: Pick<ImproveService, 'run' | 'preflight'> | null;
@@ -1051,6 +1054,77 @@ async function runCommand(
     };
   }
 
+  if (cmd === 'host') {
+    const op = requiredString(args, 'op', 32).trim().toLowerCase();
+    if (op === 'run') {
+      if (!deps.requestHost) throw new HttpError(503, 'host commands are not configured');
+      const command = requiredString(args, 'command', 1500).trim();
+      let keys: string[] = [];
+      if (args.keys !== undefined) {
+        if (typeof args.keys === 'string') {
+          keys = args.keys.split(',').map((key) => key.trim()).filter(Boolean);
+        } else if (Array.isArray(args.keys) && args.keys.every((key) => typeof key === 'string')) {
+          keys = args.keys.map((key) => key.trim()).filter(Boolean);
+        } else {
+          throw new HttpError(400, 'keys must be an array of strings or a comma-separated string');
+        }
+      }
+      if (!channel) throw new HttpError(400, 'host run requires a channel, where someone must approve it');
+      let request: HostRecord;
+      try {
+        request = await deps.requestHost(channel, command, keys);
+      } catch (error) {
+        if (error instanceof HostError) throw new HttpError(400, error.message);
+        throw error;
+      }
+      const primary = `Waiting for approval in Discord: ${request.id}`;
+      return {
+        status: 202,
+        fields: {
+          request: { id: request.id, status: request.status, expiresAt: request.expiresAt },
+          output: primary,
+        },
+        primary,
+      };
+    }
+    if (op === 'status') {
+      if (!deps.hostStatus) throw new HttpError(503, 'host commands are not configured');
+      const id = requiredString(args, 'id', 100).trim();
+      const request = deps.hostStatus(id);
+      if (!request) throw new HookError(404, { error: 'host request not found' });
+      const exitState = request.result
+        ? request.result.error
+          ? `error: ${request.result.error}`
+          : request.result.timedOut
+            ? 'timed out'
+            : request.result.signal
+              ? `signal ${request.result.signal}`
+              : `exit code ${request.result.code}`
+        : undefined;
+      const primary = request.result
+        ? `Host command ${request.id}: ${request.status} (${exitState}).\n${request.result.output}`
+        : `Host command ${request.id}: ${request.status}.`;
+      return {
+        status: 200,
+        fields: {
+          request: {
+            id: request.id,
+            command: request.command,
+            keys: request.keys,
+            requestedBy: request.requestedBy,
+            status: request.status,
+            createdAt: request.createdAt,
+            expiresAt: request.expiresAt,
+            ...(request.approvedBy ? { approvedBy: request.approvedBy } : {}),
+            ...(request.result ? { result: request.result } : {}),
+          },
+        },
+        primary,
+      };
+    }
+    throw new HttpError(400, `unsupported host op "${op}" (allowed: run, status)`);
+  }
+
   if (cmd === 'events') {
     if (!deps.luma && !deps.events) throw new HttpError(503, 'luma is not configured');
     const context = optionalString(args, 'context', 4000)?.trim() || undefined;
@@ -1796,6 +1870,7 @@ export async function handleHookRequest(
       'news',
       'emote',
       'wallet',
+      'host',
       'image',
       'video',
       'choose',

@@ -69,6 +69,19 @@ if [ -f /etc/disco/tailscale.env ] || grep -qs '^TAILSCALE_AUTH_KEY=.' /etc/disc
   systemctl enable disco-tailscale
   systemctl start disco-tailscale || echo "tailscale join deferred; see journalctl -u disco-tailscale"
 fi
+if node -e "const c = JSON.parse(require('node:fs').readFileSync('/etc/disco/fleet.json', 'utf8')); process.exit(c.integrations?.host ? 0 : 1)" 2>/dev/null; then
+  install -d -o root -g root -m 755 /usr/local/lib/disco-host
+  install -o root -g root -m 644 deploy/host-runner.mjs /usr/local/lib/disco-host/host-runner.mjs
+  install -m 644 deploy/disco-host.service /etc/systemd/system/disco-host.service
+  systemctl daemon-reload
+  systemctl enable --now disco-host
+  systemctl restart disco-host
+elif [ -f /etc/systemd/system/disco-host.service ]; then
+  systemctl disable --now disco-host
+  rm -f /etc/systemd/system/disco-host.service
+  rm -rf /usr/local/lib/disco-host
+  systemctl daemon-reload
+fi
 systemctl enable disco
 systemctl restart disco
 systemctl --no-pager status disco | head -5

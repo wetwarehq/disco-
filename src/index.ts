@@ -6,6 +6,7 @@ import { TasteShadow } from './taste/shadow.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { WalletService } from './tools/wallet/index.js';
+import { HostService, type HostRecord } from './host/service.js';
 import { createWalletConnectClient } from './tools/wallet/walletconnect.js';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
@@ -43,6 +44,7 @@ import { SheafStore } from './sheaf/store.js';
 import { resolveFeeds, UpdateLoopService } from './updates/index.js';
 import { UpdatesStore } from './updates/store.js';
 import { KeySessions } from './http/activity-keys.js';
+import { ActivityHostRateLimit } from './http/activity-host.js';
 import { createHttpServer, type AnswerResult } from './http/server.js';
 import { SETUP_KEYS } from './http/setup.js';
 import { applyKeystore, privateKeyPath } from './keystore/store.js';
@@ -331,6 +333,18 @@ const rubricAccess =
 const stop = new AbortController();
 let httpServer: Server | undefined;
 const log = (msg: string, extra: object = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), msg, ...extra }));
+let updateHostCard: ((record: HostRecord) => Promise<void>) | undefined;
+if (fleet.integrations?.host && !rt.appsToken) {
+  log('host commands disabled: APPS_PUBLISH_TOKEN is not set');
+}
+const hostService = fleet.integrations?.host && rt.appsToken
+  ? new HostService(fleet.integrations.host.allowedUsers, {
+      origin: fleet.integrations.host.passkey?.origin,
+      rpId: fleet.integrations.host.passkey?.rpId,
+      onFinished: (record) => updateHostCard?.(record),
+      log: (event, fields) => log(event, fields),
+    })
+  : null;
 const firstBotName = fleet.bots[0]!.name;
 const linearOps = linearClient
   ? new LinearOps(linearClient, {
@@ -672,10 +686,16 @@ const bots = new Map(
       investigateRunner,
       eventsRunner,
       taste,
+      hostService,
     );
     return [b.name, bot] as const;
   }),
 );
+if (hostService) {
+  updateHostCard = async (record) => {
+    await bots.get(firstBotName)?.editHostRequest(record);
+  };
+}
 const rsiGitHub = rt.githubToken ? new GitHubReader(rt.githubToken) : null;
 const backgroundRsi = new BackgroundRsiService({
   improve: improveRunner,
@@ -1455,6 +1475,9 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       : {}),
     ...(secrets ? { secrets } : {}),
     ...(activityKeys ? { activityKeys } : {}),
+    ...(hostService && rt.appsToken
+      ? { activityHost: { host: hostService, rateLimit: new ActivityHostRateLimit(), token: rt.appsToken } }
+      : {}),
     hook: {
       token: rt.hookToken,
       research: researchRunner,
@@ -1478,6 +1501,13 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       postOptions: (channelId, set, files) => bots.get(firstBotName)!.postHookOptions(channelId, set, files),
       requestPayment: (channelId, url) => bots.get(firstBotName)!.requestPayment(channelId, url),
       requestInvest: (channelId, request) => bots.get(firstBotName)!.requestInvest(channelId, request),
+      ...(hostService
+        ? {
+            requestHost: (channelId: string, command: string, keys: string[]) =>
+              bots.get(firstBotName)!.requestHost(channelId, command, keys),
+            hostStatus: (id: string) => hostService.get(id),
+          }
+        : {}),
       canNotify: (channelId) => bots.get(firstBotName)!.canNotify(channelId),
       notify: (channelId, content) => bots.get(firstBotName)!.notify(channelId, content),
       notifyFile: (channelId, content, file) => bots.get(firstBotName)!.notifyFile(channelId, content, file),
