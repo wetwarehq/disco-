@@ -546,10 +546,6 @@ export class BotClient implements DiscordBridge {
   private static imageCooldowns = new Map<string, number>();
   /** Guild id -> the voice channel this bot is in. */
   private voice = new Map<string, VoiceSession>();
-  private rollCooldowns = new Map<string, number>();
-  private rollsInFlight = new Set<string>();
-  private rollModalOrigins = new Map<string, { message: Message; readerId: string; ephemeral: boolean }>();
-  private rollSessionEndUnsubscribe?: () => void;
   private personaWebhooks = new Map<string, Webhook>();
   private personaWebhookLoads = new Map<string, Promise<Webhook>>();
   private personaWebhookFailures = new Map<string, { until: number; error: string }>();
@@ -596,7 +592,6 @@ export class BotClient implements DiscordBridge {
     private nameThread: ((subject: string) => Promise<string>) | null = null,
     private messageOwner = true,
     private parse: ((url: string) => Promise<ParseResult>) | null = null,
-    private rollStory: RollStoryService | null = null,
     private exploreThreads: Pick<
       Queue,
       'startExploreThread' | 'getExploreThread' | 'touchExploreThread' | 'stopExploreThread'
@@ -623,9 +618,6 @@ export class BotClient implements DiscordBridge {
     private taste: TasteService = new TasteService({ dbPath: ':memory:' }),
     private host: HostService | null = null,
   ) {
-    this.rollSessionEndUnsubscribe = this.rollStory?.onSessionEnd((sessionId) => {
-      this.rollModalOrigins.delete(sessionId);
-    });
     this.client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
@@ -689,24 +681,6 @@ export class BotClient implements DiscordBridge {
           const say = (content: string) => m.channel.send({ content, allowedMentions: { parse: [] } });
           return void this.voiceCommand(cmd, m.guildId, m.member, say).catch(this.onError);
         }
-        const storyText = mentioned ? rollStoryCommand(m.content) : null;
-        if (storyText !== null) {
-          if (!m.channel.isSendable()) return;
-          const scene = storyText.trim();
-          const send = (payload: RollMessagePayload) => m.channel.send(payload);
-          if (!scene) {
-            void send({ content: 'Give me a scene to roll.', allowedMentions: { parse: [] } });
-            return;
-          }
-          void this.runRollGuard(m.author.id, () => this.startRollStory(send, m.author.id, scene))
-            .then(async (retryAfter) => {
-              if (retryAfter !== null) {
-                await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
-              }
-            })
-            .catch((error) => log('roll story failed', { bot: this.bot.name, error: errorMessage(error) }));
-          return;
-        }
         const videoInput = mentioned ? videoCommand(m.content) : null;
         if (videoInput !== null) {
           if (!m.channel.isSendable()) return;
@@ -758,24 +732,6 @@ export class BotClient implements DiscordBridge {
       if (parseDotCallsign(m.content) !== null) {
         if (m.guildId !== null && !this.messageOwner) return;
         const text = stripDotPrefix(m.cleanContent);
-        const storyText = rollStoryCommand(text);
-        if (storyText !== null) {
-          if (!m.channel.isSendable()) return;
-          const scene = storyText.trim();
-          const send = (payload: RollMessagePayload) => m.channel.send(payload);
-          if (!scene) {
-            void send({ content: 'Give me a scene to roll.', allowedMentions: { parse: [] } });
-            return;
-          }
-          void this.runRollGuard(m.author.id, () => this.startRollStory(send, m.author.id, scene))
-            .then(async (retryAfter) => {
-              if (retryAfter !== null) {
-                await send({ content: rollBlockedMessage(retryAfter), allowedMentions: { parse: [] } });
-              }
-            })
-            .catch((error) => log('roll story failed', { bot: this.bot.name, error: errorMessage(error) }));
-          return;
-        }
         if (m.reference?.messageId) {
           void collectReplyChain(m, {
             ephemeral: true,
