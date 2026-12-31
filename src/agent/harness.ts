@@ -1,6 +1,17 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import {
+  constants,
+  chmodSync,
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import type { Runtime } from '../fleet/config.js';
 import { runAgy } from './agy.js';
 import { runPi, tmuxLabel } from './pi.js';
@@ -40,22 +51,58 @@ export async function withFallback(
   }
 }
 
-async function cleanupTerminal(
-  rt: Runtime,
-  name: HarnessName,
-  run: AgentRun,
-  sessionPath: string,
-  ephemeral: boolean,
-): Promise<void> {
-  const channel = run.terminal?.channel;
-  if (name !== 'pi' || !channel || !/^\d{1,24}$/.test(channel)) return;
-  const label = tmuxLabel(sessionPath);
-  const snapshotDir = join(rt.dataDir, 'terminals', channel, label);
-  if (rt.sandboxImage) {
-    rmSync(snapshotDir, { recursive: true, force: true });
+function readSshxPid(path: string): number | undefined {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (!fstatSync(descriptor).isFile()) return undefined;
+    const value = readFileSync(descriptor, 'utf8').trim();
+    if (!/^[1-9]\d*$/.test(value)) return undefined;
+    const pid = Number(value);
+    return Number.isSafeInteger(pid) ? pid : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) {
+      try {
+        closeSync(descriptor);
+      } catch {}
+    }
+  }
+}
+
+function isSshxProcess(pid: number, scriptPath: string): boolean {
+  try {
+    const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+    const shellIndex = args.indexOf('--shell');
+    return basename(args[0] ?? '') === 'sshx' && shellIndex >= 0 && args[shellIndex + 1] === scriptPath;
+  } catch {
+    return false;
+  }
+}
+
+function killSshxProcesses(sessionPath: string): void {
+  const directory = join(sessionPath, 'sshx');
+  let entries: string[];
+  try {
+    entries = readdirSync(directory);
+  } catch {
     return;
   }
-  if (!ephemeral) return;
+  for (const entry of entries) {
+    const match = /^([A-Za-z0-9_-]{1,32})\.pid$/.exec(entry);
+    if (!match) continue;
+    const pid = readSshxPid(join(directory, entry));
+    if (pid && isSshxProcess(pid, join(directory, `${match[1]}.sh`))) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {}
+    }
+  }
+}
+
+async function killTmuxServer(sessionPath: string): Promise<void> {
+  const label = tmuxLabel(sessionPath);
   await new Promise<void>((resolve) => {
     try {
       execFile('tmux', ['-L', label, 'kill-server'], { timeout: 5000 }, () => resolve());
@@ -63,7 +110,6 @@ async function cleanupTerminal(
       resolve();
     }
   });
-  rmSync(snapshotDir, { recursive: true, force: true });
 }
 
 export async function runHarness(
@@ -73,14 +119,7 @@ export async function runHarness(
   runners: Partial<Record<HarnessName, HarnessRunner>> = {},
 ): Promise<string> {
   const execute = runners[name] ?? (name === 'agy' ? runAgy : runPi);
-  if (!run.ephemeral) {
-    const sessionPath = run.sessionPath ?? resolve(rt.dataDir, 'sessions', run.session);
-    try {
-      return await execute(rt, run);
-    } finally {
-      await cleanupTerminal(rt, name, run, sessionPath, false);
-    }
-  }
+  if (!run.ephemeral) return execute(rt, run);
 
   const tempDir = resolve(rt.dataDir, 'tmp');
   mkdirSync(tempDir, { recursive: true, mode: 0o700 });
@@ -93,7 +132,10 @@ export async function runHarness(
     chmodSync(workPath, 0o700);
     return await execute(rt, { ...run, workPath, sessionPath });
   } finally {
-    if (sessionPath) await cleanupTerminal(rt, name, run, sessionPath, true);
+    if (sessionPath && name === 'pi' && run.terminal && !rt.sandboxImage) {
+      killSshxProcesses(sessionPath);
+      await killTmuxServer(sessionPath);
+    }
     if (workPath) rmSync(workPath, { recursive: true, force: true });
     if (sessionPath) rmSync(sessionPath, { recursive: true, force: true });
   }

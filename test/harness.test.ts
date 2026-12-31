@@ -60,42 +60,57 @@ const run = (over: Partial<AgentRun> = {}): AgentRun => ({
 
 describe('piCommand', () => {
   it('adds the tmux extension and session label only for terminal runs on host and Docker', () => {
-    const hostRun = run({ session: 'terminal-host', terminal: { channel: '123' } });
+    const hostRun = run({ session: 'terminal-host', terminal: true });
     const hostSession = join(dataDir, 'sessions', hostRun.session);
     const hostLabel = tmuxLabel(hostSession);
-    const hostSnapshotDir = join(dataDir, 'terminals', '123', hostLabel);
-    const hostCommand = piCommand(runtime(), hostRun);
+    const hostCommand = piCommand(runtime({ sshxServer: 'https://sshx.test' }), hostRun);
     expect(hostCommand.args).toContain('-e');
     expect(hostCommand.args).toContain(`${hostSession}/tmux.js`);
     expect(hostCommand.env.DISCO_TMUX_LABEL).toBe(hostLabel);
-    expect(hostCommand.env.DISCO_TMUX_SNAPSHOT_DIR).toBe(hostSnapshotDir);
+    expect(hostCommand.env.DISCO_SESSION_DIR).toBe(hostSession);
+    expect(hostCommand.env.DISCO_SSHX_SERVER).toBe('https://sshx.test');
     expect(readFileSync(`${hostSession}/tmux.js`, 'utf8')).toBe(
       readFileSync(new URL('../src/agent/tmux-extension.js', import.meta.url), 'utf8'),
     );
 
-    const dockerRun = run({ session: 'terminal-docker', terminal: { channel: '123' } });
+    const dockerRun = run({ session: 'terminal-docker', terminal: true });
     const dockerSession = join(dataDir, 'sessions', dockerRun.session);
     const dockerLabel = tmuxLabel(dockerSession);
-    const dockerSnapshotDir = join(dataDir, 'terminals', '123', dockerLabel);
-    const dockerCommand = piCommand(runtime({ sandboxImage: 'disco-pi' }), dockerRun);
+    const dockerCommand = piCommand(
+      runtime({ sandboxImage: 'disco-pi', sshxServer: 'https://sshx.test' }),
+      dockerRun,
+    );
     const extensionIndex = dockerCommand.args.indexOf('-e', dockerCommand.args.indexOf('--append-system-prompt') + 2);
     expect(dockerCommand.args[extensionIndex + 1]).toBe('/session/tmux.js');
     expect(dockerCommand.args).toContain('DISCO_TMUX_LABEL');
     expect(dockerCommand.env.DISCO_TMUX_LABEL).toBe(dockerLabel);
-    expect(dockerCommand.env.DISCO_TMUX_SNAPSHOT_DIR).toBe('/terminals');
-    expect(dockerCommand.args).toContain(`${dockerSnapshotDir}:/terminals`);
-    expect(dockerCommand.args).toContain('DISCO_TMUX_SNAPSHOT_DIR=/terminals');
+    expect(dockerCommand.env.DISCO_SESSION_DIR).toBe('/session');
+    expect(dockerCommand.env.DISCO_SSHX_SERVER).toBe('https://sshx.test');
+    expect(dockerCommand.args).toContain('DISCO_SESSION_DIR=/session');
+    expect(dockerCommand.args).toContain('DISCO_SSHX_SERVER');
 
     const regularHost = piCommand(runtime(), run({ session: 'regular-host' }));
     expect(regularHost.args).not.toContain('-e');
     expect(regularHost.env).not.toHaveProperty('DISCO_TMUX_LABEL');
+    expect(regularHost.env).not.toHaveProperty('DISCO_SESSION_DIR');
     const regularDocker = piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ session: 'regular-docker' }));
     expect(regularDocker.args).not.toContain('DISCO_TMUX_LABEL');
     expect(regularDocker.env).not.toHaveProperty('DISCO_TMUX_LABEL');
+    expect(regularDocker.env).not.toHaveProperty('DISCO_SESSION_DIR');
+  });
 
-    const invalidChannel = piCommand(runtime(), run({ session: 'invalid-channel', terminal: { channel: '../123' } }));
-    expect(invalidChannel.args).not.toContain('-e');
-    expect(invalidChannel.env).not.toHaveProperty('DISCO_TMUX_SNAPSHOT_DIR');
+  it('passes TMUX_TMPDIR through to host Pi only when configured', () => {
+    const previous = process.env.TMUX_TMPDIR;
+    process.env.TMUX_TMPDIR = '/tmp/disco-tmux-test';
+    try {
+      expect(piCommand(runtime(), run()).env.TMUX_TMPDIR).toBe('/tmp/disco-tmux-test');
+      expect(
+        piCommand(runtime({ sandboxImage: 'disco-pi' }), run({ terminal: true })).env,
+      ).not.toHaveProperty('TMUX_TMPDIR');
+    } finally {
+      if (previous === undefined) delete process.env.TMUX_TMPDIR;
+      else process.env.TMUX_TMPDIR = previous;
+    }
   });
 
   it('replaces a planted tmux extension symlink without changing its target', () => {
@@ -110,7 +125,7 @@ describe('piCommand', () => {
 
       piCommand(
         runtime({ dataDir: directory }),
-        run({ sessionPath, terminal: { channel: '123' } }),
+        run({ sessionPath, terminal: true }),
       );
 
       expect(lstatSync(extensionPath).isSymbolicLink()).toBe(false);
@@ -416,42 +431,15 @@ describe('ephemeral runHarness', () => {
 
   it.skipIf(!hasTmux)('kills the host tmux server after an ephemeral Pi terminal run', async () => {
     let label = '';
-    let snapshotPath = '';
     const runner = async (_rt: Runtime, input: AgentRun) => {
       label = tmuxLabel(input.sessionPath!);
       execFileSync('tmux', ['-L', label, 'new-session', '-d', '-s', 'main']);
-      const snapshotDir = join(dataDir, 'terminals', '123', label);
-      snapshotPath = join(snapshotDir, 'main.txt');
-      mkdirSync(snapshotDir, { recursive: true });
-      writeFileSync(snapshotPath, 'terminal snapshot');
       return 'done';
     };
     await expect(
-      runHarness(runtime(), 'pi', run({ ephemeral: true, terminal: { channel: '123' } }), { pi: runner }),
+      runHarness(runtime(), 'pi', run({ ephemeral: true, terminal: true }), { pi: runner }),
     ).resolves.toBe('done');
     expect(() => execFileSync('tmux', ['-L', label, 'has-session'], { stdio: 'ignore' })).toThrow();
-    expect(existsSync(snapshotPath)).toBe(false);
-  });
-
-  it.each([false, true])('removes Docker terminal snapshots for ephemeral=%s', async (ephemeral) => {
-    let snapshotDir = '';
-    const runner = async (_rt: Runtime, input: AgentRun) => {
-      const sessionPath = input.sessionPath ?? join(dataDir, 'sessions', input.session);
-      snapshotDir = join(dataDir, 'terminals', '123', tmuxLabel(sessionPath));
-      mkdirSync(snapshotDir, { recursive: true });
-      writeFileSync(join(snapshotDir, 'main.txt'), 'terminal snapshot');
-      return 'done';
-    };
-    await expect(
-      runHarness(
-        runtime({ sandboxImage: 'disco-pi' }),
-        'pi',
-        run({ ephemeral, terminal: { channel: '123' } }),
-        { pi: runner },
-      ),
-    ).resolves.toBe('done');
-    expect(snapshotDir).not.toBe('');
-    expect(existsSync(snapshotDir)).toBe(false);
   });
 });
 

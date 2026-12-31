@@ -18,8 +18,10 @@ export function registerTmuxTool(
   options?: {
     label?: string;
     cwd?: string;
+    sessionDir?: string;
+    server?: string;
     invoke?: (args: string[]) => Promise<string>;
-    snapshotDir?: string;
+    spawn?: typeof import('node:child_process').spawn;
   },
 ): void;
 declare const tmuxExtension: (pi: TmuxToolApi) => void;

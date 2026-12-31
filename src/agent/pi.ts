@@ -20,11 +20,12 @@ export function tmuxLabel(sessionDir: string): string {
   return createHash('sha256').update(sessionDir).digest('hex').slice(0, 12);
 }
 
-function writeFileNoFollow(path: string, content: string): void {
+function writeFileNoFollow(path: string, content: string, mode = 0o600): void {
   let descriptor: number | undefined;
   try {
     descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    if (fstatSync(descriptor).isFile() && readFileSync(descriptor, 'utf8') === content) return;
+    const info = fstatSync(descriptor);
+    if (info.isFile() && (info.mode & 0o777) === mode && readFileSync(descriptor, 'utf8') === content) return;
   } catch {} finally {
     if (descriptor !== undefined) {
       try {
@@ -34,7 +35,7 @@ function writeFileNoFollow(path: string, content: string): void {
   }
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
+    writeFileSync(temporary, content, { flag: 'wx', mode });
     renameSync(temporary, path);
   } finally {
     try {
@@ -56,16 +57,9 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
   mkdirSync(session, { recursive: true });
   const systemPath = join(session, 'system.md');
   writeFileNoFollow(systemPath, run.prompt.system);
-  const terminalChannel = run.terminal?.channel;
-  const terminalLabel =
-    terminalChannel !== undefined && /^\d{1,24}$/.test(terminalChannel) ? tmuxLabel(session) : undefined;
-  const snapshotDir =
-    terminalChannel !== undefined && terminalLabel !== undefined
-      ? resolve(rt.dataDir, 'terminals', terminalChannel, terminalLabel)
-      : undefined;
+  const terminalLabel = run.terminal ? tmuxLabel(session) : undefined;
   const terminalPath = join(session, 'tmux.js');
-  if (snapshotDir) {
-    mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+  if (terminalLabel) {
     const terminalExtension = readFileSync(new URL('./tmux-extension.js', import.meta.url), 'utf8');
     writeFileNoFollow(terminalPath, terminalExtension);
   }
@@ -78,7 +72,7 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
     ...(!run.ephemeral ? ['--continue'] : []),
     '--no-approve',
     '--append-system-prompt', `${sessionPath}/system.md`,
-    ...(snapshotDir ? ['-e', `${sessionPath}/tmux.js`] : []),
+    ...(terminalLabel ? ['-e', `${sessionPath}/tmux.js`] : []),
     ...(run.effort !== undefined ? ['--thinking', run.effort] : []),
     '--', run.prompt.user,
   ];
@@ -87,7 +81,9 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
     HOME: process.env.HOME,
     OPENROUTER_API_KEY: rt.openrouterApiKey,
     ...(terminalLabel ? { DISCO_TMUX_LABEL: terminalLabel } : {}),
-    ...(snapshotDir ? { DISCO_TMUX_SNAPSHOT_DIR: inBox ? '/terminals' : snapshotDir } : {}),
+    ...(terminalLabel ? { DISCO_SESSION_DIR: sessionPath } : {}),
+    ...(terminalLabel && rt.sshxServer ? { DISCO_SSHX_SERVER: rt.sshxServer } : {}),
+    ...(!inBox && process.env.TMUX_TMPDIR ? { TMUX_TMPDIR: process.env.TMUX_TMPDIR } : {}),
   };
   if (!inBox) return { cmd: rt.piBin, args: piArgs, env, cwd: work };
   return {
@@ -101,10 +97,10 @@ export function piCommand(rt: Runtime, run: AgentRun): Command {
       '-e', 'HOME=/tmp',
       '-e', 'OPENROUTER_API_KEY',
       ...(terminalLabel ? ['-e', 'DISCO_TMUX_LABEL'] : []),
-      ...(snapshotDir ? ['-e', 'DISCO_TMUX_SNAPSHOT_DIR=/terminals'] : []),
+      ...(terminalLabel ? ['-e', 'DISCO_SESSION_DIR=/session'] : []),
+      ...(terminalLabel && rt.sshxServer ? ['-e', 'DISCO_SSHX_SERVER'] : []),
       '-v', `${work}:/workspace`,
       '-v', `${session}:/session`,
-      ...(snapshotDir ? ['-v', `${snapshotDir}:/terminals`] : []),
       rt.sandboxImage!,
       ...piArgs,
     ],

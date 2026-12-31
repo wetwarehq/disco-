@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/shell.ts src/key.ts src/terminal.ts --bundle --format=esm --target=es2022 --minify --outdir=assets",
+    "build": "esbuild src/shell.ts src/key.ts --bundle --format=esm --target=es2022 --minify --outdir=assets",
     "types": "wrangler types --env-interface CloudflareBindings",
     "typecheck": "pnpm run types && tsc --noEmit -p tsconfig.json",
     "deploy": "pnpm run build && wrangler deploy",

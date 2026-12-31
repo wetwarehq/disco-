@@ -21,7 +21,6 @@ import { handleHookRequest, type HookDeps } from './hook.js';
 import { authorized, HttpError, MAX_BODY, readBody, readJson, sendJson, type AnswerResult } from './shared.js';
 import { handleSetupRequest, type SetupDeps } from './setup.js';
 import { handleActivityKeysRequest, type ActivityKeysDeps } from './activity-keys.js';
-import { handleActivityTerminalsRequest, type ActivityTerminalsDeps } from './activity-terminals.js';
 import { handleSecretsRequest, type SecretsDeps } from './secrets.js';
 
 const MAX_WEBHOOK_BODY = 1024 * 1024;
@@ -36,7 +35,6 @@ export interface HttpDeps {
   setup?: SetupDeps;
   secrets?: SecretsDeps;
   activityKeys?: ActivityKeysDeps;
-  activityTerminals?: ActivityTerminalsDeps;
   linearWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   githubWebhook?: { secret: string; notify: (content: string) => Promise<void> };
   lumaWebhook?: { secret: string; notify: (content: string) => Promise<void> };
@@ -460,10 +458,6 @@ async function handle(
   }
   if (pathname === '/activity/keys' || pathname === '/activity/keys/session') {
     await handleActivityKeysRequest(req, res, pathname, deps.activityKeys);
-    return;
-  }
-  if (pathname === '/activity/terminals') {
-    await handleActivityTerminalsRequest(req, res, deps.activityTerminals);
     return;
   }
   if (pathname === '/api/secrets' || pathname === '/api/secrets/pubkey') {

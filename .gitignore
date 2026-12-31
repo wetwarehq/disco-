@@ -5,5 +5,4 @@ data
 fleet.json
 apps/worker/assets/shell.js
 apps/worker/assets/key.js
-apps/worker/assets/terminal.js
 apps/worker/.dev.vars

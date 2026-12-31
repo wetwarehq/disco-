@@ -792,7 +792,7 @@ async function answerInner(
           prompt,
           signal: stop.signal,
           ephemeral: true,
-          ...(r.task === 'engineering' ? { terminal: { channel: e.channelId } } : {}),
+          ...(r.task === 'engineering' ? { terminal: true } : {}),
           onActivity,
         }),
       r.model,
@@ -977,7 +977,7 @@ async function answerInner(
         effort: r.effort,
         prompt,
         signal: stop.signal,
-        ...(r.task === 'engineering' ? { terminal: { channel: e.channelId } } : {}),
+        ...(r.task === 'engineering' ? { terminal: true } : {}),
         onActivity,
       }),
     r.model,
@@ -1399,16 +1399,6 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
           log,
         }
       : undefined;
-  const activityTerminals =
-    rt.appsToken && keys?.allowedUsers?.length
-      ? {
-          token: rt.appsToken,
-          allowedUsers: keys.allowedUsers,
-          sessions: keySessions,
-          dataDir: rt.dataDir,
-          sandboxed: Boolean(rt.sandboxImage),
-        }
-      : undefined;
   httpServer = createHttpServer({
     ...(rt.httpToken ? { token: rt.httpToken } : {}),
     fleet,
@@ -1450,7 +1440,6 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
       : {}),
     ...(secrets ? { secrets } : {}),
     ...(activityKeys ? { activityKeys } : {}),
-    ...(activityTerminals ? { activityTerminals } : {}),
     hook: {
       token: rt.hookToken,
       research: researchRunner,
