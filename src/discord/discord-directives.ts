@@ -1,3 +1,5 @@
+import { isSteerHaltedOutput } from './steer.js';
+
 export type DiscordPermission =
   | 'SendMessages'
   | 'SendMessagesInThreads'
@@ -40,6 +42,26 @@ export type DiscordDirective =
   | { op: 'ban'; userId: string; reason?: string; deleteMessageSeconds?: number }
   | { op: 'unban'; userId: string };
 
+/** Optional STEER/0 metadata for one directive execution. Extra args are ignored by 3-arg bridges. */
+export interface DiscordDirectiveSteer {
+  turnId?: string;
+  turnScope?: string;
+  epoch?: number;
+  parentMessageId?: string | null;
+  index?: number;
+  idempotencyKey?: string;
+}
+
+export interface DiscordTurnContext {
+  guildId: string;
+  userId: string;
+  channelId?: string;
+  messageId?: string;
+  threadId?: string;
+  turnId?: string;
+  steerEpoch?: number;
+}
+
 export interface DiscordBridge {
   verifyRequester(guildId: string, userId: string): Promise<boolean>;
   verifyChannel(guildId: string, channelId: string): Promise<boolean>;
@@ -56,8 +78,14 @@ export interface DiscordBridge {
   canManageRole(guildId: string, userId: string, roleId: string): Promise<boolean>;
   canCreateRole(guildId: string, userId: string): Promise<boolean>;
   canManageMember(guildId: string, userId: string, targetId: string): Promise<boolean>;
-  execute(guildId: string, userId: string, directive: DiscordDirective): Promise<string>;
+  execute(
+    guildId: string,
+    userId: string,
+    directive: DiscordDirective,
+    steer?: DiscordDirectiveSteer,
+  ): Promise<string>;
 }
+
 
 export const MAX_DISCORD_DIRECTIVES = 5;
 const SNOWFLAKE_RE = /^\d{17,22}$/;
@@ -427,10 +455,13 @@ function permissionsFor(directive: DiscordDirective): { permission: DiscordPermi
 export async function executeDiscordDirectives(
   bridge: DiscordBridge,
   directives: DiscordDirective[],
-  context: { guildId: string; userId: string; channelId?: string },
+  context: DiscordTurnContext,
 ): Promise<string[]> {
   const outputs: string[] = [];
-  for (const directive of directives) {
+  let sendsHalted = false;
+  for (let index = 0; index < directives.length; index++) {
+    const directive = directives[index]!;
+    if (sendsHalted && directive.op === 'send') continue;
     try {
       if (!(await bridge.verifyRequester(context.guildId, context.userId))) {
         outputs.push('Discord denied: requester is not a member of this guild');
@@ -520,7 +551,18 @@ export async function executeDiscordDirectives(
         outputs.push(`Discord denied: target ${targetId} is protected or at or above your highest role`);
         continue;
       }
-      outputs.push(await bridge.execute(context.guildId, context.userId, directive));
+      const output = await bridge.execute(context.guildId, context.userId, directive, {
+        turnId: context.turnId,
+        turnScope: context.channelId,
+        epoch: context.steerEpoch,
+        parentMessageId: context.messageId ?? null,
+        index,
+      });
+      if (directive.op === 'send' && isSteerHaltedOutput(output)) {
+        sendsHalted = true;
+        continue;
+      }
+      outputs.push(output);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       outputs.push(`Discord error: ${message}`);

@@ -22,8 +22,10 @@ import type { Envelope } from '../envelope.js';
 import type {
   DiscordBridge,
   DiscordDirective,
+  DiscordDirectiveSteer,
   DiscordPermission,
 } from './discord-directives.js';
+import { SteerOutbox } from './steer.js';
 import type { MemoryService, SearchMode } from '../memory/index.js';
 import type { BotConfig, PersonaConfig } from '../fleet/config.js';
 import type { ImageInput, ImageResult, ImageStyle } from '../tools/image.js';
@@ -393,6 +395,19 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function discordMessageId(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || !('id' in value)) return undefined;
+  const id = (value as { id: unknown }).id;
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
+
+type SteerDeliveryOpts = {
+  epoch?: number;
+  parentMessageId?: string | null;
+  keyPrefix?: string;
+  turnScope?: string;
+};
+
 function errorCode(error: unknown): string | number | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
   const code = error.code;
@@ -543,6 +558,17 @@ export class BotClient implements DiscordBridge {
   private personaWebhookFailures = new Map<string, { until: number; error: string }>();
   private rubricUsers = new Set<string>();
   private picksInFlight = new Set<string>();
+  readonly steer = new SteerOutbox();
+  private nextSteerAdhocId = 1;
+  private nextChunkSeq = 1;
+
+  advanceSteerEpoch(channelId: string, targetEpoch?: number): number {
+    return this.steer.advanceEpoch(channelId, targetEpoch);
+  }
+
+  getSteerEpoch(channelId: string): number {
+    return this.steer.getEpoch(channelId);
+  }
 
   static reserveVideoSlot(): boolean {
     if (BotClient.videosInFlight >= MAX_VIDEOS_IN_FLIGHT) return false;
@@ -815,10 +841,9 @@ export class BotClient implements DiscordBridge {
       if (!m.channel.isSendable()) return true;
       const names = definitions.map((definition) => `:${definition.name}`).join(', ');
       const parts = chunk(names ? `Rubrics: ${names}` : 'No rubrics found.', DISCORD_LIMIT);
-      await m.reply({ content: parts[0]!, allowedMentions: { parse: [] } });
-      for (const part of parts.slice(1)) {
-        await m.reply({ content: part, allowedMentions: { parse: [] } });
-      }
+      await this.drainChunkSequence(m.channelId, parts, async (part) => {
+        return m.reply({ content: part, allowedMentions: { parse: [] } });
+      });
       return true;
     }
 
@@ -856,9 +881,9 @@ export class BotClient implements DiscordBridge {
           ? { files: [{ attachment: Buffer.from(result.context.markdown, 'utf8'), name: result.context.fileName }] }
           : {}),
       });
-      for (const part of parts.slice(1)) {
-        await m.reply({ content: part, allowedMentions: { parse: [] } });
-      }
+      await this.drainChunkSequence(m.channelId, parts.slice(1), async (part) => {
+        return m.reply({ content: part, allowedMentions: { parse: [] } });
+      });
     } catch (error) {
       log('rubric scoring failed', { bot: this.bot.name, error: errorMessage(error) });
       if (status) {
@@ -1901,17 +1926,72 @@ export class BotClient implements DiscordBridge {
     return channel.messages.fetch(messageId);
   }
 
-  async execute(guildId: string, userId: string, directive: DiscordDirective): Promise<string> {
-    const guild = await this.client.guilds.fetch(guildId);
-    if (directive.op === 'send') {
-      const channel = await this.directiveChannel(guildId, directive.channelId);
-      if (!channel.isSendable()) throw new Error('channel is not sendable');
-      const options = { content: directive.content, allowedMentions: { parse: [] as const } };
-      const message = directive.replyTo
-        ? await (await this.directiveMessage(guildId, directive.channelId, directive.replyTo)).reply(options)
-        : await channel.send(options);
-      return `Sent message ${message.id} in <#${directive.channelId}>`;
+  private directiveSteerKey(steer: DiscordDirectiveSteer | undefined, ordinal: number, partIndex: number): string {
+    if (steer?.idempotencyKey) {
+      return partIndex === 0 ? steer.idempotencyKey : `${steer.idempotencyKey}:${partIndex}`;
     }
+    return `discord:directive:${steer?.turnId ?? 'adhoc'}:${steer?.index ?? ordinal}:${partIndex}`;
+  }
+
+  private async executeSend(
+    guildId: string,
+    directive: Extract<DiscordDirective, { op: 'send' }>,
+    steer?: DiscordDirectiveSteer,
+  ): Promise<string> {
+    const channel = await this.directiveChannel(guildId, directive.channelId);
+    const ordinal = steer?.index ?? this.nextSteerAdhocId++;
+    const epoch = steer?.epoch ?? this.steer.getEpoch(steer?.turnScope ?? directive.channelId);
+    const keyFor = (partIndex: number) => this.directiveSteerKey(steer, ordinal, partIndex);
+    const turnScope = steer?.turnScope;
+    if (!channel.isSendable()) {
+      const dead = this.steer.enqueue({
+        key: keyFor(0),
+        scope: directive.channelId,
+        ...(turnScope !== undefined ? { turnScope } : {}),
+        parent: directive.replyTo ?? steer?.parentMessageId ?? null,
+        epoch,
+        initialState: { kind: 'Dead', reason: 'channel is not sendable' },
+      });
+      if (dead.state.kind === 'Done') return `Sent message ${dead.state.messageId} in <#${directive.channelId}>`;
+      throw new Error('channel is not sendable');
+    }
+    const parts = chunk(directive.content, DISCORD_LIMIT);
+    const bodies = parts.length > 0 ? parts : [directive.content];
+    const result = await this.steer.drain(
+      directive.channelId,
+      bodies.map((part, partIndex) => ({
+        key: keyFor(partIndex),
+        scope: directive.channelId,
+        ...(turnScope !== undefined ? { turnScope } : {}),
+        parent: partIndex === 0 ? (directive.replyTo ?? steer?.parentMessageId ?? null) : keyFor(partIndex - 1),
+        epoch,
+        send: async () => {
+          const options = { content: part, allowedMentions: { parse: [] as const } };
+          const message =
+            partIndex === 0 && directive.replyTo
+              ? await (await this.directiveMessage(guildId, directive.channelId, directive.replyTo)).reply(options)
+              : await channel.send(options);
+          return {
+            messageId: discordMessageId(message) ?? `directive:${keyFor(partIndex)}`,
+            value: discordMessageId(message) ?? `directive:${keyFor(partIndex)}`,
+          };
+        },
+      })),
+    );
+    if (result.halted) return '';
+    const done = result.outcomes.find((outcome) => outcome.record.state.kind === 'Done');
+    if (!done || done.record.state.kind !== 'Done') throw new Error('Discord send did not complete');
+    return `Sent message ${done.record.state.messageId} in <#${directive.channelId}>`;
+  }
+
+  async execute(
+    guildId: string,
+    userId: string,
+    directive: DiscordDirective,
+    steer?: DiscordDirectiveSteer,
+  ): Promise<string> {
+    const guild = await this.client.guilds.fetch(guildId);
+    if (directive.op === 'send') return this.executeSend(guildId, directive, steer);
     if (directive.op === 'edit') {
       const message = await this.directiveMessage(guildId, directive.channelId, directive.messageId);
       if (message.author.id !== this.client.user?.id) throw new Error('message is not owned by this bot');
@@ -3824,12 +3904,37 @@ export class BotClient implements DiscordBridge {
     );
   }
 
+  private async drainChunkSequence(
+    channelId: string,
+    parts: readonly string[],
+    sendPart: (part: string, index: number) => Promise<unknown>,
+    opts?: { keyPrefix?: string; parent?: string | null },
+  ): Promise<void> {
+    if (parts.length === 0) return;
+    const keyPrefix = opts?.keyPrefix ?? `discord:chunk:${channelId}:${this.nextChunkSeq++}`;
+    const epoch = this.steer.getEpoch(channelId);
+    await this.steer.drain(
+      channelId,
+      parts.map((part, index) => ({
+        key: `${keyPrefix}:${index}`,
+        scope: channelId,
+        parent: index === 0 ? (opts?.parent ?? null) : `${keyPrefix}:${index - 1}`,
+        epoch,
+        send: async () => {
+          const sent = await sendPart(part, index);
+          return { messageId: discordMessageId(sent) ?? `chunk:${keyPrefix}:${index}`, value: index };
+        },
+      })),
+    );
+  }
+
   private async sendChannelMessage(channelId: string, content: string): Promise<void> {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
-    for (const part of chunk(content, DISCORD_LIMIT)) {
-      await channel.send({ content: part, allowedMentions: { parse: [] } });
-    }
+    const parts = chunk(content, DISCORD_LIMIT);
+    await this.drainChunkSequence(channelId, parts, async (part) => {
+      return channel.send({ content: part, allowedMentions: { parse: [] } });
+    });
   }
 
   async startRecurseThread(channelId: string, name: string, header: string, spec: string): Promise<RecurseThread> {
@@ -3842,9 +3947,10 @@ export class BotClient implements DiscordBridge {
       },
     };
     const postSpecToChannel = async (): Promise<RecurseThread> => {
-      for (const part of chunk(spec, DISCORD_LIMIT)) {
-        await channel.send({ content: part, allowedMentions: { parse: [] } });
-      }
+      const parts = chunk(spec, DISCORD_LIMIT);
+      await this.drainChunkSequence(channel.id, parts, async (part) => {
+        return channel.send({ content: part, allowedMentions: { parse: [] } });
+      });
       return sourceThread;
     };
     if (channel.isThread()) {
@@ -3933,14 +4039,14 @@ export class BotClient implements DiscordBridge {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
     const parts = chunk(content, DISCORD_LIMIT);
-    await channel.send({
-      content: parts[0] ?? '',
-      files: [file],
-      allowedMentions: { parse: [] },
+    const bodies = parts.length > 0 ? parts : [''];
+    await this.drainChunkSequence(channelId, bodies, async (part, index) => {
+      return channel.send(
+        index === 0
+          ? { content: part, files: [file], allowedMentions: { parse: [] } }
+          : { content: part, allowedMentions: { parse: [] } },
+      );
     });
-    for (const part of parts.slice(1)) {
-      await channel.send({ content: part, allowedMentions: { parse: [] } });
-    }
   }
 
   private async runImageRequest(
@@ -4171,6 +4277,7 @@ export class BotClient implements DiscordBridge {
     onSent: (n: number) => void,
     personaDisplayName?: string,
     telemeter?: Telemeter,
+    steerOpts?: SteerDeliveryOpts,
   ): Promise<void> {
     const ch = await this.client.channels.fetch(channelId);
     if (!ch?.isSendable()) throw new Error(`channel ${channelId} is not sendable`);
@@ -4178,18 +4285,49 @@ export class BotClient implements DiscordBridge {
     const parts = personaDisplayName
       ? chunk(text, DISCORD_LIMIT - prefix.length).map((part) => prefixPersonaChunk(part, personaDisplayName))
       : chunk(text);
-    let start = from;
-    if (start === 0 && telemeter && parts.length > 0) {
-      const replaced = await telemeter.replace(parts[0]!);
-      if (replaced) {
-        onSent(1);
-        start = 1;
+    const keyPrefix = steerOpts?.keyPrefix ?? `discord:deliver:${rowid}:${personaDisplayName ?? 'bot'}`;
+    const epoch = steerOpts?.epoch ?? this.steer.getEpoch(steerOpts?.turnScope ?? channelId);
+    const turnScope = steerOpts?.turnScope;
+    let sentCount = from;
+    const advance = (n: number) => {
+      if (sentCount < n) {
+        sentCount = n;
+        onSent(n);
       }
-    }
-    for (let i = start; i < parts.length; i++) {
-      await ch.send({ content: parts[i]!, nonce: `${rowid}-${i}`, enforceNonce: true, allowedMentions: { parse: [] } });
-      onSent(i + 1);
-    }
+    };
+    const result = await this.steer.drain(
+      channelId,
+      parts.map((part, index) => ({
+        key: `${keyPrefix}:${index}`,
+        scope: channelId,
+        ...(turnScope !== undefined ? { turnScope } : {}),
+        parent: index === 0 ? (steerOpts?.parentMessageId ?? null) : `${keyPrefix}:${index - 1}`,
+        epoch,
+        ...(index < from ? { preDoneMessageId: `resumed:${rowid}:${index}` } : {}),
+        send: async () => {
+          if (index === 0 && telemeter) {
+            const replaced = await telemeter.replace(part);
+            if (replaced) {
+              advance(1);
+              return { messageId: `telemeter:${rowid}:0`, value: index };
+            }
+          }
+          const message = await ch.send({
+            content: part,
+            nonce: `${rowid}-${index}`,
+            enforceNonce: true,
+            allowedMentions: { parse: [] },
+          });
+          advance(index + 1);
+          return { messageId: discordMessageId(message) ?? `sent:${rowid}:${index}`, value: index };
+        },
+        onDeduplicated: () => {
+          advance(index + 1);
+        },
+      })),
+    );
+    const head = result.outcomes.find((outcome) => outcome.record.key === `${keyPrefix}:0`);
+    if (result.halted && head?.record.state.kind === 'Cancelled') await telemeter?.clear();
   }
 
   async deliverAs(
@@ -4200,6 +4338,7 @@ export class BotClient implements DiscordBridge {
     text: string,
     from: number,
     onSent: (n: number) => void,
+    steerOpts?: SteerDeliveryOpts,
   ): Promise<void> {
     let parentId = channelId;
     let targetThreadId = threadId;
@@ -4220,7 +4359,10 @@ export class BotClient implements DiscordBridge {
         channel: channelId,
         error: message,
       });
-      await this.deliver(channelId, rowid, text, sent, onSent, displayName);
+      await this.deliver(channelId, rowid, text, sent, onSent, displayName, undefined, {
+        ...steerOpts,
+        turnScope: steerOpts?.turnScope ?? targetThreadId ?? channelId,
+      });
     };
     let cachedFailure = '';
     let webhook: Webhook | undefined;
@@ -4293,18 +4435,40 @@ export class BotClient implements DiscordBridge {
       return;
     }
     const parts = chunk(text, DISCORD_LIMIT - prefix.length);
+    const steerScope = targetThreadId ?? channelId;
+    const keyPrefix = steerOpts?.keyPrefix ?? `discord:deliver:${rowid}:${displayName}`;
+    const epoch = steerOpts?.epoch ?? this.steer.getEpoch(steerOpts?.turnScope ?? steerScope);
+    const turnScope = steerOpts?.turnScope ?? steerScope;
     try {
-      for (let i = from; i < parts.length; i++) {
-        await webhook!.send({
-          content: parts[i]!,
-          username: displayName,
-          avatarURL: persona.avatarUrl,
-          ...(targetThreadId ? { threadId: targetThreadId } : {}),
-          allowedMentions: { parse: [] },
-        });
-        sent = i + 1;
-        onSent(sent);
-      }
+      await this.steer.drain(
+        steerScope,
+        parts.map((part, index) => ({
+          key: `${keyPrefix}:${index}`,
+          scope: steerScope,
+          turnScope,
+          parent: index === 0 ? (steerOpts?.parentMessageId ?? null) : `${keyPrefix}:${index - 1}`,
+          epoch,
+          ...(index < from ? { preDoneMessageId: `resumed:${rowid}:${index}` } : {}),
+          send: async () => {
+            const sentMsg = await webhook!.send({
+              content: part,
+              username: displayName,
+              avatarURL: persona.avatarUrl,
+              ...(targetThreadId ? { threadId: targetThreadId } : {}),
+              allowedMentions: { parse: [] },
+            });
+            sent = index + 1;
+            onSent(sent);
+            return { messageId: discordMessageId(sentMsg) ?? `webhook:${rowid}:${index}`, value: index };
+          },
+          onDeduplicated: () => {
+            if (sent < index + 1) {
+              sent = index + 1;
+              onSent(sent);
+            }
+          },
+        })),
+      );
     } catch (error) {
       await fallback(error);
     }

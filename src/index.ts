@@ -604,11 +604,14 @@ const generateEmoteRunner = rt.openrouterApiKey
 
 const bots = new Map(
   fleet.bots.map((b) => {
-    const bot = new BotClient(
+    let bot!: BotClient;
+    bot = new BotClient(
       b,
       (e, mentioned) => {
         if (!route(e, fleet, mentioned)) return;
-        if (queue.enqueue(e)) pump();
+        const targetScope = e.threadId ?? e.channelId;
+        const steerEpoch = bot.advanceSteerEpoch(targetScope);
+        if (queue.enqueue({ ...e, steerEpoch })) pump();
       },
       speech,
       (err) => log('voice error', { bot: b.name, error: err instanceof Error ? err.message : String(err) }),
@@ -706,11 +709,16 @@ async function deliverText(
   const e = job.envelope;
   const bot = bots.get(e.bot)!;
   const persona = e.persona === undefined ? undefined : bot.bot.personas?.find((p) => p.name === e.persona);
+  const steerOpts = {
+    epoch: e.steerEpoch,
+    parentMessageId: e.messageId ?? null,
+    keyPrefix: `discord:deliver:${job.rowid}:${e.persona ?? e.bot}`,
+  };
   if (persona) {
     if (telemeter) await telemeter.clear();
-    await bot.deliverAs(persona, e.channelId, e.threadId, job.rowid, text, from, onSent);
+    await bot.deliverAs(persona, e.channelId, e.threadId, job.rowid, text, from, onSent, steerOpts);
   } else {
-    await bot.deliver(e.threadId ?? e.channelId, job.rowid, text, from, onSent, undefined, telemeter);
+    await bot.deliver(e.threadId ?? e.channelId, job.rowid, text, from, onSent, undefined, telemeter, steerOpts);
   }
 }
 
@@ -1069,8 +1077,11 @@ async function applyDiscordDirectives(
     guildId: e.guildId,
     userId: e.userId,
     channelId: e.threadId ?? e.channelId,
+    messageId: e.messageId,
+    turnId: e.id,
+    steerEpoch: e.steerEpoch,
   });
-  return { visible: parsed.visible, outputs };
+  return { visible: parsed.visible, outputs: outputs.filter(Boolean) };
 }
 
 async function applyImproveDirectives(
