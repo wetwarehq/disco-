@@ -1,4 +1,5 @@
 import { blake3 } from '../ledger/blake3.js';
+import { hex, utf8Digest } from '../ledger/codec.js';
 import {
   emptyGraph,
   join,
@@ -18,12 +19,8 @@ export interface LatticeDahProjection {
   rootHex: string;
 }
 
-function payloadDigest(text: string, digest: Digest): Uint8Array {
-  return digest(Buffer.from(text, 'utf8'));
-}
-
 function shortId(prefix: string, key: string, digest: Digest): string {
-  const hash = Buffer.from(digest(Buffer.from(key, 'utf8'))).toString('hex').slice(0, 16);
+  const hash = hex(digest(Buffer.from(key, 'utf8'))).slice(0, 16);
   return `${prefix}/${hash}`;
 }
 
@@ -50,7 +47,7 @@ export function projectLatticeToDah(
     const vertex: Vertex = {
       id: shortId('file', filePath, digest),
       rank: 0,
-      payload: payloadDigest(
+      payload: utf8Digest(
         JSON.stringify({
           path: filePath,
           dialect: fOp.dialect,
@@ -71,7 +68,7 @@ export function projectLatticeToDah(
     const symVertex: Vertex = {
       id: shortId('sym', sym.qname, digest),
       rank: 1,
-      payload: payloadDigest(
+      payload: utf8Digest(
         JSON.stringify({
           qname: sym.qname,
           kind: sym.kind,
@@ -87,14 +84,14 @@ export function projectLatticeToDah(
       label: 'contains',
       src: [{ vid: vid(fileVertex, digest), rank: fileVertex.rank }],
       tgt: [{ vid: vid(symVertex, digest), rank: symVertex.rank }],
-      proof: payloadDigest(`contains:${sym.file}->${sym.qname}`, digest),
+      proof: utf8Digest(`contains:${sym.file}->${sym.qname}`, digest),
     });
   }
 
   const analysisVertex: Vertex = {
     id: shortId('analysis', module.name, digest),
     rank: 2,
-    payload: payloadDigest(
+    payload: utf8Digest(
       JSON.stringify({
         name: module.name,
         files: module.stats.files,
@@ -117,7 +114,7 @@ export function projectLatticeToDah(
       label: 'analyzes',
       src: fileRefs,
       tgt: [{ vid: vid(analysisVertex, digest), rank: analysisVertex.rank }],
-      proof: payloadDigest(`analyzes:${module.name}:${fileRefs.length}`, digest),
+      proof: utf8Digest(`analyzes:${module.name}:${fileRefs.length}`, digest),
     });
   }
 
@@ -126,6 +123,6 @@ export function projectLatticeToDah(
   return {
     graph,
     rootBytes,
-    rootHex: Buffer.from(rootBytes).toString('hex'),
+    rootHex: hex(rootBytes),
   };
 }

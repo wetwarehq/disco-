@@ -1,8 +1,7 @@
 import { blake3 } from './blake3.js';
+import { HEX32, U64_MAX, concat, fromHex, hex, lp, u64 } from './codec.js';
 
 const SCOPE_RE = /^[a-z0-9_.:/-]{1,64}$/;
-const HEX32 = /^[0-9a-f]{64}$/;
-const U64_MAX = 0xffffffffffffffffn;
 
 export interface Stamp {
   scope: string;
@@ -10,39 +9,6 @@ export interface Stamp {
   challenge: string;
   counter: number;
   bits: number;
-}
-
-function lp(value: Uint8Array): Uint8Array {
-  if (value.length > 0xffffffff) throw new RangeError('length exceeds u32');
-  const result = new Uint8Array(4 + value.length);
-  new DataView(result.buffer).setUint32(0, value.length, false);
-  result.set(value, 4);
-  return result;
-}
-
-function u64(value: bigint): Uint8Array {
-  if (value < 0n || value > U64_MAX) throw new RangeError('counter is outside u64');
-  const result = new Uint8Array(8);
-  new DataView(result.buffer).setBigUint64(0, value, false);
-  return result;
-}
-
-function concat(...parts: Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    result.set(part, offset);
-    offset += part.length;
-  }
-  return result;
-}
-
-function bytes(hex: string): Uint8Array {
-  return Uint8Array.from(Buffer.from(hex, 'hex'));
-}
-
-function hex(value: Uint8Array): string {
-  return Buffer.from(value).toString('hex');
 }
 
 export function work(scope: string, payload: Uint8Array, challenge: Uint8Array, counter: bigint | number): Uint8Array {
@@ -121,8 +87,8 @@ export function verify(
   }
   if (!Number.isInteger(minimum) || minimum < 0 || minimum > 255) throw new RangeError('minimum must be a u8');
   if (value.bits < minimum) return 'weak_stamp';
-  const challenge = bytes(value.challenge);
-  const payload = bytes(value.payload);
+  const challenge = fromHex(value.challenge);
+  const payload = fromHex(value.payload);
   if (expected?.scope !== undefined && value.scope !== expected.scope) return 'stamp_mismatch';
   if (expected?.payload !== undefined && !Buffer.from(payload).equals(Buffer.from(expected.payload))) {
     return 'stamp_mismatch';

@@ -1,5 +1,6 @@
 import { hasseReduction, type HasseReductionResult, type JoinSemilattice, type LatticeValue } from '../lattice/core.js';
 import { blake3 } from '../ledger/blake3.js';
+import { compareBytes, fromHex, hex } from '../ledger/codec.js';
 import {
   emptyGraph,
   eid,
@@ -143,18 +144,6 @@ export function joinMemoryClaims(memories: readonly MemoryView[]) {
 function compareMemoryRecency(a: MemoryView, b: MemoryView): number {
   const timeDiff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
   return timeDiff || b.rank - a.rank || a.vid.localeCompare(b.vid);
-}
-
-function hex(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('hex');
-}
-
-function fromHex(value: string): Uint8Array {
-  return Uint8Array.from(Buffer.from(value, 'hex'));
-}
-
-function compareBytes(left: Uint8Array, right: Uint8Array): number {
-  return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
 
 function sortKeys(value: unknown): unknown {

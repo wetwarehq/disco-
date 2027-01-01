@@ -1,6 +1,8 @@
 import {
+  COARSE_ABSTRACTION,
   effectValueFromTags,
   EffectLattice,
+  type AbstractionConfig,
   type EffectLatticeValue,
   type EffectTag,
 } from './analysis.js';
@@ -39,12 +41,8 @@ export function reducedProduct<C, A, B>(
   };
 }
 
-export interface AbstractionConfig {
-  generation: number;
-  symbolScopedFiles: string[];
-}
-
-export const COARSE_ABSTRACTION: AbstractionConfig = { generation: 0, symbolScopedFiles: [] };
+export type { AbstractionConfig };
+export { COARSE_ABSTRACTION };
 
 export function refineAbstraction(config: AbstractionConfig, files: Iterable<string>): AbstractionConfig {
   const symbolScopedFiles = [...new Set([...config.symbolScopedFiles, ...files])].sort();
