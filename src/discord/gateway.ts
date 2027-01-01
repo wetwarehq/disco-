@@ -242,6 +242,13 @@ type SteerDeliveryOpts = {
   turnScope?: string;
 };
 
+type SteerChunkFile = { attachment: Buffer; name: string };
+
+type SteerInteractionChunkOpts = SteerDeliveryOpts & {
+  ephemeralFollowUp?: boolean;
+  files?: readonly SteerChunkFile[];
+};
+
 function errorCode(error: unknown): string | number | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
   const code = error.code;
@@ -675,9 +682,12 @@ export class BotClient implements DiscordBridge {
       if (!m.channel.isSendable()) return true;
       const names = definitions.map((definition) => `:${definition.name}`).join(', ');
       const parts = chunk(names ? `Rubrics: ${names}` : 'No rubrics found.', DISCORD_LIMIT);
-      await this.drainChunkSequence(m.channelId, parts, async (part) => {
-        return m.reply({ content: part, allowedMentions: { parse: [] } });
-      });
+      await this.drainChunkSequence(
+        m.channelId,
+        parts,
+        (part) => m.reply({ content: part, allowedMentions: { parse: [] } }),
+        { parentMessageId: m.id },
+      );
       return true;
     }
 
@@ -708,16 +718,29 @@ export class BotClient implements DiscordBridge {
         ('permissionsFor' in m.channel &&
           typeof m.channel.permissionsFor === 'function' &&
           m.channel.permissionsFor(this.client.user!)?.has(PermissionFlagsBits.AttachFiles) === true);
-      await status.edit({
-        content: parts[0] ?? '',
-        allowedMentions: { parse: [] },
-        ...(result.context && canAttach
-          ? { files: [{ attachment: Buffer.from(result.context.markdown, 'utf8'), name: result.context.fileName }] }
-          : {}),
-      });
-      await this.drainChunkSequence(m.channelId, parts.slice(1), async (part) => {
-        return m.reply({ content: part, allowedMentions: { parse: [] } });
-      });
+      const scoringStatus = status;
+      await this.drainChunkSequence(
+        m.channelId,
+        parts.length ? parts : [''],
+        (part, index) =>
+          index === 0
+            ? scoringStatus.edit({
+                content: part,
+                allowedMentions: { parse: [] },
+                ...(result.context && canAttach
+                  ? {
+                      files: [
+                        {
+                          attachment: Buffer.from(result.context.markdown, 'utf8'),
+                          name: result.context.fileName,
+                        },
+                      ],
+                    }
+                  : {}),
+              })
+            : m.reply({ content: part, allowedMentions: { parse: [] } }),
+        { parentMessageId: m.id },
+      );
     } catch (error) {
       log('rubric scoring failed', { bot: this.bot.name, error: errorMessage(error) });
       if (status) {
@@ -983,10 +1006,9 @@ export class BotClient implements DiscordBridge {
       const limit = interaction.options.getInteger('limit') ?? undefined;
       const report = await this.updates.news(limit === undefined ? {} : { limit });
       const parts = chunk(report.markdown, DISCORD_LIMIT);
-      await interaction.editReply({ content: parts[0] ?? 'No updates.', allowedMentions: { parse: [] } });
-      for (const part of parts.slice(1)) {
-        await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-      }
+      await this.drainInteractionChunks(interaction, parts.length ? parts : ['No updates.'], {
+        ephemeralFollowUp: true,
+      });
     } catch (error) {
       log('news command failed', { error: error instanceof Error ? error.message : String(error) });
       await interaction.editReply({ content: 'News is unavailable right now.', allowedMentions: { parse: [] } });
@@ -1062,22 +1084,16 @@ export class BotClient implements DiscordBridge {
       const parts = chunk(text, DISCORD_LIMIT);
       if (ephemeral) {
         await interaction.editReply({ content: 'Sent private event details below.', allowedMentions: { parse: [] } });
-        for (const part of parts) {
-          await interaction.followUp({
+        await this.drainChunkSequence(interaction.channelId, parts, (part) =>
+          interaction.followUp({
             content: part,
             flags: MessageFlags.Ephemeral,
             allowedMentions: { parse: [] },
-          });
-        }
+          }),
+        );
         return;
       }
-      await interaction.editReply({ content: parts[0] ?? 'Done.', allowedMentions: { parse: [] } });
-      for (const part of parts.slice(1)) {
-        await interaction.followUp({
-          content: part,
-          allowedMentions: { parse: [] },
-        });
-      }
+      await this.drainInteractionChunks(interaction, parts.length ? parts : ['Done.']);
     };
 
     try {
@@ -1909,10 +1925,7 @@ export class BotClient implements DiscordBridge {
       if (sub === 'list') {
         const emojis = await this.listGuildEmojis(interaction.guildId!);
         const parts = chunk(formatGuildEmojiTable(emojis), DISCORD_LIMIT);
-        await interaction.editReply({ content: parts[0]!, allowedMentions: { parse: [] } });
-        for (const part of parts.slice(1)) {
-          await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-        }
+        await this.drainInteractionChunks(interaction, parts, { ephemeralFollowUp: true });
         return;
       }
       if (sub === 'create') {
@@ -1990,10 +2003,7 @@ export class BotClient implements DiscordBridge {
         const messageId = interaction.options.getString('message') ?? undefined;
         const reactions = await this.getMessageReactions(interaction.channelId, messageId, true);
         const parts = chunk(formatReactionsTable(reactions), DISCORD_LIMIT);
-        await interaction.editReply({ content: parts[0]!, allowedMentions: { parse: [] } });
-        for (const part of parts.slice(1)) {
-          await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-        }
+        await this.drainInteractionChunks(interaction, parts, { ephemeralFollowUp: true });
         return;
       }
     } catch (error) {
@@ -2756,10 +2766,7 @@ export class BotClient implements DiscordBridge {
       }
     }
     const chunks = chunk(content);
-    await interaction.editReply({ content: chunks[0] ?? 'Linear request failed.', allowedMentions: { parse: [] } });
-    for (const part of chunks.slice(1)) {
-      await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
-    }
+    await this.drainInteractionChunks(interaction, chunks.length ? chunks : ['Linear request failed.']);
   }
 
   private linearIntentRequest(message: Message): string {
@@ -2821,10 +2828,16 @@ export class BotClient implements DiscordBridge {
         }
       }
       const chunks = chunk(lines.join('\n'));
-      await status.edit({ content: chunks[0] ?? 'Linear request failed.', allowedMentions: { parse: [] } });
-      for (const part of chunks.slice(1)) {
-        await message.reply({ content: part, allowedMentions: { parse: [] } });
-      }
+      const bodies = chunks.length ? chunks : ['Linear request failed.'];
+      await this.drainChunkSequence(
+        message.channelId,
+        bodies,
+        (part, index) =>
+          index === 0
+            ? status.edit({ content: part, allowedMentions: { parse: [] } })
+            : message.reply({ content: part, allowedMentions: { parse: [] } }),
+        { parentMessageId: message.id },
+      );
     } finally {
       linearWriteUsers.delete(message.author.id);
     }
@@ -3034,21 +3047,16 @@ export class BotClient implements DiscordBridge {
       : false;
 
     const sendReplyChunks = async () => {
-      await interaction.editReply({
-        content: chunks[0]!,
-        allowedMentions: { parse: [] },
+      await this.drainInteractionChunks(interaction, chunks, {
         ...(canAttach && context
           ? { files: [{ attachment: Buffer.from(context.markdown, 'utf8'), name: context.fileName }] }
           : {}),
       });
-      for (const part of chunks.slice(1)) {
-        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
-      }
     };
     const sendFollowUpChunks = async () => {
-      for (const part of chunks) {
-        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
-      }
+      await this.drainChunkSequence(interaction.channelId, chunks, (part) =>
+        interaction.followUp({ content: part, allowedMentions: { parse: [] } }),
+      );
     };
     let sendLinearStatus = (content: string) =>
       interaction.followUp({ content, allowedMentions: { parse: [] } });
@@ -3083,9 +3091,9 @@ export class BotClient implements DiscordBridge {
                 : []),
             ],
           });
-          for (const part of chunks) {
-            await thread.send({ content: part, allowedMentions: { parse: [] } });
-          }
+          await this.drainChunkSequence(thread.id, chunks, (part) =>
+            thread.send({ content: part, allowedMentions: { parse: [] } }),
+          );
           sendLinearStatus = (content: string) =>
             thread.send({ content, allowedMentions: { parse: [] } });
         } catch {
@@ -3318,16 +3326,11 @@ export class BotClient implements DiscordBridge {
       const canAttach = output.context
         ? interaction.appPermissions?.has(PermissionFlagsBits.AttachFiles) ?? false
         : false;
-      await interaction.editReply({
-        content: chunks[0]!,
-        allowedMentions: { parse: [] },
+      await this.drainInteractionChunks(interaction, chunks, {
         ...(canAttach && output.context
           ? { files: [{ attachment: Buffer.from(output.context.markdown, 'utf8'), name: output.context.fileName }] }
           : {}),
       });
-      for (const part of chunks.slice(1)) {
-        await interaction.followUp({ content: part, allowedMentions: { parse: [] } });
-      }
     } catch (error) {
       const label = command[0]!.toUpperCase() + command.slice(1);
       log(`${command} failed`, { bot: this.bot.name, error: errorMessage(error) });
@@ -3480,23 +3483,54 @@ export class BotClient implements DiscordBridge {
     channelId: string,
     parts: readonly string[],
     sendPart: (part: string, index: number) => Promise<unknown>,
-    opts?: { keyPrefix?: string; parent?: string | null },
+    opts?: SteerDeliveryOpts,
   ): Promise<void> {
     if (parts.length === 0) return;
     const keyPrefix = opts?.keyPrefix ?? `discord:chunk:${channelId}:${this.nextChunkSeq++}`;
-    const epoch = this.steer.getEpoch(channelId);
+    const epoch = opts?.epoch ?? this.steer.getEpoch(channelId);
+    const turnScope = opts?.turnScope;
+    const keyFor = (index: number) => `${keyPrefix}:${index}`;
     await this.steer.drain(
       channelId,
       parts.map((part, index) => ({
-        key: `${keyPrefix}:${index}`,
+        key: keyFor(index),
         scope: channelId,
-        parent: index === 0 ? (opts?.parent ?? null) : `${keyPrefix}:${index - 1}`,
+        ...(turnScope !== undefined ? { turnScope } : {}),
+        parent: index === 0 ? (opts?.parentMessageId ?? null) : keyFor(index - 1),
         epoch,
         send: async () => {
           const sent = await sendPart(part, index);
           return { messageId: discordMessageId(sent) ?? `chunk:${keyPrefix}:${index}`, value: index };
         },
       })),
+    );
+  }
+
+  private async drainInteractionChunks(
+    interaction: ChatInputCommandInteraction,
+    parts: readonly string[],
+    opts?: SteerInteractionChunkOpts,
+  ): Promise<void> {
+    const files = opts?.files;
+    const ephemeralFollowUp = opts?.ephemeralFollowUp === true;
+    await this.drainChunkSequence(
+      interaction.channelId,
+      parts,
+      (part, index) => {
+        if (index === 0) {
+          return interaction.editReply({
+            content: part,
+            allowedMentions: { parse: [] },
+            ...(files && files.length > 0 ? { files: [...files] } : {}),
+          });
+        }
+        return interaction.followUp({
+          content: part,
+          allowedMentions: { parse: [] },
+          ...(ephemeralFollowUp ? { flags: MessageFlags.Ephemeral } : {}),
+        });
+      },
+      opts,
     );
   }
 
