@@ -1,8 +1,10 @@
+import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chunk } from './chunk.js';
 import { executeDiscordDirectives } from './discord-directives.js';
 import { BotClient } from './gateway.js';
 import type { Telemeter } from './telemetry.js';
+import { formatIssue, formatWriteResult } from '../tools/linear-ops.js';
 
 const guildId = '12345678901234567';
 const userId = '12345678901234568';
@@ -329,5 +331,385 @@ describe('BotClient STEER/0 directives', () => {
     });
     expect(contents).toEqual([]);
     expect(retried).toEqual([`Sent message 111111111111111111 in <#${channelId}>`]);
+  });
+});
+
+describe('BotClient STEER/0 outbound chunk wiring', () => {
+  let client: BotClient | undefined;
+
+  afterEach(async () => {
+    if (client) await client.destroy();
+    client = undefined;
+    vi.restoreAllMocks();
+  });
+
+  function bot(): BotClient {
+    client = new BotClient({ name: 'disco', tokenEnv: 'TOKEN', role: '', channels: [] }, () => {});
+    return client;
+  }
+
+  function internals(current: BotClient) {
+    return current as unknown as {
+      drainChunkSequence: (
+        scope: string,
+        parts: readonly string[],
+        sendPart: (part: string, index: number) => Promise<unknown>,
+        opts?: {
+          epoch?: number;
+          parentMessageId?: string | null;
+          keyPrefix?: string;
+          turnScope?: string;
+        },
+      ) => Promise<void>;
+      drainInteractionChunks: (
+        interaction: ChatInputCommandInteraction,
+        parts: readonly string[],
+        opts?: {
+          epoch?: number;
+          parentMessageId?: string | null;
+          keyPrefix?: string;
+          turnScope?: string;
+          ephemeralFollowUp?: boolean;
+          files?: { attachment: Buffer; name: string }[];
+        },
+      ) => Promise<void>;
+      handleNaturalLinearWrite: (message: unknown, request: string) => Promise<void>;
+      handleIssueCommand: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      handleResearchCommand: (interaction: ChatInputCommandInteraction) => Promise<void>;
+      linear: {
+        client: { createIssue: () => Promise<unknown>; comment: () => Promise<unknown> };
+        teamKey: string | null;
+        ops?: {
+          view?: (identifier: string) => Promise<unknown>;
+          update?: (actor: unknown, issue: string, changes: unknown) => Promise<unknown>;
+        };
+        plan?: (request: string, context: { today: string; requester: string }, validationText: string) => Promise<unknown>;
+      };
+      research: (subject: string, options?: { depth?: string }) => Promise<{ text: string }>;
+    };
+  }
+
+  function snowflake(n: number): string {
+    return String(111111111111111111n + BigInt(n));
+  }
+
+  function expectDoneChain(
+    current: BotClient,
+    scope: string,
+    prefix: string,
+    messageIds: readonly string[],
+    parent0: string | null,
+  ) {
+    messageIds.forEach((messageId, index) => {
+      const record = current.steer.get(scope, `${prefix}:${index}`);
+      expect(record?.state).toEqual({ kind: 'Done', messageId });
+      expect(record?.parent).toBe(index === 0 ? parent0 : `${prefix}:${index - 1}`);
+    });
+  }
+
+  it('records Done receipts and causal parents for interaction, linear, thread, and channel sends', async () => {
+    const current = bot();
+    const api = internals(current);
+    const interactionIds = [snowflake(0), snowflake(1), snowflake(2)];
+    let interactionSent = 0;
+    const editReply = vi.fn(async () => ({ id: interactionIds[interactionSent++]! }));
+    const followUp = vi.fn(async () => ({ id: interactionIds[interactionSent++]! }));
+    await api.drainInteractionChunks(
+      { channelId, editReply, followUp } as unknown as ChatInputCommandInteraction,
+      ['one', 'two', 'three'],
+      { keyPrefix: 'issue:chunks', parentMessageId: 'parent-issue' },
+    );
+    expect(editReply).toHaveBeenCalledWith({ content: 'one', allowedMentions: { parse: [] } });
+    expect(followUp).toHaveBeenNthCalledWith(1, { content: 'two', allowedMentions: { parse: [] } });
+    expect(followUp).toHaveBeenNthCalledWith(2, { content: 'three', allowedMentions: { parse: [] } });
+    expectDoneChain(current, channelId, 'issue:chunks', interactionIds, 'parent-issue');
+
+    const summary = 'y'.repeat(4500);
+    const line = formatWriteResult({
+      identifier: 'WET-1',
+      url: 'https://linear.app/issue/WET-1',
+      summary: [summary],
+    });
+    const linearParts = chunk(line);
+    expect(linearParts.length).toBeGreaterThanOrEqual(3);
+    const linearIds = linearParts.map((_, index) => snowflake(10 + index));
+    let linearTail = 0;
+    const status = {
+      edit: vi.fn(async () => ({ id: linearIds[0]! })),
+    };
+    const replies: string[] = [];
+    const message = {
+      id: '666666666666666666',
+      channelId,
+      content: 'update WET-1',
+      author: { id: 'steer-writer', username: 'ada', globalName: 'Ada' },
+      member: { displayName: 'Ada' },
+      mentions: {},
+      reply: vi.fn(async (payload: { content: string }) => {
+        replies.push(payload.content);
+        if (payload.content === 'Updating Linear\u2026') return status;
+        linearTail += 1;
+        return { id: linearIds[linearTail]! };
+      }),
+    };
+    api.linear = {
+      client: { createIssue: async () => ({}), comment: async () => ({}) },
+      teamKey: 'WET',
+      ops: {
+        update: async () => ({
+          identifier: 'WET-1',
+          url: 'https://linear.app/issue/WET-1',
+          summary: [summary],
+        }),
+      },
+      plan: async () => [{ op: 'update', issue: 'WET-1', changes: { state: 'Done' } }],
+    };
+    await api.handleNaturalLinearWrite(message, 'update WET-1');
+    expect(replies[0]).toBe('Updating Linear\u2026');
+    expect(replies.slice(1)).toEqual(linearParts.slice(1));
+    expect(status.edit).toHaveBeenCalledWith({ content: linearParts[0], allowedMentions: { parse: [] } });
+    expectDoneChain(current, channelId, `discord:chunk:${channelId}:1`, linearIds, message.id);
+
+    const threadId = '12345678901234570';
+    const threadIds = [snowflake(20), snowflake(21)];
+    const threadSent: string[] = [];
+    const thread = {
+      id: threadId,
+      send: vi.fn(async (payload: { content: string; allowedMentions: { parse: [] } }) => {
+        threadSent.push(payload.content);
+        return { id: threadIds[threadSent.length - 1]! };
+      }),
+    };
+    await api.drainChunkSequence(
+      thread.id,
+      ['alpha', 'beta'],
+      (part) => thread.send({ content: part, allowedMentions: { parse: [] } }),
+      { keyPrefix: 'thread:report', parentMessageId: 'parent-thread', turnScope: channelId },
+    );
+    expect(thread.send.mock.calls.map((call) => call[0])).toEqual([
+      { content: 'alpha', allowedMentions: { parse: [] } },
+      { content: 'beta', allowedMentions: { parse: [] } },
+    ]);
+    expectDoneChain(current, threadId, 'thread:report', threadIds, 'parent-thread');
+    expect(current.steer.get(threadId, 'thread:report:0')?.turnScope).toBe(channelId);
+
+    const channelSent: string[] = [];
+    await api.drainChunkSequence(
+      channelId,
+      ['c0', 'c1'],
+      async (part) => {
+        channelSent.push(part);
+        return {};
+      },
+      { keyPrefix: 'channel:send', parentMessageId: null },
+    );
+    expect(channelSent).toEqual(['c0', 'c1']);
+    expect(current.steer.get(channelId, 'channel:send:0')?.state).toEqual({
+      kind: 'Done',
+      messageId: 'chunk:channel:send:0',
+    });
+    expect(current.steer.get(channelId, 'channel:send:1')?.parent).toBe('channel:send:0');
+    expect(current.steer.get(channelId, 'channel:send:1')?.state).toEqual({
+      kind: 'Done',
+      messageId: 'chunk:channel:send:1',
+    });
+  });
+
+  it('records /issue and research-thread chunk receipts from the command handlers', async () => {
+    const current = bot();
+    const api = internals(current);
+    const description = 'd'.repeat(5000);
+    const view = {
+      identifier: 'WET-9',
+      title: 'Lattice',
+      url: 'https://linear.app/issue/WET-9',
+      description,
+      state: 'Todo',
+      assignee: null,
+      priority: 'None',
+      labels: [],
+      project: null,
+      cycle: null,
+      dueDate: null,
+      estimate: null,
+      parent: null,
+      archived: false,
+      children: [],
+      comments: [],
+      attachments: [],
+    };
+    const issueParts = chunk(formatIssue(view));
+    expect(issueParts.length).toBeGreaterThanOrEqual(3);
+    const issueIds = issueParts.map((_, index) => snowflake(30 + index));
+    let issueSent = 0;
+    const editReply = vi.fn(async () => ({ id: issueIds[issueSent++]! }));
+    const followUp = vi.fn(async () => ({ id: issueIds[issueSent++]! }));
+    api.linear = {
+      client: { createIssue: async () => ({}), comment: async () => ({}) },
+      teamKey: 'WET',
+      ops: { view: async () => view },
+    };
+    await api.handleIssueCommand({
+      channelId,
+      user: { id: userId, username: 'ada', globalName: 'Ada' },
+      options: {
+        getSubcommand: () => 'view',
+        getString: (name: string) => (name === 'issue' ? 'WET-9' : null),
+      },
+      deferReply: vi.fn(async () => {}),
+      editReply,
+      followUp,
+    } as unknown as ChatInputCommandInteraction);
+    expect(editReply).toHaveBeenCalledWith({ content: issueParts[0], allowedMentions: { parse: [] } });
+    expect(followUp).toHaveBeenCalledTimes(issueParts.length - 1);
+    expectDoneChain(current, channelId, `discord:chunk:${channelId}:1`, issueIds, null);
+
+    const report = 'r'.repeat(4500);
+    const reportParts = chunk(report, 2000);
+    expect(reportParts.length).toBeGreaterThanOrEqual(3);
+    const threadId = '12345678901234570';
+    const threadIds = reportParts.map((_, index) => snowflake(40 + index));
+    const threadContents: string[] = [];
+    const thread = {
+      id: threadId,
+      send: vi.fn(async (payload: { content?: string }) => {
+        if (!payload.content) return { id: snowflake(99) };
+        threadContents.push(payload.content);
+        return { id: threadIds[threadContents.length - 1]! };
+      }),
+    };
+    api.research = async () => ({ text: report });
+    await api.handleResearchCommand({
+      channelId,
+      guildId,
+      user: { id: userId, username: 'ada', globalName: 'Ada' },
+      options: { getString: (name: string) => (name === 'subject' ? 'topic' : null) },
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async () => ({})),
+      followUp: vi.fn(async () => ({})),
+      fetchReply: vi.fn(async () => ({
+        startThread: vi.fn(async () => thread),
+      })),
+      channel: { isTextBased: () => true, isThread: () => false },
+      appPermissions: { has: () => true },
+    } as unknown as ChatInputCommandInteraction);
+    expect(threadContents).toEqual(reportParts);
+    expectDoneChain(current, threadId, `discord:chunk:${threadId}:2`, threadIds, null);
+  });
+
+  it('cancels unsent tail chunks when a higher epoch arrives during chunk 0', async () => {
+    const current = bot();
+    const api = internals(current);
+    const sent: string[] = [];
+    const editReply = vi.fn(async (payload: { content: string }) => {
+      sent.push(payload.content);
+      current.advanceSteerEpoch(channelId);
+      return { id: snowflake(0) };
+    });
+    const followUp = vi.fn(async (payload: { content: string }) => {
+      sent.push(payload.content);
+      return { id: snowflake(1) };
+    });
+    await api.drainInteractionChunks(
+      { channelId, editReply, followUp } as unknown as ChatInputCommandInteraction,
+      ['a', 'b', 'c'],
+      { keyPrefix: 'interrupt' },
+    );
+    expect(sent).toEqual(['a']);
+    expect(followUp).not.toHaveBeenCalled();
+    expect(current.steer.get(channelId, 'interrupt:0')?.state).toEqual({
+      kind: 'Done',
+      messageId: snowflake(0),
+    });
+    expect(current.steer.get(channelId, 'interrupt:1')?.state).toEqual({
+      kind: 'Cancelled',
+      interruptedByEpoch: 1,
+    });
+    expect(current.steer.get(channelId, 'interrupt:2')?.state).toEqual({
+      kind: 'Cancelled',
+      interruptedByEpoch: 1,
+    });
+
+    const summary = 'z'.repeat(4500);
+    const line = formatWriteResult({
+      identifier: 'WET-2',
+      url: 'https://linear.app/issue/WET-2',
+      summary: [summary],
+    });
+    const parts = chunk(line);
+    expect(parts.length).toBeGreaterThanOrEqual(3);
+    const replies: string[] = [];
+    const status = {
+      edit: vi.fn(async () => {
+        current.advanceSteerEpoch(channelId);
+        return { id: snowflake(3) };
+      }),
+    };
+    api.linear = {
+      client: { createIssue: async () => ({}), comment: async () => ({}) },
+      teamKey: 'WET',
+      ops: {
+        update: async () => ({
+          identifier: 'WET-2',
+          url: 'https://linear.app/issue/WET-2',
+          summary: [summary],
+        }),
+      },
+      plan: async () => [{ op: 'update', issue: 'WET-2', changes: { state: 'Done' } }],
+    };
+    await api.handleNaturalLinearWrite(
+      {
+        id: '777777777777777777',
+        channelId,
+        content: 'update WET-2',
+        author: { id: 'steer-interrupt', username: 'ada', globalName: 'Ada' },
+        member: { displayName: 'Ada' },
+        mentions: {},
+        reply: vi.fn(async (payload: { content: string }) => {
+          replies.push(payload.content);
+          return status;
+        }),
+      },
+      'update WET-2',
+    );
+    expect(replies).toEqual(['Updating Linear\u2026']);
+    expect(status.edit).toHaveBeenCalledOnce();
+    const prefix = `discord:chunk:${channelId}:1`;
+    expect(current.steer.get(channelId, `${prefix}:0`)?.state).toEqual({
+      kind: 'Done',
+      messageId: snowflake(3),
+    });
+    expect(current.steer.get(channelId, `${prefix}:1`)?.state.kind).toBe('Cancelled');
+    expect(current.steer.get(channelId, `${prefix}:${parts.length - 1}`)?.state.kind).toBe('Cancelled');
+  });
+
+  it('keeps chunk-0 attachments and ephemeral follow-up flags', async () => {
+    const current = bot();
+    const file = { attachment: Buffer.from('# ctx'), name: 'context.md' };
+    const editReply = vi.fn(async (_payload: { content: string; files?: unknown; flags?: number }) => ({
+      id: snowflake(0),
+    }));
+    const followUp = vi.fn(async (_payload: { content: string; files?: unknown; flags?: number }) => ({
+      id: snowflake(1),
+    }));
+    await internals(current).drainInteractionChunks(
+      { channelId, editReply, followUp } as unknown as ChatInputCommandInteraction,
+      ['head', 'tail'],
+      { keyPrefix: 'attach', ephemeralFollowUp: true, files: [file] },
+    );
+    expect(editReply).toHaveBeenCalledWith({
+      content: 'head',
+      allowedMentions: { parse: [] },
+      files: [file],
+    });
+    expect(followUp).toHaveBeenCalledWith({
+      content: 'tail',
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+    expect(editReply.mock.calls[0]?.[0]).not.toHaveProperty('flags');
+    expect(followUp.mock.calls[0]?.[0]).not.toHaveProperty('files');
+    expect(current.steer.get(channelId, 'attach:0')?.state).toEqual({ kind: 'Done', messageId: snowflake(0) });
+    expect(current.steer.get(channelId, 'attach:1')?.state).toEqual({ kind: 'Done', messageId: snowflake(1) });
   });
 });
