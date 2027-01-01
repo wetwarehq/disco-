@@ -23,6 +23,7 @@ import { handleSetupRequest, type SetupDeps } from './setup.js';
 import { handleActivityKeysRequest, type ActivityKeysDeps } from './activity-keys.js';
 import { handleActivityHostRequest, type ActivityHostDeps } from './activity-host.js';
 import { handleSecretsRequest, type SecretsDeps } from './secrets.js';
+import { handleImproveStatusRequest, type ImproveStatusProvider } from './improve-status.js';
 
 const MAX_WEBHOOK_BODY = 1024 * 1024;
 const MAX_WEBHOOK_DELIVERIES = 1000;
@@ -35,6 +36,7 @@ export interface HttpDeps {
   parse?: (url: string) => Promise<ParseResult>;
   setup?: SetupDeps;
   secrets?: SecretsDeps;
+  improveStatus?: ImproveStatusProvider;
   activityKeys?: ActivityKeysDeps;
   activityHost?: ActivityHostDeps;
   linearWebhook?: { secret: string; notify: (content: string) => Promise<void> };
@@ -468,6 +470,10 @@ async function handle(
   }
   if (pathname === '/api/secrets' || pathname === '/api/secrets/pubkey') {
     await handleSecretsRequest(req, res, pathname, deps.secrets);
+    return;
+  }
+  if (pathname === '/api/improve/status') {
+    handleImproveStatusRequest(req, res, deps.improveStatus);
     return;
   }
   if (pathname === '/hook') {
