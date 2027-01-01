@@ -6,32 +6,18 @@ import {
   HostRunnerError,
   type HostAssertion,
   type HostCredential,
-  type HostResult,
   type HostRunner,
 } from './client.js';
 import { hostEnrollmentChallenge } from './challenge.js';
+import { HostStore, type HostRecord } from './store.js';
+
+export type { HostRecord, HostStatus } from './store.js';
 
 const KEY_NAME = /^[A-Z][A-Z0-9_]{0,59}_(?:KEY|TOKEN|SECRET|PASSWORD)$/;
 const REQUEST_TTL_MS = 10 * 60 * 1000;
 const FINISHED_RETENTION_MS = 60 * 60 * 1000;
 const MAX_RECORDS = 200;
 const MAX_KEYS = 8;
-
-export type HostStatus = 'pending' | 'running' | 'done' | 'denied' | 'expired';
-
-export interface HostRecord {
-  id: string;
-  command: string;
-  keys: string[];
-  requestedBy: string;
-  channelId?: string;
-  messageId?: string;
-  status: HostStatus;
-  createdAt: number;
-  expiresAt: number;
-  approvedBy?: string;
-  result?: HostResult;
-}
 
 interface EnrollTokenRecord {
   userId: string;
@@ -50,6 +36,7 @@ export class HostError extends Error {
 }
 
 export interface HostServiceOptions {
+  dbPath?: string;
   getEnv?: (name: string) => string | undefined;
   now?: () => number;
   runner?: HostRunner;
@@ -63,6 +50,7 @@ export class HostService {
   private readonly records = new Map<string, HostRecord>();
   private readonly finishedAt = new Map<string, number>();
   private readonly enrollTokens = new Map<string, EnrollTokenRecord>();
+  private readonly store?: HostStore;
   private readonly allowedUsers: Set<string>;
   private readonly getEnv: (name: string) => string | undefined;
   private readonly now: () => number;
@@ -85,6 +73,13 @@ export class HostService {
       ((event, fields) => {
         console.log(JSON.stringify({ event, ...fields }));
       });
+    this.store = options.dbPath ? new HostStore(options.dbPath) : undefined;
+    if (!this.store) return;
+    for (const entry of this.store.loadAll()) {
+      this.records.set(entry.record.id, entry.record);
+      if (entry.finishedAt !== undefined) this.finishedAt.set(entry.record.id, entry.finishedAt);
+    }
+    this.prune();
   }
 
   request(command: string, keys: string[], requestedBy: string, channelId?: string): HostRecord {
@@ -115,6 +110,7 @@ export class HostService {
       expiresAt: createdAt + REQUEST_TTL_MS,
     };
     this.records.set(record.id, record);
+    this.persist(record);
     this.logger('host command requested', {
       id: record.id,
       command: record.command,
@@ -127,7 +123,9 @@ export class HostService {
 
   setMessage(id: string, messageId: string): void {
     const record = this.records.get(id);
-    if (record) record.messageId = messageId;
+    if (!record) return;
+    record.messageId = messageId;
+    this.persist(record);
   }
 
   approveWithPasskey(id: string, assertion: HostAssertion): Promise<HostRecord> {
@@ -138,6 +136,7 @@ export class HostService {
     if (this.now() >= record.expiresAt) {
       record.status = 'expired';
       this.finishedAt.set(id, record.expiresAt);
+      this.persist(record);
       throw new HostError('This request expired.', 410);
     }
 
@@ -153,6 +152,7 @@ export class HostService {
       }
       env[name] = value;
     }
+    this.persist(record);
     this.logger('host command approved', {
       id: record.id,
       command: record.command,
@@ -171,10 +171,12 @@ export class HostService {
     if (this.now() >= record.expiresAt) {
       record.status = 'expired';
       this.finishedAt.set(id, record.expiresAt);
+      this.persist(record);
       throw new HostError('This request expired.', 410);
     }
     record.status = 'denied';
     this.finishedAt.set(id, this.now());
+    this.persist(record);
     this.logger('host command denied', {
       id: record.id,
       command: record.command,
@@ -193,6 +195,7 @@ export class HostService {
       if (record.channelId !== channelId || record.status !== 'pending') continue;
       record.status = 'denied';
       this.finishedAt.set(record.id, finishedAt);
+      this.persist(record);
       this.logger('host command cancelled', {
         id: record.id,
         command: record.command,
@@ -210,6 +213,7 @@ export class HostService {
     if (record?.status === 'pending' && this.now() >= record.expiresAt) {
       record.status = 'expired';
       this.finishedAt.set(id, record.expiresAt);
+      this.persist(record);
     }
     return record;
   }
@@ -257,10 +261,18 @@ export class HostService {
     }
   }
 
+  close(): void {
+    this.store?.close();
+  }
+
   private assertAllowed(userId: string): void {
     if (!this.allowedUsers.has(userId)) {
       throw new HostError('This account is not allowed to manage host passkeys.', 403);
     }
+  }
+
+  private persist(record: HostRecord): void {
+    this.store?.upsert(record, this.finishedAt.get(record.id));
   }
 
   private async complete(
@@ -284,11 +296,13 @@ export class HostService {
         if (error.code === 'unauthorized' || error.code === 'bad_request') {
           record.status = 'pending';
           delete record.approvedBy;
+          this.persist(record);
           throw new HostError(error.message, error.code === 'unauthorized' ? 401 : 400);
         }
         if (error.code === 'expired') {
           record.status = 'expired';
           this.finishedAt.set(record.id, this.now());
+          this.persist(record);
           throw new HostError(error.message, 410);
         }
         record.result = {
@@ -312,6 +326,7 @@ export class HostService {
     }
     record.status = 'done';
     this.finishedAt.set(record.id, this.now());
+    this.persist(record);
     this.logger('host command finished', {
       id: record.id,
       command: record.command,
@@ -347,10 +362,12 @@ export class HostService {
       if (record.status === 'pending' && now >= record.expiresAt) {
         record.status = 'expired';
         this.finishedAt.set(record.id, record.expiresAt);
+        this.persist(record);
       }
     }
     for (const [id, finishedAt] of this.finishedAt) {
       if (now - finishedAt > FINISHED_RETENTION_MS) {
+        this.store?.delete(id);
         this.finishedAt.delete(id);
         this.records.delete(id);
       }
@@ -358,6 +375,7 @@ export class HostService {
     if (this.records.size > MAX_RECORDS) {
       const oldest = [...this.records.values()].sort((a, b) => a.createdAt - b.createdAt);
       for (const record of oldest.slice(0, this.records.size - MAX_RECORDS)) {
+        this.store?.delete(record.id);
         this.records.delete(record.id);
         this.finishedAt.delete(record.id);
       }

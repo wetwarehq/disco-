@@ -330,6 +330,7 @@ if (fleet.integrations?.host && !rt.appsToken) {
 }
 const hostService = fleet.integrations?.host && rt.appsToken
   ? new HostService(fleet.integrations.host.allowedUsers, {
+      dbPath: join(rt.dataDir, 'host.db'),
       origin: fleet.integrations.host.passkey?.origin,
       rpId: fleet.integrations.host.passkey?.rpId,
       onFinished: (record) => updateHostCard?.(record),
@@ -1690,6 +1691,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
       ),
     ).finally(() => {
       sheafService.close();
+      hostService?.close();
       memoryService?.close();
       ensemble.closeDb();
       queue.close();
