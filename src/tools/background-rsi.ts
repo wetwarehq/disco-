@@ -80,6 +80,40 @@ interface StoredAbstraction {
 
 type VelocityPhase = 'warming' | 'growing' | 'stalling';
 
+export type ImproveStatusPhase = 'disabled' | VelocityPhase;
+export type ImproveStatusMode = 'disabled' | 'introspect' | 'apply';
+
+export interface ImproveApiSnapshot {
+  repo: string;
+  at: number;
+  cegarStatus: CegarResult['status'] | null;
+  sourceRoot: string;
+  dahRoot: string;
+  loss: number;
+  real: number;
+  spurious: number;
+  cycles: number;
+  files: number;
+  lines: number;
+}
+
+export interface ImproveApiAction {
+  repo: string;
+  at: number;
+  kind: 'apply' | 'recurse';
+  sourceRoot: string;
+  status: string;
+}
+
+export interface ImproveApiStatus {
+  phase: ImproveStatusPhase;
+  epoch: number;
+  mode: ImproveStatusMode;
+  heartbeatAt: number | null;
+  lastSnapshot: ImproveApiSnapshot | null;
+  lastAction: ImproveApiAction | null;
+}
+
 function snapshotFromRow(row: Row): StoredSnapshot {
   return {
     repo: String(row.repo),
@@ -146,6 +180,7 @@ export class BackgroundRsiService {
   private firstTimer: NodeJS.Timeout | null = null;
   private intervalTimer: NodeJS.Timeout | null = null;
   private readonly decisions = new Map<string, string>();
+  private lastHeartbeatAt: number | null = null;
 
   constructor(private readonly deps: BackgroundRsiDeps) {
     this.db = new DatabaseSync(deps.dbPath);
@@ -246,16 +281,21 @@ export class BackgroundRsiService {
   }
 
   private async runTick(): Promise<void> {
-    for (const repo of this.repos) {
-      try {
-        await this.tickRepo(repo);
-      } catch (error) {
-        this.decisions.set(repo, 'error');
-        this.deps.log?.('background RSI repo tick failed', {
-          repo,
-          error: error instanceof Error ? error.message : String(error),
-        });
+    this.lastHeartbeatAt = this.now();
+    try {
+      for (const repo of this.repos) {
+        try {
+          await this.tickRepo(repo);
+        } catch (error) {
+          this.decisions.set(repo, 'error');
+          this.deps.log?.('background RSI repo tick failed', {
+            repo,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
+    } finally {
+      this.lastHeartbeatAt = this.now();
     }
   }
 
@@ -623,5 +663,43 @@ export class BackgroundRsiService {
       actionsToday: this.actionsToday(repo, this.now()),
       decision: this.decisions.get(repo) ?? 'idle',
     };
+  }
+
+  apiStatus(repo?: string): ImproveApiStatus {
+    const targetRepo = repo?.trim() || this.repos[0] || this.deps.improve.resolveRepo();
+    const snapshots = this.recentSnapshots(targetRepo);
+    const phase: ImproveStatusPhase = !this.enabled ? 'disabled' : this.velocity(snapshots).phase;
+    const epochRow = this.db.prepare('SELECT COUNT(*) AS count FROM snapshots WHERE repo = ?').get(targetRepo) as Row;
+    const epochCount = Number(epochRow.count);
+    const epoch = Number.isFinite(epochCount) && epochCount > 0 ? Math.trunc(epochCount) : 0;
+    const mode: ImproveStatusMode = !this.enabled ? 'disabled' : this.autoApply ? 'apply' : 'introspect';
+    const latest = snapshots.at(-1);
+    const lastSnapshot: ImproveApiSnapshot | null = latest
+      ? {
+          repo: latest.repo,
+          at: latest.at,
+          cegarStatus: latest.cegarStatus,
+          sourceRoot: latest.sourceRoot,
+          dahRoot: latest.dahRoot,
+          loss: latest.loss,
+          real: latest.real,
+          spurious: latest.spurious,
+          cycles: latest.cycles,
+          files: latest.files,
+          lines: latest.lines,
+        }
+      : null;
+    const action = this.latestAction(targetRepo);
+    const lastAction: ImproveApiAction | null = action
+      ? {
+          repo: action.repo,
+          at: action.at,
+          kind: action.kind,
+          sourceRoot: action.sourceRoot,
+          status: action.status,
+        }
+      : null;
+    const heartbeatAt = this.lastHeartbeatAt ?? lastSnapshot?.at ?? null;
+    return { phase, epoch, mode, heartbeatAt, lastSnapshot, lastAction };
   }
 }

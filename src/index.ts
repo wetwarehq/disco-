@@ -1544,6 +1544,7 @@ if (rt.httpToken || rt.hookToken || rt.appsToken) {
     fleet,
     answer,
     parse: parseUrl,
+    improveStatus: (repo) => backgroundRsi.apiStatus(repo),
     ...(rt.appsToken
       ? {
           activity: {
