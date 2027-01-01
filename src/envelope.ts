@@ -40,6 +40,8 @@ export interface Envelope {
   task?: Task;
   /** Number of bot/persona handoffs that produced this envelope. */
   hops: number;
+  /** H2A epoch captured at ingress. Delegations inherit it and do not bump the scope. */
+  steerEpoch?: number;
 }
 
 export const MAX_HOPS = 3;
@@ -70,5 +72,6 @@ export function delegate(e: Envelope, persona: string, text: string, seq: number
     attachments: [],
     voice: false,
     hops: e.hops + 1,
+    steerEpoch: e.steerEpoch,
   };
 }
