@@ -6,6 +6,7 @@ import { chunk } from '../discord/chunk.js';
 import type { Envelope } from '../envelope.js';
 import { isGitHubRepo } from '../fleet/config.js';
 import { analyzeModule, diffLattice, type LatticeAnalysis, type LatticeDiff } from '../lattice/analysis.js';
+import { evaluateAutomergeGate, type AutomergeDecision } from '../improve/automerge.js';
 import {
   type AbstractionConfig,
   COARSE_ABSTRACTION,
@@ -288,6 +289,23 @@ async function directLesson(
     return '';
   }
   return (data.choices?.[0]?.message?.content ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 220);
+}
+
+export interface ImproveAutomergeChecks {
+  readonly typecheck: boolean;
+  readonly tests: boolean;
+}
+
+export function evaluateImproveAutomerge(
+  diff: Pick<LatticeDiff, 'newCycles' | 'newTaintFindings'>,
+  checks: ImproveAutomergeChecks,
+): AutomergeDecision {
+  return evaluateAutomergeGate({
+    typecheck: checks.typecheck,
+    tests: checks.tests,
+    newCycles: diff.newCycles.length,
+    newTaintFindings: diff.newTaintFindings.length,
+  });
 }
 
 export class ImproveService {
