@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { open, publicFromPrivate, seal, type PublicKeyJson, type SealedRecord } from './seal.js';
-import { SECRET_NAME, validPublicKey, validRecord } from './store.js';
+import { SECRET_NAME, validPublicKey, validRecord } from './shared.js';
 
 export interface OpenBaoConfig {
   addr: string;

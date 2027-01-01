@@ -17,9 +17,10 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openOpenBaoStore, openBaoConfigFromEnv, type OpenBaoConfig } from './openbao.js';
-import { KEM, MASTER_KEM, open, publicFromPrivate, seal, type PublicKeyJson, type SealedRecord } from './seal.js';
+import { open, publicFromPrivate, seal, type PublicKeyJson, type SealedRecord } from './seal.js';
+import { SECRET_NAME, validPublicKey, validRecord } from './shared.js';
 
-export const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
+export { SECRET_NAME, validPublicKey, validRecord };
 
 export interface KeystoreStore {
   v: 1;
@@ -31,31 +32,6 @@ export interface StoreWriteOptions {
   getuid?: () => number | undefined;
   fchown?: typeof fchownSync;
   tempName?: string;
-}
-
-export function validPublicKey(value: unknown): value is PublicKeyJson {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<PublicKeyJson>;
-  return (
-    candidate.v === 1 &&
-    (candidate.kem === KEM || candidate.kem === MASTER_KEM) &&
-    typeof candidate.x25519 === 'string' &&
-    typeof candidate.mlkem === 'string'
-  );
-}
-
-export function validRecord(value: unknown): value is SealedRecord {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<SealedRecord>;
-  return (
-    candidate.v === 1 &&
-    (candidate.kem === KEM || candidate.kem === MASTER_KEM) &&
-    typeof candidate.epk === 'string' &&
-    typeof candidate.ct === 'string' &&
-    typeof candidate.iv === 'string' &&
-    typeof candidate.tag === 'string' &&
-    typeof candidate.data === 'string'
-  );
 }
 
 function requireName(name: string): void {

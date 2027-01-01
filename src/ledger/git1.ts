@@ -1,12 +1,11 @@
 import { blake3 } from './blake3.js';
 import { mint, verify as verifyStamp, type Stamp } from './bit1.js';
+import { HEX32, compareBytes, concat, fromHex32, hex, lp, u64 } from './codec.js';
 
 const ID_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
-const HEX32 = /^[0-9a-f]{64}$/;
 const GIT1_FORMAT = 'surface1/git-1';
 const GIT1_SCOPE = 'surface.git1';
 const GIT1_MINIMUM_BITS = 8;
-const U64_MAX = 0xffffffffffffffffn;
 const ZERO32 = new Uint8Array(32);
 
 export type Digest = (data: Uint8Array) => Uint8Array;
@@ -49,48 +48,8 @@ export class Refusal extends Error {
   }
 }
 
-function concat(...parts: Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    result.set(part, offset);
-    offset += part.length;
-  }
-  return result;
-}
-
-function lp(value: Uint8Array): Uint8Array {
-  if (value.length > 0xffffffff) throw new RangeError('length exceeds u32');
-  const result = new Uint8Array(4 + value.length);
-  new DataView(result.buffer).setUint32(0, value.length, false);
-  result.set(value, 4);
-  return result;
-}
-
-function u64(value: number): Uint8Array {
-  if (!Number.isSafeInteger(value) || value < 0 || BigInt(value) > U64_MAX) {
-    throw new RangeError('rank or counter is outside u64');
-  }
-  const result = new Uint8Array(8);
-  new DataView(result.buffer).setBigUint64(0, BigInt(value), false);
-  return result;
-}
-
 function validBytes(value: Uint8Array, length: number): boolean {
   return value instanceof Uint8Array && value.length === length;
-}
-
-function compareBytes(left: Uint8Array, right: Uint8Array): number {
-  return Buffer.compare(Buffer.from(left), Buffer.from(right));
-}
-
-function hex(value: Uint8Array): string {
-  return Buffer.from(value).toString('hex');
-}
-
-function fromHex(value: unknown): Uint8Array {
-  if (typeof value !== 'string' || !HEX32.test(value)) throw new Error('invalid 32-byte hex');
-  return Uint8Array.from(Buffer.from(value, 'hex'));
 }
 
 function hash(data: Uint8Array, digest: Digest): Uint8Array {
@@ -331,7 +290,7 @@ function recordGraph(value: unknown): Graph {
       const value = item as Record<string, unknown>;
       if (Object.keys(value).sort().join(',') !== 'id,payload,rank,vid') throw new Error('vertex shape');
       if (typeof value.id !== 'string' || typeof value.rank !== 'number') throw new Error('vertex shape');
-      const vertex = { id: value.id, rank: value.rank, payload: fromHex(value.payload) };
+      const vertex = { id: value.id, rank: value.rank, payload: fromHex32(value.payload) };
       if (hex(vid(vertex)) !== value.vid) throw new Error('vertex id mismatch');
       return vertex;
     });
@@ -347,9 +306,9 @@ function recordGraph(value: unknown): Graph {
           if (Object.keys(parsed).sort().join(',') !== 'rank,vid' || typeof parsed.rank !== 'number') {
             throw new Error('reference shape');
           }
-          return { rank: parsed.rank, vid: fromHex(parsed.vid) };
+          return { rank: parsed.rank, vid: fromHex32(parsed.vid) };
         });
-      const edge = { label: value.label, src: refs(value.src), tgt: refs(value.tgt), proof: fromHex(value.proof) };
+      const edge = { label: value.label, src: refs(value.src), tgt: refs(value.tgt), proof: fromHex32(value.proof) };
       if (hex(eid(edge)) !== value.eid) throw new Error('edge id mismatch');
       return edge;
     });
@@ -403,7 +362,7 @@ export function parseRecord(text: string): ParsedRecord {
   if (stamp === null || typeof stamp !== 'object' || Array.isArray(stamp)) throw new Refusal('bad_stamp');
   const challenge = (stamp as Record<string, unknown>).challenge;
   if (typeof challenge !== 'string' || !HEX32.test(challenge)) throw new Refusal('bad_stamp');
-  return { base, delta, stamp: stamp as Stamp, challenge: fromHex(challenge), data };
+  return { base, delta, stamp: stamp as Stamp, challenge: fromHex32(challenge), data };
 }
 
 export function verifyRecord(text: string): Git1Step {

@@ -1,7 +1,7 @@
 import type { JoinSemilattice } from './core.js';
 import { fileOps, walkOps, type ModuleOp, type SymbolEntry } from './ir.js';
 
-interface AbstractionConfig {
+export interface AbstractionConfig {
   generation: number;
   symbolScopedFiles: string[];
 }
@@ -14,7 +14,7 @@ export interface EffectLatticeValue {
 }
 
 const ALL_EFFECT_TAGS: EffectTag[] = ['eval', 'exec', 'fs-write', 'network', 'secret', 'untrusted'];
-const DEFAULT_ABSTRACTION: AbstractionConfig = { generation: 0, symbolScopedFiles: [] };
+export const COARSE_ABSTRACTION: AbstractionConfig = { generation: 0, symbolScopedFiles: [] };
 
 export const EffectLattice: JoinSemilattice<EffectLatticeValue> & {
   bottom(): EffectLatticeValue;
@@ -269,7 +269,7 @@ function isRefinableFile(module: ModuleOp, file: string): boolean {
 
 export function analyzeModule(
   module: ModuleOp,
-  abstraction: AbstractionConfig = DEFAULT_ABSTRACTION,
+  abstraction: AbstractionConfig = COARSE_ABSTRACTION,
 ): LatticeAnalysis {
   const files = module.files.map((f) => f.path).sort();
   const importsByFile: Record<string, string[]> = {};
